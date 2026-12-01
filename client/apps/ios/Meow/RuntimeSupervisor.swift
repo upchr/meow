@@ -1,3 +1,5 @@
+// 模拟器包（MeowSim）没有 Node/CPython 运行时，整个监管器随之下线。
+#if !targetEnvironment(simulator)
 import Foundation
 import Darwin
 
@@ -224,3 +226,17 @@ private final class StateBox {
         return values[key] ?? .unknown
     }
 }
+
+#else
+
+import Foundation
+
+/// 模拟器包占位：没有端内 Node/CPython，监管器不做任何事。
+final class RuntimeSupervisor {
+    static let shared = RuntimeSupervisor()
+
+    func start() {}
+    func refresh(reason: String) {}
+}
+
+#endif

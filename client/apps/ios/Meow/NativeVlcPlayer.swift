@@ -1,3 +1,6 @@
+// 模拟器包（MeowSim）不带 VLCKit（framework 只有 arm64 真机切片），
+// 用 canImport 而不是 targetEnvironment：无 VLCKit 的构建同样走 stub。
+#if canImport(MobileVLCKit)
 import MediaPlayer
 import UIKit
 import WebKit
@@ -1348,3 +1351,26 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         return top
     }
 }
+
+#else
+
+import UIKit
+import WebKit
+
+/**
+ * 无 VLCKit 的构建（模拟器包 MeowSim）的占位实现。
+ *
+ * 只保留三个调用点的签名：`WebView` 的 present、`PowerTimer` 的 pauseFromPowerTimer。
+ * `present` 返回 false，web 侧据此回落到 `<video>`，不会静默黑屏。
+ */
+final class NativeVlcPlayer {
+    static weak var activePlayer: NativeVlcPlayer?
+
+    static func present(from webView: WKWebView?, dict: [String: Any]) -> Bool {
+        false
+    }
+
+    func pauseFromPowerTimer() {}
+}
+
+#endif

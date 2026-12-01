@@ -185,10 +185,12 @@ final class Bootstrap: ObservableObject {
     /// 因此「只用 jar/js 的用户」不会被强行拉起源码解释器；导入含 py 的配置后
     /// 下一次 tick 就会启动，不需要重启 App。
     private func startPythonWatchdog() {
+        #if !targetEnvironment(simulator)
         pyWatchdog?.invalidate()
         pyWatchdog = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in
             PythonRuntime.ensureRunning()
         }
+        #endif
     }
 
     /// 回前台：唤醒 Java 看门狗 + 统一刷一轮运行时状态 + 补静态服务探活。
@@ -287,11 +289,11 @@ final class Bootstrap: ObservableObject {
      */
     static func restoreEmbeddedRuntimeThenReload() {
         DispatchQueue.global(qos: .utility).async {
-            NodeBridge.startIfPossible()
             #if !targetEnvironment(simulator)
+            NodeBridge.startIfPossible()
             PythonRuntime.ensureRunning()
-            #endif
             NodeBridge.alignJsRuntime(waitSeconds: 6)
+            #endif
             RuntimeSupervisor.shared.refresh(reason: "backend")
             Task { @MainActor in reloadWebWithCurrentBackend() }
         }
