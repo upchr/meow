@@ -99,7 +99,7 @@ final class Bootstrap: ObservableObject {
         }
 
         var base = ""
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(simulator) && !MEOW_SIM_RUNTIME
         base = Self.argValue("--api-base") ?? ""
         #else
         // ★ JVM 不可用时**不要 return**：界面（网页）照常加载，只是本地网关不可用。
@@ -131,6 +131,11 @@ final class Bootstrap: ObservableObject {
             }
         } else {
             LaunchLog.write("jvm resources missing; loading web without backend")
+            #if targetEnvironment(simulator)
+            // 模拟器全量包：JVM dylib 还没就位时，允许用 --api-base 的外部后端先验
+            // Node / Python / VLCKit。真机没有这个分支，行为不变。
+            base = Self.argValue("--api-base") ?? ""
+            #endif
         }
         #endif
 
@@ -158,7 +163,7 @@ final class Bootstrap: ObservableObject {
         // 内存诊断：写 gateway/mem.json，宿主 /api/health 与 AI 工具直接读
         MemoryProbe.start()
 
-        #if !targetEnvironment(simulator)
+        #if !targetEnvironment(simulator) || MEOW_SIM_RUNTIME
         /*
          * 端内弹幕载荷（nodejs-mobile + danmu_api）：后台起，不挡界面。
          * 起不来只写日志 —— JVM 宿主会继续用内置弹幕源。
@@ -185,7 +190,7 @@ final class Bootstrap: ObservableObject {
     /// 因此「只用 jar/js 的用户」不会被强行拉起源码解释器；导入含 py 的配置后
     /// 下一次 tick 就会启动，不需要重启 App。
     private func startPythonWatchdog() {
-        #if !targetEnvironment(simulator)
+        #if !targetEnvironment(simulator) || MEOW_SIM_RUNTIME
         pyWatchdog?.invalidate()
         pyWatchdog = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in
             PythonRuntime.ensureRunning()
@@ -209,7 +214,7 @@ final class Bootstrap: ObservableObject {
          * Python 解释器只在「配置中途导入 .py 站点、还没起过」时需要补起；
          * 已经在跑的情况它内部自愈，这里直接返回。
          */
-        #if !targetEnvironment(simulator)
+        #if !targetEnvironment(simulator) || MEOW_SIM_RUNTIME
         PythonRuntime.ensureRunning()
         #endif
         Task {
@@ -289,7 +294,7 @@ final class Bootstrap: ObservableObject {
      */
     static func restoreEmbeddedRuntimeThenReload() {
         DispatchQueue.global(qos: .utility).async {
-            #if !targetEnvironment(simulator)
+            #if !targetEnvironment(simulator) || MEOW_SIM_RUNTIME
             NodeBridge.startIfPossible()
             PythonRuntime.ensureRunning()
             NodeBridge.alignJsRuntime(waitSeconds: 6)

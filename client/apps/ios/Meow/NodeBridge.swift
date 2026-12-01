@@ -1,6 +1,6 @@
 import Foundation
 
-#if !targetEnvironment(simulator)
+#if !targetEnvironment(simulator) || MEOW_SIM_RUNTIME
 
 /// 端内 Node 运行时（nodejs-mobile）—— 对齐 TV 的「运行时模块 + danmu_api 载荷」。
 ///
@@ -554,7 +554,7 @@ enum NodeBridge {
                  */
                 // 先写 drpy：JS 源立刻可用，不用等 Python 初始化
                 writeJsRuntime(url: "http://127.0.0.1:\(drpyPort)")
-                #if !targetEnvironment(simulator)
+                #if !targetEnvironment(simulator) || MEOW_SIM_RUNTIME
                 PythonRuntime.startIfPossible()
                 if PythonRuntime.waitHealthy(timeout: 25) {
                     LaunchLog.write("[py] healthy; jsRuntime -> pyrt \(PythonRuntime.port)")

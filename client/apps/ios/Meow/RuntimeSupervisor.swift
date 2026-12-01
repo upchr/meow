@@ -1,5 +1,5 @@
 // 模拟器包（MeowSim）没有 Node/CPython 运行时，整个监管器随之下线。
-#if !targetEnvironment(simulator)
+#if !targetEnvironment(simulator) || MEOW_SIM_RUNTIME
 import Foundation
 import Darwin
 

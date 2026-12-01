@@ -101,6 +101,11 @@ targets:
         GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) MEOW_JVM_STATIC=1"
         # Xcode 默认 ENABLE_PIE=YES 会加 -pie，覆盖 OTHER_LDFLAGS 里的 -no_pie
         ENABLE_PIE: NO
+        # 三个 @rpath framework 的运行时搜索路径；缺了真机/模拟器都会
+        # dyld 启动即崩（实测 MeowSimFull 报 Library not loaded: NodeMobile）。
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
 
@@ -134,5 +139,77 @@ targets:
         # 没有 AppIcon 时主屏/侧载器（LiveContainer 等）显示白块。
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         OTHER_LDFLAGS: "$(inherited) -framework Foundation -framework UIKit -framework WebKit -framework Network -framework Security"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+
+  # 模拟器全量包：把端内 Node / Python / VLCKit 的 x86_64 模拟器切片也打进来，
+  # 用 MEOW_SIM_RUNTIME 打开源码里被 targetEnvironment(simulator) 关掉的运行时。
+  # JVM 走 dlopen libOpenJDK.dylib（不参与链接），模拟器版 dylib 就位后自动生效；
+  # 未就位时 Bootstrap 允许用 --api-base 连外部后端，先验其他运行时。
+  MeowSimFull:
+    type: application
+    scheme:
+      testTargets: []
+    platform: iOS
+    sources:
+      - path: Meow
+        excludes:
+          - Info.plist
+      - path: build/web
+        type: folder
+        buildPhase: resources
+      - path: build/openjdk
+        type: folder
+        buildPhase: resources
+      - path: build/jvm
+        type: folder
+        buildPhase: resources
+      - path: build/danmu-api
+        type: folder
+        buildPhase: resources
+      - path: build/drpy
+        type: folder
+        buildPhase: resources
+      - path: build/python-sim/runtime
+        type: folder
+        buildPhase: resources
+      - path: build/python-sim/pyext
+        type: folder
+        buildPhase:
+          copyFiles:
+            destination: frameworks
+      - path: build/config.sites.example.json
+        buildPhase: resources
+    dependencies:
+      - framework: build/node-sim/NodeMobile.framework
+        embed: true
+        codeSign: false
+      - framework: build/python-sim/Python.framework
+        embed: true
+        codeSign: false
+      - framework: build/vlckit-sim/MobileVLCKit.framework
+        embed: true
+        codeSign: false
+    settings:
+      base:
+        PRODUCT_NAME: MeowSimFull
+        PRODUCT_BUNDLE_IDENTIFIER: com.meow.player.ios.simfull
+        INFOPLIST_FILE: Meow/Info.plist
+        SUPPORTED_PLATFORMS: iphonesimulator
+        SDKROOT: iphonesimulator
+        SWIFT_OBJC_BRIDGING_HEADER: Meow/Meow-Bridging-Header.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/build/jni/include"
+          - "$(SRCROOT)/build/jni/include/ios"
+          - "$(SRCROOT)/build/python-sim/include"
+          - "$(SRCROOT)/build/python-sim/Python.framework/Headers"
+        OTHER_LDFLAGS: "$(inherited) -framework Foundation -framework UIKit -framework WebKit -framework Network -framework Security -lc++ -lz -liconv"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MEOW_SIM_RUNTIME"
+        # 三个端内 framework 都是 @rpath 依赖；缺这条会 dyld 启动即崩
+        # （Library not loaded: @rpath/NodeMobile.framework/NodeMobile）。
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO

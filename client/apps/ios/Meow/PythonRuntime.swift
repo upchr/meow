@@ -1,4 +1,4 @@
-#if !targetEnvironment(simulator)
+#if !targetEnvironment(simulator) || MEOW_SIM_RUNTIME
 import Foundation
 import UIKit
 
