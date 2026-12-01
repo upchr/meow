@@ -1,9 +1,10 @@
 #import "JvmBridge.h"
 
-#if !TARGET_OS_SIMULATOR && !defined(MEOW_NO_JVM)
+#if !defined(MEOW_NO_JVM)
 
 #include <jni.h>
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
@@ -75,19 +76,31 @@ static void jvmLogWrite(const char *text) {
     (void)ignored;
 }
 
-static void jvmSignalHandler(int sig) {
-    char buf[128];
-    int n = snprintf(buf, sizeof(buf), "\n[meow-jvm] FATAL signal %d at %s\n",
-                      sig, __DATE__ " " __TIME__);
+static void jvmSignalHandler(int sig, siginfo_t *info, void *uap) {
+    (void)uap;
+    char buf[192];
+    int n = snprintf(buf, sizeof(buf), "\n[meow-jvm] FATAL signal %d addr=%p at %s\n",
+                      sig, info ? info->si_addr : NULL, __DATE__ " " __TIME__);
     if (n > 0) jvmLogWrite(buf);
+    // 光有「崩在哪个信号」不够定位：栈里的模块名能直接指出是 libnio 的
+    // JNI_OnLoad 还是帖子里的 Zero 解释器。这里只做 best-effort（信号处理
+    // 里调用 backtrace 不是 async-signal-safe，但拿不到栈的代价更大）。
+    void *frames[48];
+    int cnt = backtrace(frames, 48);
+    if (cnt > 0 && gJvmLogFd >= 0) backtrace_symbols_fd(frames, cnt, gJvmLogFd);
     signal(sig, SIG_DFL);
     raise(sig);
 }
 
 static void jvmInstallSignalHandlers(void) {
     int sigs[] = {SIGABRT, SIGSEGV, SIGILL, SIGFPE, SIGBUS};
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = jvmSignalHandler;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
     for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
-        signal(sigs[i], jvmSignalHandler);
+        sigaction(sigs[i], &sa, NULL);
     }
 }
 
@@ -155,7 +168,7 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
 @implementation JvmBridge
 
 + (BOOL)isRunning {
-#if TARGET_OS_SIMULATOR || defined(MEOW_NO_JVM)
+#if defined(MEOW_NO_JVM)
     return NO;
 #else
     return gJavaVM != NULL;
@@ -163,7 +176,7 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
 }
 
 + (BOOL)isAvailable {
-#if TARGET_OS_SIMULATOR
+#if 0 /* simulator stub disabled: unified JVM path */
     return NO;
 #elif defined(MEOW_NO_JVM)
     /*
@@ -196,7 +209,7 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
  * AttachCurrentThread + 静态方法调用，不解引用任何页面对象。
  */
 + (void)kickWatchdog {
-#if TARGET_OS_SIMULATOR || defined(MEOW_NO_JVM)
+#if defined(MEOW_NO_JVM)
     return;
 #else
     if (gJavaVM == NULL) return;
@@ -226,7 +239,7 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
 }
 
 + (nullable NSString *)logTail {
-#if TARGET_OS_SIMULATOR
+#if 0 /* simulator stub disabled: unified JVM path */
     return nil;
 #else
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -247,7 +260,7 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
                   dataDir:(NSString *)dataDir
                      port:(int)port
                completion:(void (^)(BOOL, NSString *_Nullable))completion {
-#if TARGET_OS_SIMULATOR
+#if 0 /* simulator stub disabled: unified JVM path */
     completion(NO, @"simulator has no embedded JVM");
 #elif defined(MEOW_NO_JVM)
     completion(NO, @"no-jvm build");
@@ -261,7 +274,9 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
         started = YES;
     }
 
+    NSLog(@"[meow-jvm] start requested (cp=%lu)", (unsigned long)classPath.length);
     [NSThread detachNewThreadWithBlock:^{
+        NSLog(@"[meow-jvm] thread entered");
         @autoreleasepool {
             /*
              * JVM 是进程级的单例；即便 ApiServer.main 很快返回（它只负责起监听），
@@ -315,11 +330,21 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
             }
 
             /* 1) 再加载 JVM 动态库（失败也只是「本地网关不可用」，App 照常进界面）。 */
+            // 取证：手动 dlopen zip 库，把真实 dlerror 打出来（System.loadLibrary
+            // 的错误串在模拟器 dyld 下会乱码，看不到真实原因）。
+            NSString *zipPath = [NSBundle.mainBundle.privateFrameworksPath
+                stringByAppendingPathComponent:@"libzip.dylib"];
+            void *zipHandle = dlopen(zipPath.fileSystemRepresentation, RTLD_NOW);
+            jvmLogWrite([NSString stringWithFormat:@"[meow-jvm] zip dlopen -> %@ : %s / %s\n",
+                         zipPath,
+                         zipHandle ? "OK" : "FAIL",
+                         zipHandle ? "" : (dlerror() ?: "no error")].UTF8String);
+
             NSString *dylibPath = [NSBundle.mainBundle.privateFrameworksPath
                 stringByAppendingPathComponent:@"libOpenJDK.dylib"];
             strncpy(gJvmImagePath, dylibPath.fileSystemRepresentation, sizeof(gJvmImagePath) - 1);
             jvmLogWrite([NSString stringWithFormat:@"[meow-jvm] dlopen %@\n", dylibPath].UTF8String);
-            void *jvmHandle = dlopen(dylibPath.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+            void *jvmHandle = dlopen(dylibPath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
             if (jvmHandle == NULL) {
                 const char *err = dlerror();
                 NSString *why = [NSString stringWithFormat:@"dlopen libOpenJDK.dylib: %s",
@@ -358,6 +383,14 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
              */
             NSArray<NSString *> *options = @[
                 [@"-Djava.home=" stringByAppendingString:javaHome],
+                // 静态构建下 java.base 仍会 loadLibrary("zip"/"nio"/"net")；
+                // 这些 dylib 由 openjdk/lib 提供（模拟器/真机同一套）。
+                // 模拟器沙盒里只有 Frameworks 目录下的 dylib 可被 dlopen
+                // （未签名/非 Frameworks 目录会被拒绝），所以 library.path 指向它。
+                [@"-Djava.library.path=" stringByAppendingString:
+                    NSBundle.mainBundle.privateFrameworksPath],
+                [@"-Dsun.boot.library.path=" stringByAppendingString:
+                    NSBundle.mainBundle.privateFrameworksPath],
                 [@"-Djava.class.path=" stringByAppendingString:classPath],
                 [@"-Duser.dir=" stringByAppendingString:dataDir],
                 [@"-Duser.home=" stringByAppendingString:dataDir],
@@ -369,6 +402,7 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
                     ([[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleShortVersionString"] ?: @"")],
                 [@"-Djavax.net.ssl.trustStore=" stringByAppendingString:trustStore],
                 @"-Djavax.net.ssl.trustStoreType=PKCS12",
+                @"-XshowSettings:properties",
                 @"-Djava.awt.headless=true",
                 @"-Dfile.encoding=UTF-8",
                 @"-Dsun.jnu.encoding=UTF-8",

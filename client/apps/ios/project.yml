@@ -158,7 +158,7 @@ targets:
       - path: build/web
         type: folder
         buildPhase: resources
-      - path: build/openjdk
+      - path: build/openjdk-sim
         type: folder
         buildPhase: resources
       - path: build/jvm
@@ -180,6 +180,10 @@ targets:
             destination: frameworks
       - path: build/config.sites.example.json
         buildPhase: resources
+      - path: build/openjdk-framework-sim/libOpenJDK.dylib
+        buildPhase:
+          copyFiles:
+            destination: frameworks
     dependencies:
       - framework: build/node-sim/NodeMobile.framework
         embed: true
@@ -206,6 +210,7 @@ targets:
           - "$(SRCROOT)/build/python-sim/Python.framework/Headers"
         OTHER_LDFLAGS: "$(inherited) -framework Foundation -framework UIKit -framework WebKit -framework Network -framework Security -lc++ -lz -liconv"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MEOW_SIM_RUNTIME"
+        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) MEOW_SIM_RUNTIME=1"
         # 三个端内 framework 都是 @rpath 依赖；缺这条会 dyld 启动即崩
         # （Library not loaded: @rpath/NodeMobile.framework/NodeMobile）。
         LD_RUNPATH_SEARCH_PATHS:
