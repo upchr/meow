@@ -1,0 +1,761 @@
+{
+  "schema_version": "2",
+  "source_info": {
+    "name": "Meow main mirror",
+    "url": "https://github.com/upchr/meow"
+  },
+  "apps": {
+    "meow": {
+      "releases": {
+        "1.2.4": {
+          "changelog": "1. 应用更新按钮改名「更新」：点一下下载完直接调起安装器\n2. 修复电视上「更新源」输入框点不进去、填了也存不上的问题",
+          "updated_at": "2026-11-13T04:36:19Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/fpk-v1.2.4/meow_1.2.4_x86.fpk",
+              "sha256": "65831e0831e95aa504fbbd6fb7977a230a67d652f89b6ca4bf2fc57884c10973",
+              "size": 39555443
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/fpk-v1.2.4/meow_1.2.4_arm.fpk",
+              "sha256": "b4cc277814b8b2c18276087c60e1ce4a263e2ff818c9633084dccaaf1fc3510b",
+              "size": 39514086
+            }
+          }
+        },
+        "1.2.5": {
+          "changelog": "1. 电视上「更新源」改成和搜索框一样直接输入，不再弹对话框",
+          "updated_at": "2026-11-13T06:41:24Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.5/meow_1.2.5_x86.fpk",
+              "sha256": "2fa7b113f2eb2b8ec041119824b396f12fb8cdafea588eae198560ad0f1ab02a",
+              "size": 39547220
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.5/meow_1.2.5_arm.fpk",
+              "sha256": "ad3f26016dc827f116c13a27a8c4bf2739e756316f03d7f23b41fdf4010c136d",
+              "size": 39514553
+            }
+          }
+        },
+        "1.2.6": {
+          "changelog": "1. 修复电视上「运行时模块」点检查更新必定下载失败的问题\n2. 电视模块与弹幕组件已是最新时，不再重复下载安装包\n3. 电视拉模块清单优先走可用的加速线路，弱网也能检查成功\n4. 内置更新源改为主仓正式发布地址，弱网环境更稳定",
+          "updated_at": "2026-11-13T11:36:55Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.6/meow_1.2.6_x86.fpk",
+              "sha256": "d867b7506f3a58f3f0c3bff908f88a04cca45a84acfe4c9b49aff2d92eea9478",
+              "size": 39552382
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.6/meow_1.2.6_arm.fpk",
+              "sha256": "ba40dbf325d41855d89f543391f3659aac900b39b2fc735bad6e19be63e6b301",
+              "size": 39514930
+            }
+          }
+        },
+        "1.2.7": {
+          "changelog": "1. 修复网络差时「检查更新」一直转圈、加速线路被跳过的问题\n2. 电视上模块与弹幕检查不再卡住页面，最多等 25 秒给结论\n3. 更新检查不再重复下载已是最新的模块与弹幕组件",
+          "updated_at": "2026-11-13T14:08:19Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.7/meow_1.2.7_x86.fpk",
+              "sha256": "37d1ec08984211c7a9cde93b8b98136b793f25a96d725c3c348ccfecd860057a",
+              "size": 39557939
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.7/meow_1.2.7_arm.fpk",
+              "sha256": "8904a1bb75938739b53ef0ecb425f6316a40b24157dbf449aad8cf3fea6da458",
+              "size": 39517185
+            }
+          }
+        },
+        "1.2.9": {
+          "changelog": "1. 播放页左右滑动即可调节进度，松手生效，触屏和鼠标拖动都支持\n2. 从原生播放器返回播放页可直接继续播放，不再需要退出重进\n3. 已缓冲的播放不再被迟到的线路超时提示打断\n4. 手选弹幕按所选源加载，不再出现其他剧的缓存弹幕\n5. 详情页新增「去搜索」，一键搜索该剧的其他源\n6. fnOS：浏览器直连 30010 不再黑屏",
+          "updated_at": "2026-11-16T04:00:09Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.9/meow_1.2.9_x86.fpk",
+              "sha256": "b5a164266a5fa29e7033429d094e91493627c26047b1c38534e1aeb045a0e585",
+              "size": 39562390
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.9/meow_1.2.9_arm.fpk",
+              "sha256": "dae78b43f1cbca27cff31c8a338f3e4374729365f341e5cdfe7c082d3e379fdf",
+              "size": 39524579
+            }
+          }
+        },
+        "1.2.10": {
+          "changelog": "1. fnOS 安装包体积减半（38MB → 19MB），下载与升级更快\n2. fnOS 安装包里不再附带用不到的转换工具，安装占用更小",
+          "updated_at": "2026-11-16T04:11:09Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/fpk-v1.2.10/meow_1.2.10_x86.fpk",
+              "sha256": "c7ca35a559a1613a8707d9a6861ce92003ce96290b449ab0f0f88e28fd6af978",
+              "size": 21934525
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/fpk-v1.2.10/meow_1.2.10_arm.fpk",
+              "sha256": "e22b13f45f0db6f7c5627745e9613ad4c188463133e054e59b0295a9d8cbdd53",
+              "size": 21898727
+            }
+          }
+        },
+        "1.2.11": {
+          "changelog": "1. 换源后自动带上次的集数与进度，不用重新找\n2. 播放页点一下不再闪一下就消失，鼠标与遥控器都正常\n3. 弹幕更快出齐：播放 8 秒起自动补齐到完整列表\n4. 设置页切换后端后整页刷新，改的设置不会再落到旧后端\n5. fnOS：修复弹幕插件配置写错目录，聚合弹幕恢复可用\n6. 电视：导入到本机时补齐解析器与广告过滤等配置",
+          "updated_at": "2026-11-16T06:12:39Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.11/meow_1.2.11_x86.fpk",
+              "sha256": "dd9a6f52e6e1a94d0e81fcbba2b20d372bb01ea04921a824ce7cb7e431d999d9",
+              "size": 21937481
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.11/meow_1.2.11_arm.fpk",
+              "sha256": "e36baabd0b4ecca42635ed5335e56b9f31ddd9e8c15e974b35bff7e9a8fc50cf",
+              "size": 21897050
+            }
+          }
+        },
+        "1.2.8": {
+          "changelog": "1. 修复按返回键或点空白关闭更新弹框后，这个版本再也不提示的问题\n2. 被「稍后」的版本在更新中心如实显示「已跳过」，不再冒充已是最新\n3. 更新检查会记录每条加速线路的成败与耗时，出问题好排查",
+          "updated_at": "2026-11-16T06:20:04Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.8/meow_1.2.8_x86.fpk",
+              "sha256": "43a31a9fe4aa5a4e9240aa4b348cce4d01aafc1cef1dcff023271886a29b5409",
+              "size": 39552566
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.8/meow_1.2.8_arm.fpk",
+              "sha256": "61b504d1563eb08b28b481296de4ef738f19120cf7984254799bf05353aa144f",
+              "size": 39518074
+            }
+          }
+        },
+        "1.2.12": {
+          "changelog": "1. 投屏：手机 / PC 可把正在看的片投给电视或投影，进度可回传\n2. fnOS 应用启动后不再闪退或被旧进程占住端口\n3. fnOS 应用也会弹更新提示，可点「稍后」跳过这个版本\n4. 更新中心两处版本号一致，直连 30010 不再显示无效更新行\n5. TV / PC 连 NAS 后端时会提示「后端可升级」\n6. 首屏网络抖动自动重试两次；新增 MCP 操作指南与 skill",
+          "updated_at": "2026-11-16T10:42:03Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.12/meow_1.2.12_x86.fpk",
+              "sha256": "6a2dbf4a5f2dd77820729c08bfd305f9f6ad53a77f360e1307a50a2c57df0494",
+              "size": 21973591
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.12/meow_1.2.12_arm.fpk",
+              "sha256": "944ce227c825223023830418f9cc645bafcbd82ae54381acdfe4c1a9ae1e1083",
+              "size": 21938859
+            }
+          }
+        },
+        "1.2.13": {
+          "changelog": "1. 手动搜索弹幕选中后立即生效，不再「点了没反应」\n2. 首屏没抓到弹幕时，后台补齐后会自动补上\n3. 暂停时自动换上更全的弹幕，不用再拖一下进度\n4. 聚合弹幕不会再被单源覆盖，同一集每次进来更稳定\n5. 手选源取不到弹幕时会提示，不再静默失败",
+          "updated_at": "2026-11-16T13:36:19Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.13/meow_1.2.13_x86.fpk",
+              "sha256": "35eb16dd305a8cf62a8439bc935e62c4a7bc60455a3c0a6ecb118d4a19660d24",
+              "size": 21972113
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.13/meow_1.2.13_arm.fpk",
+              "sha256": "ec80fa69177ee5b25a1fdd5c1f37c1145f8fd3e59da0b7f0bf450cb6831748d8",
+              "size": 21939922
+            }
+          }
+        },
+        "1.2.14": {
+          "changelog": "1. 片库里的 4K/MKV 影片起播从一两分钟缩短到十几秒，并且能连续播放不卡\n2. 播放进度条显示影片真实总时长，不再随着转码进度自己变长\n3. 转码中断或失败会明确提示，不会再出现播几秒就卡住且无法恢复\n4. 手机横屏控制栏空间不足时，重播和刷新会收进「更多」，全屏按钮紧挨「更多」\n5. 亮度、音量手势从上次数值继续调整，不再每次都回到一半左右\n6. iPhone 加到桌面的应用播 MKV/AVI 时直接转码，不再先白等半分钟",
+          "updated_at": "2026-11-17T06:31:32Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.14/meow_1.2.14_x86.fpk",
+              "sha256": "448ed3288ea5fef69c14c22050b11a95c8a378ff486f7c276aba47def70c54f3",
+              "size": 21992003
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.14/meow_1.2.14_arm.fpk",
+              "sha256": "8adcb9675f8a44dad28f0e50330e6c6e7a344c015474d000a5f7437d2796cfec",
+              "size": 21955043
+            }
+          }
+        },
+        "1.2.15": {
+          "changelog": "1. 电脑窄窗口里焦点环恢复正常，按方向键能看到当前选中项\n2. PC、TV、fnOS 的端判断统一，只显示本端真实可用的更新入口\n3. TV 更新中心按能力显示运行时模块，老设备不再出现不可用条目\n4. 触摸屏电脑上鼠标双击全屏、手指双击快进，不再互相干扰\n5. 平板竖屏顶栏只留图标，横屏恢复文字，源分类下拉不再被挤掉\n6. 矮屏海报列数与行距统一，历史、收藏页跟随首页列数",
+          "updated_at": "2026-11-17T11:41:33Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.15/meow_1.2.15_x86.fpk",
+              "sha256": "7379f3d461a39f99296d4c4a2b25830ec4fb02deedeef3401e3a925796e6e7a9",
+              "size": 21990852
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.15/meow_1.2.15_arm.fpk",
+              "sha256": "2369a183c891d09ea2581dae1fde3ef9a452182ce1a41e2873706949d9922800",
+              "size": 21955359
+            }
+          }
+        },
+        "1.2.16": {
+          "changelog": "1. 电视顶栏源分类不再被挤掉，搜索和设置固定在右侧\n2. 电脑窄窗口、平板竖屏的顶栏与海报宽度恢复正常\n3. TV 设置页方向键可以正常翻页，老款电视和投影也能滚到底\n4. 投影仪 logo 聚焦框变圆角，播放页弹幕搜索图标居中\n5. AI 助手「设置」直达 AI 配置；添加片库改为页内弹框且打开即选中第一项\n6. 播放页刷新改为续播；竖屏 TV 恢复返回按钮，横屏电视仍隐藏",
+          "updated_at": "2026-11-18T04:20:42Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.16/meow_1.2.16_x86.fpk",
+              "sha256": "40189c2857e403c0a5b3eceb62eb84a50e3951609d122371ddd83e5f51183cf7",
+              "size": 21989530
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.16/meow_1.2.16_arm.fpk",
+              "sha256": "0d299d9ddc4cc3fe0dedfaef5e030d686f7faedc764baafdc756bc31ebc44941",
+              "size": 21954434
+            }
+          }
+        },
+        "1.2.17": {
+          "changelog": "1. 首页顶部新增「继续观看」：接着上次看到的位置，并显示剧情简介与评分\n2. 电脑版换成无边框窗口：左上角红黄绿、可拖动最大化，窗口大小位置会记住\n3. 新增中性灰 Graphite 主题，顶栏在内容滚动时改为毛玻璃\n4. 详情页加上氛围底色与更大的片名排版，列表为空或出错时有明确说明\n5. 电脑上按 Ctrl+F 直接搜索，片库支持横向滚轮翻分类\n6. 电视与投影按屏幕高度自适应首屏：一屏能看到完整一行海报，顶栏文字恢复",
+          "updated_at": "2026-11-18T11:01:40Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.17/meow_1.2.17_x86.fpk",
+              "sha256": "3e223d75386bd54a9347e27d6240e2b88e98a73020bde2f963191373dcc4aaff",
+              "size": 22137282
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.17/meow_1.2.17_arm.fpk",
+              "sha256": "e21f1583d06e187a1762b1eb9d0f04911fddcaae801272c0cbb6b092aeddf0df",
+              "size": 22102595
+            }
+          }
+        },
+        "1.2.18": {
+          "changelog": "1. 电脑全屏播放四周不再漏一条 1 像素的亮边\n2. 在线更新更快：优先走上次成功的线路，清单并发取最快，慢线路自动换线\n3. 弹幕解析快一倍、4K 播放缓冲按设备自动收窄，长时间播放更省内存\n4. 弹幕跳转或换集不再整屏重打；新增时间校准（±30 秒，按片/集记住）\n5. 搜索一次出几百条时首屏更快，离开搜索页不再后台空轮询\n6. NAS 上长时间播放更稳：弹幕缓存设上限，后端线程及时回收",
+          "updated_at": "2026-11-19T05:27:22Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.18/meow_1.2.18_x86.fpk",
+              "sha256": "e37960225e5b88ceff4918f604ea885b583ec510f5666d6b27278417d47df074",
+              "size": 22140118
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.18/meow_1.2.18_arm.fpk",
+              "sha256": "d7d3d344e97238d4bf2c5a3e7b93e5827f0b97b267308a88a63759951ef6ac1d",
+              "size": 22106926
+            }
+          }
+        },
+        "1.2.19": {
+          "changelog": "1. 投影仪原生播放器：4K 硬解更稳，弹幕跟随网页的透明度/字号/速度/区域/屏蔽词\n2. 原生播放器退出后自动记录进度，下次从上次位置继续\n3. 弹幕顶部/底部与滚动分轨，密集时不再叠字\n4. 转码等待可看进度、可停止；切集或离开会自动取消后端任务\n5. 4K 无硬解直接提示换线路；支持硬解的 NAS 可硬解转 1080p\n6. 设置页修复关闭后端插件后扫描地址存不下、重连仍用旧地址",
+          "updated_at": "2026-11-20T08:33:44Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.19/meow_1.2.19_x86.fpk",
+              "sha256": "432e36994866675f2b18a150f6a8dfab4bd3c9502d717811d556701776ab35a6",
+              "size": 22152562
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.19/meow_1.2.19_arm.fpk",
+              "sha256": "28de65bc663fdac925bce91e2c12e33c2de0141700b112e29543de52d2801aae",
+              "size": 22119956
+            }
+          }
+        },
+        "1.2.20": {
+          "changelog": "1. 片库：应用内目录树选目录，直接列出飞牛授权的文件夹，不用再手打路径\n2. 同一目录不能重复加库；父子目录重叠会提示，避免重复扫描\n3. 飞牛套件：补齐分发信息，更新说明随版本自动生成",
+          "updated_at": "2026-11-20T10:47:04Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.20/meow_1.2.20_x86.fpk",
+              "sha256": "27f778f5c2efe9148e7eaa49b43f927b2894c1b22346c043d1079e23a8450efc",
+              "size": 22157957
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.20/meow_1.2.20_arm.fpk",
+              "sha256": "15cede7a9adbf926139a94c3c792e9978d8ac331d42f6d6854eb1ef34cba4e17",
+              "size": 22123893
+            }
+          }
+        },
+        "1.2.21": {
+          "changelog": "1. 飞牛套件：应用中心更新说明正常换行，不再每行末尾多一个反斜杠\n2. 播放器：修好片尾切集后连跳好几集的问题，下一集从开头正常播放\n3. 时间轴弹幕密度条：鼠标移过进度条时不再上下抖动",
+          "updated_at": "2026-11-20T14:27:09Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.21/meow_1.2.21_x86.fpk",
+              "sha256": "7cccd72e6f819f7d53c9acb94727ee0ac73d077c2a91dac436908dc74a4aeccf",
+              "size": 22162158
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.21/meow_1.2.21_arm.fpk",
+              "sha256": "99fc76ab87c06376dbed9ffcd6d70e8c6f66e66321bfe5f7f1b45529ad377507",
+              "size": 22125129
+            }
+          }
+        },
+        "1.2.22": {
+          "changelog": "1. 加密源：电脑、Docker、飞牛和电视都能加载加密源包，搜索、详情、播放可用\n2. 片库：10-bit/Hi10P 视频可自动转码播放，断流续转，4K 支持中途起转与丢帧修复\n3. 无声文件：AC3 等无声片库可选原生播放或转码，电视支持页内原生播放器\n4. 倒计时：播放页可选关机、休眠或退出应用，电视无 root 时关机自动改为退出\n5. 多仓：配置页可保存多个源仓并一键切换，不用每次重新填写\n6. 播放器：底栏和顶栏改半透明，老款投影显示正常；更多 JS 源可直接加载",
+          "updated_at": "2026-11-24T15:13:25Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.22/meow_1.2.22_x86.fpk",
+              "sha256": "acd02929e8db3e94f4b371ab636821fd5bc0d6ff8506e768f66395288ed11bd7",
+              "size": 56767008
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.22/meow_1.2.22_arm.fpk",
+              "sha256": "26f2b5737dc59521c7de89f27b38972a17942d6971dd920ef13a536df16e5b43",
+              "size": 56733691
+            }
+          }
+        },
+        "1.2.23": {
+          "changelog": "1. iOS：iPhone 版可直接跑 JS/Python 源，加密源兼容层补齐\n2. Python 源：电视、PC、Docker 和飞牛都能加载 .py 源\n3. 加密源：核心库按平台裁剪，安装包体积减半（34MB→15~16MB）\n4. iOS：全屏横屏、双击暂停、音量浮层、后台保播、进度恢复一批修复\n5. 播放器：拖进度恢复、锁按钮、自动横屏与全屏统一；站点可见性修复\n6. 飞牛：外网访问时直播/点播子清单全失败、线路偶尔误判断、微应用提示后端未连接",
+          "updated_at": "2026-11-26T12:20:08Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.23/meow_1.2.23_x86.fpk",
+              "sha256": "73e147601e88aae60c2bf5f3e6f84d4081c7ea671106458a1812b8c46631e159",
+              "size": 37947930
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.23/meow_1.2.23_arm.fpk",
+              "sha256": "ac99b9d02a96df6540f19ac73834f6a01ecb8a4929ed17fa515250733873147c",
+              "size": 36893420
+            }
+          }
+        },
+        "1.2.24": {
+          "changelog": "1. PC：Python 运行时插件装上后无法启动的问题已修复\n2. PC：插件启动失败会留下日志，便于定位问题",
+          "updated_at": "2026-11-26T23:29:13Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.24/meow_1.2.24_x86.fpk",
+              "sha256": "d7b7e69e15bd3331b55a58521a847f1820815fcbc3f848e904137c50f2f8ecf4",
+              "size": 37946040
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.24/meow_1.2.24_arm.fpk",
+              "sha256": "af963319dbfdbefefb7bf1249b927d8ddbcb402a8ab3b4968cd8f692ea633c94",
+              "size": 36895597
+            }
+          }
+        },
+        "1.2.25": {
+          "changelog": "1. 本机插件列表固定顺序，Node 运行时更名「Node 环境」，状态旁标 JS / PY\n2. PC：Python 源可用（此前运行时被 JS 占用，只报「只支持 .js」）\n3. 运行时端口顺延后自动重新对接，.js 转发不再断链\n4. 飞牛：安装包内置 JS / Python 运行时，NAS 上两类源都能用\n5. TV：内置 JS 运行时兼容 CatVod 形态的源，端口固定不再随机\n6. Docker：drpy 镜像升级，容器部署的 .js 源恢复可用",
+          "updated_at": "2026-11-27T02:12:16Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.25/meow_1.2.25_x86.fpk",
+              "sha256": "35d310e4cf1821772af739c88b823cb004a15012c770c693ed971ed1c7cef4b6",
+              "size": 45391946
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.25/meow_1.2.25_arm.fpk",
+              "sha256": "9555c01ad0acfe7c73182d97fd0e57867fa6331c0ef59477e656c263901f2144",
+              "size": 43733351
+            }
+          }
+        },
+        "1.2.26": {
+          "changelog": "1. NAS 等低性能设备上 .js 源首次搜索超时的问题已修复\n2. 运行时探活通过时自动解除熔断，脚本源不再整批失效",
+          "updated_at": "2026-11-27T02:58:08Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.26/meow_1.2.26_x86.fpk",
+              "sha256": "a04fdc91197bd9358b0d94ca63b91d524f322b35ec0279226c5326d08cfb614c",
+              "size": 45391945
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.26/meow_1.2.26_arm.fpk",
+              "sha256": "e78ee2c9bd859d789edb572ff1e95054f1e7f943152ba1c7a76205328642146e",
+              "size": 43731723
+            }
+          }
+        },
+        "1.2.27": {
+          "changelog": "1. JS 运行时按 CPU 核数分配工作线程，低配 NAS 不再因内存吃满而超时\n2. Python 运行时不再在探测期间卡住其它请求，两类源可同时正常搜索\n3. 弱设备上运行时探活的判定放宽，脚本源不再被整批跳过",
+          "updated_at": "2026-11-27T03:33:57Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.27/meow_1.2.27_x86.fpk",
+              "sha256": "4c5ace1fd839de2a1451c8fd7e2946063a85f39b997dec8c3db0896a3b6036fa",
+              "size": 45391203
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.27/meow_1.2.27_arm.fpk",
+              "sha256": "6788c91dde4f488526ba9093694b1dfc10ae15f5148699f4ee6338e7860f7406",
+              "size": 43733296
+            }
+          }
+        },
+        "1.2.28": {
+          "changelog": "1. 弹幕匹配更准：多源候选统一打分，衍生剧和剧场版降权，集数不足不再硬夹\n2. 腾讯弹幕「几十秒有、几十秒空」的时间轴错位已修复\n3. 弹幕缓存加版本门，旧的错位数据自动失效并重新获取\n4. 弹幕取源避开上游限流，切到第二集不再只剩几十条\n5. 日志面板能看到后端 500 与转码失败的完整原因\n6. 高频请求不再刷屏日志，慢请求（3 秒以上）自动留痕",
+          "updated_at": "2026-11-27T06:46:06Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.28/meow_1.2.28_x86.fpk",
+              "sha256": "87b620daa137671468b8f855ff012b5f350c2d97fdd1bea5fc4ae469ec21592b",
+              "size": 45409318
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.2.28/meow_1.2.28_arm.fpk",
+              "sha256": "945ca0fed191d6dd36fc35baf30cc0b2c38ece0c9974bafb2be1d2c8dd9bbe70",
+              "size": 43744050
+            }
+          }
+        },
+        "1.3.0": {
+          "changelog": "1. iOS：片库与网盘视频原生播放（VLCKit），后台保播、进度恢复、锁屏控制齐了\n2. 运行时分层：.js 与 .py 各连各的引擎互不拖累，TV 的 .py 源恢复可用\n3. 弹幕：多源统一打分更准，腾讯时间轴修复，切集不再被上游限流截断\n4. 日志面板能看到后端 500 与转码失败的完整原因，慢请求自动留痕\n5. 插件升级链路修复：装脚本运行时自动带 Node，Docker 运行时镜像不再漏发\n6. 插件命名统一（引擎叫运行时、业务包叫组件），更新中心补齐 Python 运行时",
+          "updated_at": "2026-11-27T14:05:57Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.0/meow_1.3.0_x86.fpk",
+              "sha256": "a716df5a21acd311930cd86e723da19a10852ca857b5f427e088d6a64b0528b0",
+              "size": 45415983
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.0/meow_1.3.0_arm.fpk",
+              "sha256": "be090d3a8c8969b660a3bde052126006ae6379c61da05b47339c07c1aea460fc",
+              "size": 43750863
+            }
+          }
+        },
+        "1.3.1": {
+          "changelog": "1. 直播：点画面呼出控制栏不再暂停或弹分类面板，底栏「频道」键可开分类台列表，点正在播的台不重播\n2. 直播：竖滑调音量/亮度不再时灵时不灵\n3. 设置：导入历史可回填之前用过的配置地址，换源之后旧的多仓列表不再显示\n4. 日志：模块下拉可用遥控器操作，播放信息里非致命错误不再显示成红错\n5. 老 Android（9）修复：safeDns 不再打挂整机 HTTPS，加密线路播放不再被 403 拦\n6. TV：坏 jar 不再卡死网关启动，更新进度数字不再重复百分号",
+          "updated_at": "2026-11-28T03:26:04Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.1/meow_1.3.1_x86.fpk",
+              "sha256": "3c7786f9518ea4ae4757d7cd4fa56328bbdf6a348a262518908e88882a499061",
+              "size": 45423653
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.1/meow_1.3.1_arm.fpk",
+              "sha256": "4b9816e8f2bbecf65aa3ab396928feb00ee8d751fbf9ae8fff32905b11ac21f7",
+              "size": 43762163
+            }
+          }
+        },
+        "1.3.2": {
+          "changelog": "1. 片头跳过不再跳过头（标记 2:03 偶发跳到 4:06 的双倍问题已修复）\n2. TV 弹幕搜索的剧名框能正常聚焦输入，设置/日志/片库等其余输入框一并补齐\n3. 综艺一期拆上下两集时下期弹幕不再丢失，搜索与自动抓取都能命中\n4. 下拉框打开时焦点直接落在当前选中项（站点/倍速/筛选等），不用再翻着找",
+          "updated_at": "2026-11-29T09:50:25Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.2/meow_1.3.2_x86.fpk",
+              "sha256": "d0e745222ebce307fbaa855ba2cfa0f7dd6f2f5114dffca7165facf58c5d2768",
+              "size": 45417335
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.2/meow_1.3.2_arm.fpk",
+              "sha256": "e68f5c90fb8d480fa2a3142564208fb694ecf6de99a54da7939d6e7f10d8e423",
+              "size": 43763830
+            }
+          }
+        },
+        "1.3.3": {
+          "changelog": "1. 换集、换线路后自动接着播，不再停在第一帧等你按播放\n2. 跳过片头、片尾后画面继续播放，不再卡进暂停状态\n3. 多集共用同一个播放地址的源，换集后也会重新起播\n4. 弹幕设置里能看到本次弹幕的来源和抓取参数，对不齐时好定位",
+          "updated_at": "2026-11-29T12:20:15Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.3/meow_1.3.3_x86.fpk",
+              "sha256": "8a1b9378bef33903c43927fcfef25aac6d20b125eb0f0283b8bd0e850e3f72c5",
+              "size": 45423246
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.3/meow_1.3.3_arm.fpk",
+              "sha256": "75b474282ae1f32d746a6466ec4046efd14cd742dbeb8056eb29853297449ac4",
+              "size": 43762412
+            }
+          }
+        },
+        "1.3.4": {
+          "changelog": "1. 直播页点画面只呼出控制栏，不再把直播暂停\n2. 大屏电视直播页不显示底部控制栏，遥控器 OK 直接开频道列表\n3. 直播频道面板关闭后自动回到控制栏，不会关完一片空白\n4. 播放页「更多」新增画面模式：原比例、自适应、填充、拉伸、拉高、拉宽\n5. 设置页「画面缩放」与播放页一致，六档随时同步\n6. 慢速源按自身耗时分配等待时间并在独立通道运行，不再被永久跳过",
+          "updated_at": "2026-11-30T00:35:39Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.4/meow_1.3.4_x86.fpk",
+              "sha256": "27bd09dd602324c4dcf7bd86e8862adae497eefee93854a2e847fd4eb16e6177",
+              "size": 45424196
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.4/meow_1.3.4_arm.fpk",
+              "sha256": "0441a9510b45602a6c102a6da0a96ec651883fdaab5b12db2f83465ca11c9fa2",
+              "size": 43766834
+            }
+          }
+        },
+        "1.3.5": {
+          "changelog": "1. 竖屏「我的」改为历史、收藏、片库三页签，左右滑动即可切换\n2. 手机底栏第四项恢复「设置」，片库收进「我的」，入口不再重复\n3. 竖屏搜索一源一卡并可看线路数，详情无源时直接列出其他可播源\n4. 历史与收藏可按源筛选，源已移除的标记虚线，不会整页空白\n5. 设置页可搜索设置项，输入缓存、弹幕等直接跳到对应位置\n6. 新增诊断中心与全链路追踪，断连提示统一且能自动恢复",
+          "updated_at": "2026-11-30T06:09:57Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.5/meow_1.3.5_x86.fpk",
+              "sha256": "7c4268516c127033a176ae3a072cca7ee35d45defb056af5800baad243057818",
+              "size": 45477904
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.5/meow_1.3.5_arm.fpk",
+              "sha256": "34ef3ab44bd342ce9460eaac39c5f07312f7619e7f33d5b36a1939d73f6b2a89",
+              "size": 43813448
+            }
+          }
+        },
+        "1.3.6": {
+          "changelog": "1. 直播页音量条移到右侧，左上返回随控制栏同步显隐\n2. 详情页展开简介时背景填色跟着铺满，不再截断\n3. 「更多」里的画面模式改为点开再选，不再常驻铺满面板\n4. 画面模式五档：自适应、填充、拉伸、拉高、拉宽，拉高拉宽居中留边\n5. iOS 退到后台再回来，内嵌源运行时自动恢复，无需重开 App",
+          "updated_at": "2026-11-30T09:06:20Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.6/meow_1.3.6_x86.fpk",
+              "sha256": "17913fb6940da46f5200a5a5608005c5b6bc99309548e823a92277c0b8453d04",
+              "size": 45472487
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.6/meow_1.3.6_arm.fpk",
+              "sha256": "aab2b3281527a340f5b7abf1f1987212ec45e4e4eb6d56eb69712370f9622cb2",
+              "size": 43813740
+            }
+          }
+        },
+        "1.3.7": {
+          "changelog": "1. 返回上一页立即显示上次内容，同时在后台静默刷新\n2. 搜索、分类、详情来回切换不再空白重拉，筛选与结果都保留\n3. 海报加载限流并做内存缓存，长列表滚动更顺、省流量\n4. 接口响应启用 gzip，弱网下首页与片库加载更快\n5. 首页、直播、片库的超长列表分批渲染，打开不再卡住\n6. 本机执行缺源包时提示「请先导入源包」，导入后可直接启动",
+          "updated_at": "2026-11-30T12:45:10Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.7/meow_1.3.7_x86.fpk",
+              "sha256": "46678a9c02aa76ba4e0d9955971acfec812ce34af1a820691a489b47055c752a",
+              "size": 45482949
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.7/meow_1.3.7_arm.fpk",
+              "sha256": "d246a58a330520a18e6e549d633f3d5a80ea38b4e4e8dc8684b4d5602c70ec1e",
+              "size": 43822994
+            }
+          }
+        },
+        "1.3.8": {
+          "changelog": "1. 修复导入源后大量站点误报「未生效」，切源与重启后列表即时恢复准确\n2. TV 本机网关更稳：停用立即生效、冷启动不再白等、后端地址保存即生效\n3. 搜索提速：慢源自动分流与跳过，聚合搜索明显变快\n4. 新增诊断与日志：跨进程日志与链路追踪，AI 助手可识别后端不可达并给出建议\n5. 界面打磨：详情长集名自适应列宽、直播左上角改为真返回、竖屏页签专属\n6. 新增 macOS 桌面端，Apple 芯片与 Intel 各一份 dmg，插件与运行时单独下载",
+          "updated_at": "2026-12-01T10:34:21Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.8/MeowTV_01_fnos_x86_1.3.8.fpk",
+              "sha256": "3300045185f0f11d26b6403b4551815c435b905446f90802f5f13ea58056ed00",
+              "size": 45563418
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.8/MeowTV_01_fnos_arm_1.3.8.fpk",
+              "sha256": "8328fae11582f728f56666e538ddb35c50e598f94252271f4c889d6cbee10945",
+              "size": 43893369
+            }
+          }
+        },
+        "1.3.10": {
+          "changelog": "1. 修复 TV 更新框显示成运行时模块、点更新装错包的问题\n2. 修复 macOS 插件点安装提示包结构不对（node 缺清单文件）\n3. 修复侧载商店源（AltStore / SideStore）刷新提示 404\n4. 修复设置页扫描卡死、直播菜单重复、清空历史后重启又复原\n5. 修复 Windows 安装包偶发打包失败，发版更稳\n6. macOS 壳与插件改为一次构建，发版不再因排队等 macOS 机器被取消",
+          "updated_at": "2026-12-02T00:34:09Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.10/MeowTV_01_fnos_x86_1.3.10.fpk",
+              "sha256": "41feab92f37684f4d20bce5739e915d9d46a16137abe164e31ce391974e6e5a3",
+              "size": 45567256
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.10/MeowTV_01_fnos_arm_1.3.10.fpk",
+              "sha256": "3a38ec61d06a995ed977aaaaf7e2b11c1e126b29c99f7e085a858dba9220d483",
+              "size": 43897550
+            }
+          }
+        },
+        "1.3.11": {
+          "changelog": "1. 修复 macOS 导入源包后站点全空的问题（缺 dex 转换与加密源组件）\n2. 导入源包时若源 jar 下载失败，设置页会提示原因并继续使用旧 jar\n3. 修复 TV 扫描局域网后端偶发失败的问题\n4. 发版构建更稳，macOS 构建不再因排队被取消",
+          "updated_at": "2026-12-02T04:49:41Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.11/MeowTV_01_fnos_x86_1.3.11.fpk",
+              "sha256": "2ec2282b5bb14d8335857c9b62a0fc3e75c0bf9df7ca55657f45d5a4b5e88a18",
+              "size": 45565686
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.11/MeowTV_01_fnos_arm_1.3.11.fpk",
+              "sha256": "603aaa3d1b5078b5bd8284bfbdcadbc28ab83f68c60667c38e605b741d417bfc",
+              "size": 43896762
+            }
+          }
+        },
+        "1.3.12": {
+          "changelog": "1. 界面质感升级：顶栏与分类条融合成整块玻璃面板，弹层带淡入入场，对齐苹果应用观感\n2. 详情页背景氛围升级：海报模糊铺顶、底部渐隐，横竖屏观感一致\n3. 片库详情对齐点播详情：新增氛围背景，选集改内部滚动，页面不再被整季撑长\n4. 片库竖屏右滑改逐级返回，不再一步退出片库\n5. 交互手感：搜索框改填充式、底部菜单可下滑关闭、开关页签换弹簧动画\n6. 修复 macOS 窗口圆角与转码时 ffmpeg 插件目录查找失败的问题",
+          "updated_at": "2026-12-02T07:28:47Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.12/MeowTV_01_fnos_x86_1.3.12.fpk",
+              "sha256": "242f5347dcfdad149b877bb2a966a7ff1bed3d7361b12d32344b06f709e97293",
+              "size": 45566973
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.12/MeowTV_01_fnos_arm_1.3.12.fpk",
+              "sha256": "0267c728deb541858744ab7cf74a5fb1e7fae189de0c7b442820e8b7b3a75fb1",
+              "size": 43894184
+            }
+          }
+        },
+        "1.3.15": {
+          "changelog": "1. Windows 免安装包改便携 zip（含运行库），解压即用，不再提示缺少 DLL\n2. 导入源包默认改为切换（与主流影视应用一致），并入模式补防误覆盖提示\n3. 源导入体验 1~8 项优化：源地址绝对化、导入预览、单站移除、运行时报缺口等\n4. 新增 AI 悬浮球：可拖拽吸附边缘，大屏电视/投影按设备隐藏（菜单键唤起）\n5. 修复下拉刷新中途误触发、横向手势被吞；补苹果感动效收尾\n6. 修复 TV 设置/搜索/诊断页的方向键边界、输入框卡死与返回键问题",
+          "updated_at": "2026-12-02T11:58:00Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.15/MeowTV_01_fnos_x86_1.3.15.fpk",
+              "sha256": "a82a5fbedf7bef5d6c6d467a0de4b1485544e69d1009487e9ea6c0e755eb85af",
+              "size": 45570222
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.15/MeowTV_01_fnos_arm_1.3.15.fpk",
+              "sha256": "351c28ab95f7b04c9509c18f58c778a73a1fdbe400ff119d70c5043f56bf57ac",
+              "size": 43906360
+            }
+          }
+        },
+        "1.3.16": {
+          "changelog": "1. 修复 TV 上 Node 运行时插件装了卸不掉的问题\n2. 修复手机竖屏片库页手势返回一次退回主页的问题（现在逐级回退）",
+          "updated_at": "2026-12-02T14:39:41Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.16/MeowTV_01_fnos_x86_1.3.16.fpk",
+              "sha256": "7dc473cc8920c7030cddb7475c6f2f7d02236f94b27f1a4a7a4c76a78024e11c",
+              "size": 45575347
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.16/MeowTV_01_fnos_arm_1.3.16.fpk",
+              "sha256": "fd24a95233c3f848178fa1f8d63cf12e1962438a58cffcf22783c7f1c95a0757",
+              "size": 43906815
+            }
+          }
+        },
+        "1.3.17": {
+          "changelog": "1. 修复 TV 上 Node 运行时插件装了卸不掉的问题\n2. 修复手机竖屏片库页手势返回一次退回主页的问题（现在逐级回退）\n3. 修复 TV 上 Python 运行时插件点开白屏、应用内无法卸载的问题",
+          "updated_at": "2026-12-02T15:28:27Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.17/MeowTV_01_fnos_x86_1.3.17.fpk",
+              "sha256": "e9835d191974ce88806f8a043c161f69d8c82a25db01e910d731505118eaa63d",
+              "size": 45572325
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.3.17/MeowTV_01_fnos_arm_1.3.17.fpk",
+              "sha256": "b1351ad88a7db35af92965729fb1b8f6d62bbb2087d91079008feb0a491530e7",
+              "size": 43903316
+            }
+          }
+        },
+        "1.4.0": {
+          "changelog": "1. 飞牛fpk签名强制换包名（自动迁移旧版数据，装完可卸旧版，注意勿清数据！）\n2. 新增源生命周期管理：手动刷新、检查更新与定时刷新，源有新版本不用重导配置。\n3. 新增出站体检：检测各源端口可达性并给出可行动提示，列表只报不可达项。\n4. 直播支持 http-flv 格式播放。\n5. 修复 TV 端播放预检失败、python 源状态误报与移动端底栏空位遮挡。\n6. Windows 便携版资产更名 portable，下载页增加「只装一个」对照表防呆。",
+          "updated_at": "2026-12-03T10:31:42Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.4.0/MeowTV_01_fnos_x86_1.4.0.fpk",
+              "sha256": "21978495b363c6fb2ee0747c0a1bae05bf5b709813caa4ac0e258d9de5147841",
+              "size": 45670029
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.4.0/MeowTV_01_fnos_arm_1.4.0.fpk",
+              "sha256": "6536967917192bd7379cfb47a204acd81cc1e5a730936ceea2b13051b7a25ad5",
+              "size": 44004748
+            }
+          }
+        },
+        "1.5.0": {
+          "changelog": "1. TV 遥控器左右键长按改为进度预览、松手才跳转，倍速长按保留。\n2. 慢源自适应缓冲：卡顿先自动加缓冲、降清晰度，不再动辄换线路。\n3. 播放失败页改为真实原因加线路清单，可直接一键切换到可用线路。\n4. 播放信息面板补帧率、分片耗时、请求成败等排查字段，两列不溢出。\n5. 直播页视觉对齐点播：底部遮罩、台名区、换台体验全面一致。\n6. 新增缓冲策略设置项；播放器右上角信息支持暂停时显示本机时间。",
+          "updated_at": "2026-12-04T14:35:14Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.5.0/MeowTV_01_fnos_x86_1.5.0.fpk",
+              "sha256": "caead2577a8028389310b1155b4b9d4473070fd51a66eb730b128689b9706e0c",
+              "size": 45682834
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.5.0/MeowTV_01_fnos_arm_1.5.0.fpk",
+              "sha256": "e524ab50b4c0bc2195d2c168cdc9f4fd132eeb193919b31ccd13086a42bcbb7c",
+              "size": 44018899
+            }
+          }
+        },
+        "1.5.1": {
+          "changelog": "1. TV 遥控器左右键长按改为进度预览、松手才跳转，倍速长按保留。\n2. 慢源卡顿先自动加缓冲、临时降清晰度，不再动辄换线；恢复后自动切回。\n3. 播放失败页按真实原因列出线路，可一键切换；信息面板补齐排查字段。\n4. 直播页视觉对齐点播；新增缓冲策略、慢时降清晰度与右上角时间设置。\n5. 飞牛 fpk 应用内更新修复（安装名 meowtv）；弹幕默认稀疏 65%、面板打开照常显示。\n6. 源导入重做：免选 jar、预览降噪、源配置历史回退、出站体检直达、手机页切仓查更新。",
+          "updated_at": "2026-12-05T03:08:20Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.5.1/MeowTV_01_fnos_x86_1.5.1.fpk",
+              "sha256": "4684c40893a4eb3c8b39ca62f600f03c8dc76e211efd5ad49ebe6dfce73b25c5",
+              "size": 45684974
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.5.1/MeowTV_01_fnos_arm_1.5.1.fpk",
+              "sha256": "b1eaf7504d479107c389230dc4c0fbb429e7a547014ba8da07821722ba2a9f3b",
+              "size": 44020815
+            }
+          }
+        },
+        "1.5.2": {
+          "changelog": "1. TV 左右键长按改为进度预览、松手跳转；慢源自动加缓冲降清晰度、恢复自动切回。\n2. 播放失败页按真实原因列线路可一键切换；信息面板补齐排查字段。\n3. 直播页视觉对齐点播；新增缓冲策略、慢时降清晰度与右上角时间设置。\n4. 飞牛 fpk 应用内更新修复；弹幕默认稀疏 65%、面板打开照常显示。\n5. 弹幕搜索按返回先回到搜索按钮，再按一次才关闭；详情长集名横屏至少两列。\n6. 源导入重做：免选 jar、预览降噪、源配置历史回退、出站体检直达、手机页切仓查更新。",
+          "updated_at": "2026-12-05T03:42:52Z",
+          "os_min_version": "1.2.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.5.2/MeowTV_01_fnos_x86_1.5.2.fpk",
+              "sha256": "7a65406bd9a9b3213ff931a9ff4ab1409f1fd0cd4def9fe6843946487e130f15",
+              "size": 45680882
+            },
+            "arm": {
+              "download_url": "https://github.com/upchr/meow/releases/download/release-v1.5.2/MeowTV_01_fnos_arm_1.5.2.fpk",
+              "sha256": "f2ad52a31acac9d29174e529b41e8b247e897b9ce1e42caabf9d9cd0a0a86818",
+              "size": 44017222
+            }
+          }
+        }
+      }
+    }
+  }
+}
