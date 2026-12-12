@@ -1,0 +1,642 @@
+{
+  "version": 2,
+  "name": "猫窝 Meow",
+  "identifier": "com.meow.player.source",
+  "sourceURL": "https://github.com/upchr/meow/releases/latest/download/altstore-source.json",
+  "description": "猫窝 iOS 端（未签名 IPA）。列表按版本记录，每条带该版本 IPA 与更新说明；用 SideStore / LiveContainer 添加本源即可安装与升级。",
+  "apps": [
+    {
+      "name": "猫窝",
+      "bundleIdentifier": "com.meow.player.ios",
+      "developerName": "meow",
+      "subtitle": "iPhone / iPad 客户端（未签名 IPA）",
+      "localizedDescription": "猫窝 iPhone / iPad 客户端。包内自带 Java 后端与弹幕聚合，装好导入源包即可使用，不需要另起 Docker 或 PC 后端。未签名 IPA，需 Apple ID 自签；免费账号签名 7 天有效，过期在侧载工具里重签。",
+      "iconURL": "https://upchr.github.io/meow/logo-192.png",
+      "tintColor": "#3478F6",
+      "category": "utilities",
+      "screenshots": [],
+      "versions": [
+        {
+          "version": "1.5.9",
+          "date": "2026-12-12",
+          "localizedDescription": "1. 新增应用内网络出口：支持 HTTP/SOCKS5 代理与安全 DNS，PC、TV、Docker 都能配置。\n2. TV 原生播放支持走应用内代理中转，受限网络下更容易播放。\n3. TV 统一 Fongmi 兼容层，补齐常用 JS 全局与模块探测，HGhubX 源可直接运行。\n4. TV 新增 Node drpy 执行通道，可按站点选择 .js 引擎运行。\n5. Park 源补齐 http.request 与初始化调用，更多 Park 格式源能搜能播。\n6. 手动搜索弹幕改走独立搜索接口并并发查询多个源，慢源不再拖住结果，空结果只短暂缓存。\n7. 修复 TV 弹幕搜索与跳时间弹框的焦点和返回键问题。\n8. QQ 机器人可识别群友图片提问，支持多群图片群发与定时发送。\n9. 新增多仓聚合导入：肥猫、脚本源、18no、Fndepot、aiwex 五个仓库共 348 站，可先探测再切换。\n10. 多仓地址支持相对路径，插件更新识别更稳。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.9/MeowTV_03_ios_1.5.9.ipa",
+          "size": 108664060,
+          "minOSVersion": "15.0",
+          "sha256": "aa9be56b5112315958c562fecbc378ef0895a7b8559ecaa982f542059442535a"
+        },
+        {
+          "version": "1.5.8",
+          "date": "2026-12-11",
+          "localizedDescription": "1. 新增 vbox/Fongmi 短名格式 JS 源兼容，导入后能搜能播。\n2. 应用内新增帮助与使用指南，AI 面板可直接查「怎么用」。\n3. 竖屏首页支持左右滑动切换分类，顶栏搜索框移到右侧。\n4. 片库 SMB 支持两级目录浏览，方括号与四位集号能识别。\n5. 片库与背景图新增删除入口，按钮位置不再挡住操作。\n6. 弹幕时钟改用墙钟，长时间播放弹幕不再偏晚。\n7. iOS 原生播放器适配安全区，弹幕不再压到刘海与圆角。\n8. 原生播放器底栏新增回播放页按钮，电视端删除按钮加大。\n9. 竖屏多仓与统计弹框贴合按钮，直播返回键不再与底栏重叠。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.8/MeowTV_03_ios_1.5.8.ipa",
+          "size": 108619834,
+          "minOSVersion": "15.0",
+          "sha256": "e6c300beeac3f3a6470238cc0f4e26f14fa3cdb26f5d4669759e91e8e54d759e"
+        },
+        {
+          "version": "1.5.7",
+          "date": "2026-12-10",
+          "localizedDescription": "1. TV 切集音量不再掉到最小，静音恢复回到原音量。\n2. 片头标记不再覆盖历史续播位置。\n3. 电视端运行时安装/下载更稳：线路记忆、探测超时缩短。\n4. 设置页「读取配置」改后台任务，修复无响应与断连。\n5. 手机跑 TV 壳：直播页补底栏、空态页面可滚动。\n6. PC 插件下载对齐应用更新：真进度、低速自动换线。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.7/MeowTV_03_ios_1.5.7.ipa",
+          "size": 107848839,
+          "minOSVersion": "15.0",
+          "sha256": "1ef30dbc38a36ea6f2576d5f3a0b4ed5ee1090ffbc5f99a94ebb19472195675a"
+        },
+        {
+          "version": "1.5.6",
+          "date": "2026-12-08",
+          "localizedDescription": "1. 新增 Park 源引擎：Hentai-Park 格式源（18no 成人仓）在 PC / TV / iOS 都能搜能播。\n2. 源导入镜像升级：一个地址给点播 + 直播，新增 18no 仓与直播台清单页面。\n3. 支持多源包追加：一次导入多个源包，站点分表路由，可单独卸载某个包。\n4. 系统音量键直接调播放器音量：TV / iOS 侧键与滑块同步，静音恢复不再跳满。\n5. 新增品牌开屏与启动遮罩：显示猫窝背景与白猫图标，加载反馈统一。\n6. 播放信息面板加高并避开安全区；iOS 回前台后端重启有友好提示。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.6/MeowTV_03_ios_1.5.6.ipa",
+          "size": 107846525,
+          "minOSVersion": "15.0",
+          "sha256": "b62557a80c5caa0b3aba2b3341b6b71030500d9fbb105439170d8df5cc67df85"
+        },
+        {
+          "version": "1.5.5",
+          "date": "2026-12-07",
+          "localizedDescription": "1. 修复返回首页偶发闪屏：内容加载后不再突然跳到上次位置。\n2. 有可撤回的上一次配置时显示「可撤回」胶囊，点一下直达撤回页。\n3. 源配置历史支持单条删除，只删记录，不影响当前配置。\n4. 源读取统一：一个「读取」自动识别单仓/多仓，多仓自动列仓并探测。\n5. 肥猫新版多仓可用：带中文路径的配置地址（如 /多仓）不再连接失败。\n6. 自建源服务按访问地址自动适配，新增 /vod、/live 短路径。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.5/MeowTV_03_ios_1.5.5.ipa",
+          "size": 105975855,
+          "minOSVersion": "15.0",
+          "sha256": "1a69c868edfa05dd162ba821438c6081483a3e2e88f6f74b7cc6c7139cf6ac9c"
+        },
+        {
+          "version": "1.5.4",
+          "date": "2026-12-07",
+          "localizedDescription": "1. 修复 PC / Web / 飞牛上「保存并重连」点了没反应。\n2. 局域网扫描更快更准，扫不到或偶尔漏掉后端的问题修复。\n3. 加密源包在 PC 端可直接解密加载，导入后站点能搜能播。\n4. 多仓列表改说人话：能用几站、切过去会不会换源包，一眼看清。\n5. 单仓地址探测不再覆盖多仓列表；读取与导入结果紧贴预览卡显示。\n6. 修复 iPhone / iPad 上下拖拽时的黑块与顶栏被拽走。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.4/MeowTV_03_ios_1.5.4.ipa",
+          "size": 105973507,
+          "minOSVersion": "15.0",
+          "sha256": "38ac1d412b0e035f484a4e3009d57d195764915e87587dbbea5011651ce9a3f6"
+        },
+        {
+          "version": "1.5.3",
+          "date": "2026-12-06",
+          "localizedDescription": "1. 投影仪低内核保留透明：播放浮层、菜单、弹层只丢模糊，不再刷成实色。\n2. TV 长按左右键提速到 15/45/90 秒每秒，单击仍是 10 秒。\n3. 修复 TV 返回键：弹幕搜索弹框先回搜索钮再关，详情/播放页不再多按返回。\n4. 详情页「其他源」边搜边补，窗口 20 秒，不再只显示第一个。\n5. 右上角时间改 24 小时制带秒；顶栏出现时自动隐藏；片库空态文案简化。\n6. 老设备弹幕默认一次性迁到稀疏 65%，用户手动改过则保持原设置。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.3/MeowTV_03_ios_1.5.3.ipa",
+          "size": 105961888,
+          "minOSVersion": "15.0",
+          "sha256": "069f10645798323c03ea8ee65c18d040403d244f1664edbd70788f95349358c6"
+        },
+        {
+          "version": "1.5.2",
+          "date": "2026-12-05",
+          "localizedDescription": "1. TV 左右键长按改为进度预览、松手跳转；慢源自动加缓冲降清晰度、恢复自动切回。\n2. 播放失败页按真实原因列线路可一键切换；信息面板补齐排查字段。\n3. 直播页视觉对齐点播；新增缓冲策略、慢时降清晰度与右上角时间设置。\n4. 飞牛 fpk 应用内更新修复；弹幕默认稀疏 65%、面板打开照常显示。\n5. 弹幕搜索按返回先回到搜索按钮，再按一次才关闭；详情长集名横屏至少两列。\n6. 源导入重做：免选 jar、预览降噪、源配置历史回退、出站体检直达、手机页切仓查更新。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.2/MeowTV_03_ios_1.5.2.ipa",
+          "size": 105961754,
+          "minOSVersion": "15.0",
+          "sha256": "207627076c3cc6dcc7b7a4a93e4479bf9b5e487ac3bcfdf46291cb608408cfbd"
+        },
+        {
+          "version": "1.5.1",
+          "date": "2026-12-05",
+          "localizedDescription": "1. TV 遥控器左右键长按改为进度预览、松手才跳转，倍速长按保留。\n2. 慢源卡顿先自动加缓冲、临时降清晰度，不再动辄换线；恢复后自动切回。\n3. 播放失败页按真实原因列出线路，可一键切换；信息面板补齐排查字段。\n4. 直播页视觉对齐点播；新增缓冲策略、慢时降清晰度与右上角时间设置。\n5. 飞牛 fpk 应用内更新修复（安装名 meowtv）；弹幕默认稀疏 65%、面板打开照常显示。\n6. 源导入重做：免选 jar、预览降噪、源配置历史回退、出站体检直达、手机页切仓查更新。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.1/MeowTV_03_ios_1.5.1.ipa",
+          "size": 105961425,
+          "minOSVersion": "15.0",
+          "sha256": "c0469fd709598ae305e3c48e11458a9abdec634ba1e9dfb82a599e159c0d2874"
+        },
+        {
+          "version": "1.5.0",
+          "date": "2026-12-04",
+          "localizedDescription": "1. TV 遥控器左右键长按改为进度预览、松手才跳转，倍速长按保留。\n2. 慢源自适应缓冲：卡顿先自动加缓冲、降清晰度，不再动辄换线路。\n3. 播放失败页改为真实原因加线路清单，可直接一键切换到可用线路。\n4. 播放信息面板补帧率、分片耗时、请求成败等排查字段，两列不溢出。\n5. 直播页视觉对齐点播：底部遮罩、台名区、换台体验全面一致。\n6. 新增缓冲策略设置项；播放器右上角信息支持暂停时显示本机时间。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.0/MeowTV_03_ios_1.5.0.ipa",
+          "size": 105961538,
+          "minOSVersion": "15.0",
+          "sha256": "602bf1e8f4858d5c1f8760f8d40f5f3b3a627c31b0b7f0a84f6c11950aa6896a"
+        },
+        {
+          "version": "1.4.0",
+          "date": "2026-12-03",
+          "localizedDescription": "1. 飞牛fpk签名强制换包名（自动迁移旧版数据，装完可卸旧版，注意勿清数据！）\n2. 新增源生命周期管理：手动刷新、检查更新与定时刷新，源有新版本不用重导配置。\n3. 新增出站体检：检测各源端口可达性并给出可行动提示，列表只报不可达项。\n4. 直播支持 http-flv 格式播放。\n5. 修复 TV 端播放预检失败、python 源状态误报与移动端底栏空位遮挡。\n6. Windows 便携版资产更名 portable，下载页增加「只装一个」对照表防呆。",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.4.0/MeowTV_03_ios_1.4.0.ipa",
+          "size": 105946294,
+          "minOSVersion": "15.0",
+          "sha256": "f3cb3a2f52d002d5cfc976c4419b21b25383e3e0f5c3474eeba4cad58d01e1ce"
+        },
+        {
+          "version": "1.3.17",
+          "date": "2026-12-02",
+          "localizedDescription": "1. 修复 TV 上 Node 运行时插件装了卸不掉的问题\n2. 修复手机竖屏片库页手势返回一次退回主页的问题（现在逐级回退）\n3. 修复 TV 上 Python 运行时插件点开白屏、应用内无法卸载的问题",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.17/MeowTV_03_ios_1.3.17.ipa",
+          "size": 105855958,
+          "minOSVersion": "15.0",
+          "sha256": "c9d1fd7446b3224c5f70c875f3ab389c7089443e05fdc9eeb33513d413fcc4fa"
+        },
+        {
+          "version": "1.3.16",
+          "date": "2026-12-02",
+          "localizedDescription": "1. 修复 TV 上 Node 运行时插件装了卸不掉的问题\n2. 修复手机竖屏片库页手势返回一次退回主页的问题（现在逐级回退）",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.16/MeowTV_03_ios_1.3.16.ipa",
+          "size": 105855774,
+          "minOSVersion": "15.0",
+          "sha256": "9b4f57e3250e5335c675703a0586d771f7710853a810a743ec579e3670a6b057"
+        },
+        {
+          "version": "1.3.15",
+          "date": "2026-12-02",
+          "localizedDescription": "1. Windows 免安装包改便携 zip（含运行库），解压即用，不再提示缺少 DLL\n2. 导入源包默认改为切换（与主流影视应用一致），并入模式补防误覆盖提示\n3. 源导入体验 1~8 项优化：源地址绝对化、导入预览、单站移除、运行时报缺口等\n4. 新增 AI 悬浮球：可拖拽吸附边缘，大屏电视/投影按设备隐藏（菜单键唤起）\n5. 修复下拉刷新中途误触发、横向手势被吞；补苹果感动效收尾\n6. 修复 TV 设置/搜索/诊断页的方向键边界、输入框卡死与返回键问题",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.15/MeowTV_03_ios_1.3.15.ipa",
+          "size": 105855394,
+          "minOSVersion": "15.0",
+          "sha256": "50d60a21fe99ce1a0f98f68e044dd5e39ec0060e98e93c1e8edca6d5796e3b75"
+        },
+        {
+          "version": "1.3.12",
+          "date": "2026-12-02",
+          "localizedDescription": "1. 界面质感升级：顶栏与分类条融合成整块玻璃面板，弹层带淡入入场，对齐苹果应用观感\n2. 详情页背景氛围升级：海报模糊铺顶、底部渐隐，横竖屏观感一致\n3. 片库详情对齐点播详情：新增氛围背景，选集改内部滚动，页面不再被整季撑长\n4. 片库竖屏右滑改逐级返回，不再一步退出片库\n5. 交互手感：搜索框改填充式、底部菜单可下滑关闭、开关页签换弹簧动画\n6. 修复 macOS 窗口圆角与转码时 ffmpeg 插件目录查找失败的问题",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.12/MeowTV_03_ios_1.3.12.ipa",
+          "size": 105849961,
+          "minOSVersion": "15.0",
+          "sha256": "9def71897351ed3593afe94d30f4e5f54fbe17ed7ae0ffe90f56877107fa1e1e"
+        },
+        {
+          "version": "1.3.11",
+          "date": "2026-12-02",
+          "localizedDescription": "1. 修复 macOS 导入源包后站点全空的问题（缺 dex 转换与加密源组件）\n2. 导入源包时若源 jar 下载失败，设置页会提示原因并继续使用旧 jar\n3. 修复 TV 扫描局域网后端偶发失败的问题\n4. 发版构建更稳，macOS 构建不再因排队被取消",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.11/MeowTV_03_ios_1.3.11.ipa",
+          "size": 105846351,
+          "minOSVersion": "15.0",
+          "sha256": "c8b1792ac7c3d4365f40692fbb890fabb0ca815798f4d06c1f5299c77e8fb868"
+        },
+        {
+          "version": "1.3.10",
+          "date": "2026-12-02",
+          "localizedDescription": "1. 修复 TV 更新框显示成运行时模块、点更新装错包的问题\n2. 修复 macOS 插件点安装提示包结构不对（node 缺清单文件）\n3. 修复侧载商店源（AltStore / SideStore）刷新提示 404\n4. 修复设置页扫描卡死、直播菜单重复、清空历史后重启又复原\n5. 修复 Windows 安装包偶发打包失败，发版更稳\n6. macOS 壳与插件改为一次构建，发版不再因排队等 macOS 机器被取消",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.10/MeowTV_03_ios_1.3.10.ipa",
+          "size": 105846258,
+          "minOSVersion": "15.0",
+          "sha256": "0d8278dc0081e7890e2278af9bef1264457c276f85f41eee200b6e21c8d668ad"
+        },
+        {
+          "version": "1.3.8",
+          "date": "2026-12-01",
+          "localizedDescription": "1. 修复导入源后大量站点误报「未生效」，切源与重启后列表即时恢复准确\n2. TV 本机网关更稳：停用立即生效、冷启动不再白等、后端地址保存即生效\n3. 搜索提速：慢源自动分流与跳过，聚合搜索明显变快\n4. 新增诊断与日志：跨进程日志与链路追踪，AI 助手可识别后端不可达并给出建议\n5. 界面打磨：详情长集名自适应列宽、直播左上角改为真返回、竖屏页签专属\n6. 新增 macOS 桌面端，Apple 芯片与 Intel 各一份 dmg，插件与运行时单独下载",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.8/MeowTV_03_ios_1.3.8.ipa",
+          "size": 105844954,
+          "minOSVersion": "15.0",
+          "sha256": "a0d4e8e5f0924b7a77ff24bad29650956b240b75b49e8026d47f6012f1f7a572"
+        },
+        {
+          "version": "1.3.7",
+          "date": "2026-11-30",
+          "localizedDescription": "1. 返回上一页立即显示上次内容，同时在后台静默刷新\n2. 搜索、分类、详情来回切换不再空白重拉，筛选与结果都保留\n3. 海报加载限流并做内存缓存，长列表滚动更顺、省流量\n4. 接口响应启用 gzip，弱网下首页与片库加载更快\n5. 首页、直播、片库的超长列表分批渲染，打开不再卡住\n6. 本机执行缺源包时提示「请先导入源包」，导入后可直接启动",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.7/Meow-unsigned-1.3.7.ipa",
+          "size": 105836317,
+          "minOSVersion": "15.0",
+          "sha256": "656b1d0098e4925a8f4247a4da64bcb2b6cf5132a368ea33c8aa4f4c13d9c237"
+        },
+        {
+          "version": "1.3.6",
+          "date": "2026-11-30",
+          "localizedDescription": "1. 直播页音量条移到右侧，左上返回随控制栏同步显隐\n2. 详情页展开简介时背景填色跟着铺满，不再截断\n3. 「更多」里的画面模式改为点开再选，不再常驻铺满面板\n4. 画面模式五档：自适应、填充、拉伸、拉高、拉宽，拉高拉宽居中留边\n5. iOS 退到后台再回来，内嵌源运行时自动恢复，无需重开 App",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.6/Meow-unsigned-1.3.6.ipa",
+          "size": 105829340,
+          "minOSVersion": "15.0",
+          "sha256": "0fbe0e0e3bd0f9232015ee33d66c743891a208395240e4d9c75d2d6353f79022"
+        },
+        {
+          "version": "1.3.5",
+          "date": "2026-11-30",
+          "localizedDescription": "1. 竖屏「我的」改为历史、收藏、片库三页签，左右滑动即可切换\n2. 手机底栏第四项恢复「设置」，片库收进「我的」，入口不再重复\n3. 竖屏搜索一源一卡并可看线路数，详情无源时直接列出其他可播源\n4. 历史与收藏可按源筛选，源已移除的标记虚线，不会整页空白\n5. 设置页可搜索设置项，输入缓存、弹幕等直接跳到对应位置\n6. 新增诊断中心与全链路追踪，断连提示统一且能自动恢复",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.5/Meow-unsigned-1.3.5.ipa",
+          "size": 105819165,
+          "minOSVersion": "15.0",
+          "sha256": "336da1416755d929c42927b35266b08ba41e0bda68f82a0a3d9a2e24996eafde"
+        },
+        {
+          "version": "1.3.4",
+          "date": "2026-11-30",
+          "localizedDescription": "1. 直播页点画面只呼出控制栏，不再把直播暂停\n2. 大屏电视直播页不显示底部控制栏，遥控器 OK 直接开频道列表\n3. 直播频道面板关闭后自动回到控制栏，不会关完一片空白\n4. 播放页「更多」新增画面模式：原比例、自适应、填充、拉伸、拉高、拉宽\n5. 设置页「画面缩放」与播放页一致，六档随时同步\n6. 慢速源按自身耗时分配等待时间并在独立通道运行，不再被永久跳过",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.4/Meow-unsigned-1.3.4.ipa",
+          "size": 105766136,
+          "minOSVersion": "15.0",
+          "sha256": "618911bba367449d552445cd868ae731ad82d80bdf1a3a566bd6b3c6e4449b8b"
+        },
+        {
+          "version": "1.3.3",
+          "date": "2026-11-29",
+          "localizedDescription": "1. 换集、换线路后自动接着播，不再停在第一帧等你按播放\n2. 跳过片头、片尾后画面继续播放，不再卡进暂停状态\n3. 多集共用同一个播放地址的源，换集后也会重新起播\n4. 弹幕设置里能看到本次弹幕的来源和抓取参数，对不齐时好定位",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.3/Meow-unsigned-1.3.3.ipa",
+          "size": 105764731,
+          "minOSVersion": "15.0",
+          "sha256": "6610b5072a4c865409c605d544b662b62b7e657b1f4b88bd24295854b6f4b328"
+        },
+        {
+          "version": "1.3.2",
+          "date": "2026-11-29",
+          "localizedDescription": "1. 片头跳过不再跳过头（标记 2:03 偶发跳到 4:06 的双倍问题已修复）\n2. TV 弹幕搜索的剧名框能正常聚焦输入，设置/日志/片库等其余输入框一并补齐\n3. 综艺一期拆上下两集时下期弹幕不再丢失，搜索与自动抓取都能命中\n4. 下拉框打开时焦点直接落在当前选中项（站点/倍速/筛选等），不用再翻着找",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.2/Meow-unsigned-1.3.2.ipa",
+          "size": 105763836,
+          "minOSVersion": "15.0",
+          "sha256": "24d59bf08cc5bb9928923363cf1c8171c7e647a7613a00dd1054e50dea86b336"
+        },
+        {
+          "version": "1.3.1",
+          "date": "2026-11-28",
+          "localizedDescription": "1. 直播：点画面呼出控制栏不再暂停或弹分类面板，底栏「频道」键可开分类台列表，点正在播的台不重播\n2. 直播：竖滑调音量/亮度不再时灵时不灵\n3. 设置：导入历史可回填之前用过的配置地址，换源之后旧的多仓列表不再显示\n4. 日志：模块下拉可用遥控器操作，播放信息里非致命错误不再显示成红错\n5. 老 Android（9）修复：safeDns 不再打挂整机 HTTPS，加密线路播放不再被 403 拦\n6. TV：坏 jar 不再卡死网关启动，更新进度数字不再重复百分号",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.1/Meow-unsigned-1.3.1.ipa",
+          "size": 105762135,
+          "minOSVersion": "15.0",
+          "sha256": "eb8aea48c53e06c6c9d7b63854d0791c619b33920763838cba6da6876a51bc6b"
+        },
+        {
+          "version": "1.3.0",
+          "date": "2026-11-27",
+          "localizedDescription": "1. iOS：片库与网盘视频原生播放（VLCKit），后台保播、进度恢复、锁屏控制齐了\n2. 运行时分层：.js 与 .py 各连各的引擎互不拖累，TV 的 .py 源恢复可用\n3. 弹幕：多源统一打分更准，腾讯时间轴修复，切集不再被上游限流截断\n4. 日志面板能看到后端 500 与转码失败的完整原因，慢请求自动留痕\n5. 插件升级链路修复：装脚本运行时自动带 Node，Docker 运行时镜像不再漏发\n6. 插件命名统一（引擎叫运行时、业务包叫组件），更新中心补齐 Python 运行时",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.0/Meow-unsigned-1.3.0.ipa",
+          "size": 105756308,
+          "minOSVersion": "15.0",
+          "sha256": "33965c3814afafc3cb933f2df8e2d0be6699a2f0f6fc45b38111a6e93cef88a8"
+        },
+        {
+          "version": "1.2.28",
+          "date": "2026-11-27",
+          "localizedDescription": "1. 弹幕匹配更准：多源候选统一打分，衍生剧和剧场版降权，集数不足不再硬夹\n2. 腾讯弹幕「几十秒有、几十秒空」的时间轴错位已修复\n3. 弹幕缓存加版本门，旧的错位数据自动失效并重新获取\n4. 弹幕取源避开上游限流，切到第二集不再只剩几十条\n5. 日志面板能看到后端 500 与转码失败的完整原因\n6. 高频请求不再刷屏日志，慢请求（3 秒以上）自动留痕",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.28/Meow-unsigned-1.2.28.ipa",
+          "size": 88841507,
+          "minOSVersion": "15.0",
+          "sha256": "92cfdc6265dca8f3191dccb1927cf0b8e4db1079c54bc4c08f5584eb639feaf8"
+        },
+        {
+          "version": "1.2.27",
+          "date": "2026-11-27",
+          "localizedDescription": "1. JS 运行时按 CPU 核数分配工作线程，低配 NAS 不再因内存吃满而超时\n2. Python 运行时不再在探测期间卡住其它请求，两类源可同时正常搜索\n3. 弱设备上运行时探活的判定放宽，脚本源不再被整批跳过",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.27/Meow-unsigned-1.2.27.ipa",
+          "size": 88825266,
+          "minOSVersion": "15.0",
+          "sha256": "57d54f02930d79d7ece5488389a672f0d4e8f9d557040dfd5467e6350943991c"
+        },
+        {
+          "version": "1.2.26",
+          "date": "2026-11-27",
+          "localizedDescription": "1. NAS 等低性能设备上 .js 源首次搜索超时的问题已修复\n2. 运行时探活通过时自动解除熔断，脚本源不再整批失效",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.26/Meow-unsigned-1.2.26.ipa",
+          "size": 88823709,
+          "minOSVersion": "15.0",
+          "sha256": "640625e0977e4efcf1bb35e6ef1687ed96fbc1cc10be7f69766d2299a51579ba"
+        },
+        {
+          "version": "1.2.25",
+          "date": "2026-11-27",
+          "localizedDescription": "1. 本机插件列表固定顺序，Node 运行时更名「Node 环境」，状态旁标 JS / PY\n2. PC：Python 源可用（此前运行时被 JS 占用，只报「只支持 .js」）\n3. 运行时端口顺延后自动重新对接，.js 转发不再断链\n4. 飞牛：安装包内置 JS / Python 运行时，NAS 上两类源都能用\n5. TV：内置 JS 运行时兼容 CatVod 形态的源，端口固定不再随机\n6. Docker：drpy 镜像升级，容器部署的 .js 源恢复可用",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.25/Meow-unsigned-1.2.25.ipa",
+          "size": 88824393,
+          "minOSVersion": "15.0",
+          "sha256": "dd529264115f033738d328fdf502120838b511178ec6a57939c7f9fb39894fde"
+        },
+        {
+          "version": "1.2.24",
+          "date": "2026-11-26",
+          "localizedDescription": "1. PC：Python 运行时插件装上后无法启动的问题已修复\n2. PC：插件启动失败会留下日志，便于定位问题",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.24/Meow-unsigned-1.2.24.ipa",
+          "size": 88826414,
+          "minOSVersion": "15.0",
+          "sha256": "0632936a93dce7fe6c512d677c026f73a6fe6ff00aa9a68685ab0c899a304bd2"
+        },
+        {
+          "version": "1.2.23",
+          "date": "2026-11-26",
+          "localizedDescription": "1. iOS：iPhone 版可直接跑 JS/Python 源，加密源兼容层补齐\n2. Python 源：电视、PC、Docker 和飞牛都能加载 .py 源\n3. 加密源：核心库按平台裁剪，安装包体积减半（34MB→15~16MB）\n4. iOS：全屏横屏、双击暂停、音量浮层、后台保播、进度恢复一批修复\n5. 播放器：拖进度恢复、锁按钮、自动横屏与全屏统一；站点可见性修复\n6. 飞牛：外网访问时直播/点播子清单全失败、线路偶尔误判断、微应用提示后端未连接",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.23/Meow-unsigned-1.2.23.ipa",
+          "size": 88824739,
+          "minOSVersion": "15.0",
+          "sha256": "f43a8801fcc0dc9bcf8b336f611f6952ab2b750525f0adde1548efb0e2193ac4"
+        },
+        {
+          "version": "1.2.22",
+          "date": "2026-11-24",
+          "localizedDescription": "1. iOS：全新 iPhone 端，端内跑完整 JVM 全本地出源（未签名 IPA，需自签侧载）\n2. 加密源：电脑、Docker、飞牛和电视都能加载加密源包，搜索、详情、播放可用\n3. 片库：10-bit/Hi10P 自动转码、断流续转、4K 中途起转；AC3 等无声片可选原生或转码\n4. 倒计时：播放页可选关机、休眠或退出应用，电视无 root 时自动改为退出\n5. 多仓：配置页可保存多个源仓并一键切换，不用每次重新填写\n6. 播放器：底栏和顶栏改半透明，老款投影显示正常；更多 JS 源可直接加载",
+          "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.22/Meow-unsigned-1.2.22.ipa",
+          "size": 149971009,
+          "minOSVersion": "15.0",
+          "sha256": "f4f3616b9d1d910f1b28f1ff73048ce974149e04ad05ff0fd4ac0efab4a147c4"
+        }
+      ],
+      "version": "1.5.9",
+      "versionDate": "2026-12-12",
+      "versionDescription": "1. 新增应用内网络出口：支持 HTTP/SOCKS5 代理与安全 DNS，PC、TV、Docker 都能配置。\n2. TV 原生播放支持走应用内代理中转，受限网络下更容易播放。\n3. TV 统一 Fongmi 兼容层，补齐常用 JS 全局与模块探测，HGhubX 源可直接运行。\n4. TV 新增 Node drpy 执行通道，可按站点选择 .js 引擎运行。\n5. Park 源补齐 http.request 与初始化调用，更多 Park 格式源能搜能播。\n6. 手动搜索弹幕改走独立搜索接口并并发查询多个源，慢源不再拖住结果，空结果只短暂缓存。\n7. 修复 TV 弹幕搜索与跳时间弹框的焦点和返回键问题。\n8. QQ 机器人可识别群友图片提问，支持多群图片群发与定时发送。\n9. 新增多仓聚合导入：肥猫、脚本源、18no、Fndepot、aiwex 五个仓库共 348 站，可先探测再切换。\n10. 多仓地址支持相对路径，插件更新识别更稳。",
+      "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.9/MeowTV_03_ios_1.5.9.ipa",
+      "size": 108664060,
+      "releaseChannels": [
+        {
+          "track": "stable",
+          "releases": [
+            {
+              "version": "1.5.9",
+              "date": "2026-12-12",
+              "localizedDescription": "1. 新增应用内网络出口：支持 HTTP/SOCKS5 代理与安全 DNS，PC、TV、Docker 都能配置。\n2. TV 原生播放支持走应用内代理中转，受限网络下更容易播放。\n3. TV 统一 Fongmi 兼容层，补齐常用 JS 全局与模块探测，HGhubX 源可直接运行。\n4. TV 新增 Node drpy 执行通道，可按站点选择 .js 引擎运行。\n5. Park 源补齐 http.request 与初始化调用，更多 Park 格式源能搜能播。\n6. 手动搜索弹幕改走独立搜索接口并并发查询多个源，慢源不再拖住结果，空结果只短暂缓存。\n7. 修复 TV 弹幕搜索与跳时间弹框的焦点和返回键问题。\n8. QQ 机器人可识别群友图片提问，支持多群图片群发与定时发送。\n9. 新增多仓聚合导入：肥猫、脚本源、18no、Fndepot、aiwex 五个仓库共 348 站，可先探测再切换。\n10. 多仓地址支持相对路径，插件更新识别更稳。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.9/MeowTV_03_ios_1.5.9.ipa",
+              "size": 108664060,
+              "minOSVersion": "15.0",
+              "sha256": "aa9be56b5112315958c562fecbc378ef0895a7b8559ecaa982f542059442535a"
+            },
+            {
+              "version": "1.5.8",
+              "date": "2026-12-11",
+              "localizedDescription": "1. 新增 vbox/Fongmi 短名格式 JS 源兼容，导入后能搜能播。\n2. 应用内新增帮助与使用指南，AI 面板可直接查「怎么用」。\n3. 竖屏首页支持左右滑动切换分类，顶栏搜索框移到右侧。\n4. 片库 SMB 支持两级目录浏览，方括号与四位集号能识别。\n5. 片库与背景图新增删除入口，按钮位置不再挡住操作。\n6. 弹幕时钟改用墙钟，长时间播放弹幕不再偏晚。\n7. iOS 原生播放器适配安全区，弹幕不再压到刘海与圆角。\n8. 原生播放器底栏新增回播放页按钮，电视端删除按钮加大。\n9. 竖屏多仓与统计弹框贴合按钮，直播返回键不再与底栏重叠。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.8/MeowTV_03_ios_1.5.8.ipa",
+              "size": 108619834,
+              "minOSVersion": "15.0",
+              "sha256": "e6c300beeac3f3a6470238cc0f4e26f14fa3cdb26f5d4669759e91e8e54d759e"
+            },
+            {
+              "version": "1.5.7",
+              "date": "2026-12-10",
+              "localizedDescription": "1. TV 切集音量不再掉到最小，静音恢复回到原音量。\n2. 片头标记不再覆盖历史续播位置。\n3. 电视端运行时安装/下载更稳：线路记忆、探测超时缩短。\n4. 设置页「读取配置」改后台任务，修复无响应与断连。\n5. 手机跑 TV 壳：直播页补底栏、空态页面可滚动。\n6. PC 插件下载对齐应用更新：真进度、低速自动换线。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.7/MeowTV_03_ios_1.5.7.ipa",
+              "size": 107848839,
+              "minOSVersion": "15.0",
+              "sha256": "1ef30dbc38a36ea6f2576d5f3a0b4ed5ee1090ffbc5f99a94ebb19472195675a"
+            },
+            {
+              "version": "1.5.6",
+              "date": "2026-12-08",
+              "localizedDescription": "1. 新增 Park 源引擎：Hentai-Park 格式源（18no 成人仓）在 PC / TV / iOS 都能搜能播。\n2. 源导入镜像升级：一个地址给点播 + 直播，新增 18no 仓与直播台清单页面。\n3. 支持多源包追加：一次导入多个源包，站点分表路由，可单独卸载某个包。\n4. 系统音量键直接调播放器音量：TV / iOS 侧键与滑块同步，静音恢复不再跳满。\n5. 新增品牌开屏与启动遮罩：显示猫窝背景与白猫图标，加载反馈统一。\n6. 播放信息面板加高并避开安全区；iOS 回前台后端重启有友好提示。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.6/MeowTV_03_ios_1.5.6.ipa",
+              "size": 107846525,
+              "minOSVersion": "15.0",
+              "sha256": "b62557a80c5caa0b3aba2b3341b6b71030500d9fbb105439170d8df5cc67df85"
+            },
+            {
+              "version": "1.5.5",
+              "date": "2026-12-07",
+              "localizedDescription": "1. 修复返回首页偶发闪屏：内容加载后不再突然跳到上次位置。\n2. 有可撤回的上一次配置时显示「可撤回」胶囊，点一下直达撤回页。\n3. 源配置历史支持单条删除，只删记录，不影响当前配置。\n4. 源读取统一：一个「读取」自动识别单仓/多仓，多仓自动列仓并探测。\n5. 肥猫新版多仓可用：带中文路径的配置地址（如 /多仓）不再连接失败。\n6. 自建源服务按访问地址自动适配，新增 /vod、/live 短路径。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.5/MeowTV_03_ios_1.5.5.ipa",
+              "size": 105975855,
+              "minOSVersion": "15.0",
+              "sha256": "1a69c868edfa05dd162ba821438c6081483a3e2e88f6f74b7cc6c7139cf6ac9c"
+            },
+            {
+              "version": "1.5.4",
+              "date": "2026-12-07",
+              "localizedDescription": "1. 修复 PC / Web / 飞牛上「保存并重连」点了没反应。\n2. 局域网扫描更快更准，扫不到或偶尔漏掉后端的问题修复。\n3. 加密源包在 PC 端可直接解密加载，导入后站点能搜能播。\n4. 多仓列表改说人话：能用几站、切过去会不会换源包，一眼看清。\n5. 单仓地址探测不再覆盖多仓列表；读取与导入结果紧贴预览卡显示。\n6. 修复 iPhone / iPad 上下拖拽时的黑块与顶栏被拽走。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.4/MeowTV_03_ios_1.5.4.ipa",
+              "size": 105973507,
+              "minOSVersion": "15.0",
+              "sha256": "38ac1d412b0e035f484a4e3009d57d195764915e87587dbbea5011651ce9a3f6"
+            },
+            {
+              "version": "1.5.3",
+              "date": "2026-12-06",
+              "localizedDescription": "1. 投影仪低内核保留透明：播放浮层、菜单、弹层只丢模糊，不再刷成实色。\n2. TV 长按左右键提速到 15/45/90 秒每秒，单击仍是 10 秒。\n3. 修复 TV 返回键：弹幕搜索弹框先回搜索钮再关，详情/播放页不再多按返回。\n4. 详情页「其他源」边搜边补，窗口 20 秒，不再只显示第一个。\n5. 右上角时间改 24 小时制带秒；顶栏出现时自动隐藏；片库空态文案简化。\n6. 老设备弹幕默认一次性迁到稀疏 65%，用户手动改过则保持原设置。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.3/MeowTV_03_ios_1.5.3.ipa",
+              "size": 105961888,
+              "minOSVersion": "15.0",
+              "sha256": "069f10645798323c03ea8ee65c18d040403d244f1664edbd70788f95349358c6"
+            },
+            {
+              "version": "1.5.2",
+              "date": "2026-12-05",
+              "localizedDescription": "1. TV 左右键长按改为进度预览、松手跳转；慢源自动加缓冲降清晰度、恢复自动切回。\n2. 播放失败页按真实原因列线路可一键切换；信息面板补齐排查字段。\n3. 直播页视觉对齐点播；新增缓冲策略、慢时降清晰度与右上角时间设置。\n4. 飞牛 fpk 应用内更新修复；弹幕默认稀疏 65%、面板打开照常显示。\n5. 弹幕搜索按返回先回到搜索按钮，再按一次才关闭；详情长集名横屏至少两列。\n6. 源导入重做：免选 jar、预览降噪、源配置历史回退、出站体检直达、手机页切仓查更新。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.2/MeowTV_03_ios_1.5.2.ipa",
+              "size": 105961754,
+              "minOSVersion": "15.0",
+              "sha256": "207627076c3cc6dcc7b7a4a93e4479bf9b5e487ac3bcfdf46291cb608408cfbd"
+            },
+            {
+              "version": "1.5.1",
+              "date": "2026-12-05",
+              "localizedDescription": "1. TV 遥控器左右键长按改为进度预览、松手才跳转，倍速长按保留。\n2. 慢源卡顿先自动加缓冲、临时降清晰度，不再动辄换线；恢复后自动切回。\n3. 播放失败页按真实原因列出线路，可一键切换；信息面板补齐排查字段。\n4. 直播页视觉对齐点播；新增缓冲策略、慢时降清晰度与右上角时间设置。\n5. 飞牛 fpk 应用内更新修复（安装名 meowtv）；弹幕默认稀疏 65%、面板打开照常显示。\n6. 源导入重做：免选 jar、预览降噪、源配置历史回退、出站体检直达、手机页切仓查更新。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.1/MeowTV_03_ios_1.5.1.ipa",
+              "size": 105961425,
+              "minOSVersion": "15.0",
+              "sha256": "c0469fd709598ae305e3c48e11458a9abdec634ba1e9dfb82a599e159c0d2874"
+            },
+            {
+              "version": "1.5.0",
+              "date": "2026-12-04",
+              "localizedDescription": "1. TV 遥控器左右键长按改为进度预览、松手才跳转，倍速长按保留。\n2. 慢源自适应缓冲：卡顿先自动加缓冲、降清晰度，不再动辄换线路。\n3. 播放失败页改为真实原因加线路清单，可直接一键切换到可用线路。\n4. 播放信息面板补帧率、分片耗时、请求成败等排查字段，两列不溢出。\n5. 直播页视觉对齐点播：底部遮罩、台名区、换台体验全面一致。\n6. 新增缓冲策略设置项；播放器右上角信息支持暂停时显示本机时间。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.5.0/MeowTV_03_ios_1.5.0.ipa",
+              "size": 105961538,
+              "minOSVersion": "15.0",
+              "sha256": "602bf1e8f4858d5c1f8760f8d40f5f3b3a627c31b0b7f0a84f6c11950aa6896a"
+            },
+            {
+              "version": "1.4.0",
+              "date": "2026-12-03",
+              "localizedDescription": "1. 飞牛fpk签名强制换包名（自动迁移旧版数据，装完可卸旧版，注意勿清数据！）\n2. 新增源生命周期管理：手动刷新、检查更新与定时刷新，源有新版本不用重导配置。\n3. 新增出站体检：检测各源端口可达性并给出可行动提示，列表只报不可达项。\n4. 直播支持 http-flv 格式播放。\n5. 修复 TV 端播放预检失败、python 源状态误报与移动端底栏空位遮挡。\n6. Windows 便携版资产更名 portable，下载页增加「只装一个」对照表防呆。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.4.0/MeowTV_03_ios_1.4.0.ipa",
+              "size": 105946294,
+              "minOSVersion": "15.0",
+              "sha256": "f3cb3a2f52d002d5cfc976c4419b21b25383e3e0f5c3474eeba4cad58d01e1ce"
+            },
+            {
+              "version": "1.3.17",
+              "date": "2026-12-02",
+              "localizedDescription": "1. 修复 TV 上 Node 运行时插件装了卸不掉的问题\n2. 修复手机竖屏片库页手势返回一次退回主页的问题（现在逐级回退）\n3. 修复 TV 上 Python 运行时插件点开白屏、应用内无法卸载的问题",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.17/MeowTV_03_ios_1.3.17.ipa",
+              "size": 105855958,
+              "minOSVersion": "15.0",
+              "sha256": "c9d1fd7446b3224c5f70c875f3ab389c7089443e05fdc9eeb33513d413fcc4fa"
+            },
+            {
+              "version": "1.3.16",
+              "date": "2026-12-02",
+              "localizedDescription": "1. 修复 TV 上 Node 运行时插件装了卸不掉的问题\n2. 修复手机竖屏片库页手势返回一次退回主页的问题（现在逐级回退）",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.16/MeowTV_03_ios_1.3.16.ipa",
+              "size": 105855774,
+              "minOSVersion": "15.0",
+              "sha256": "9b4f57e3250e5335c675703a0586d771f7710853a810a743ec579e3670a6b057"
+            },
+            {
+              "version": "1.3.15",
+              "date": "2026-12-02",
+              "localizedDescription": "1. Windows 免安装包改便携 zip（含运行库），解压即用，不再提示缺少 DLL\n2. 导入源包默认改为切换（与主流影视应用一致），并入模式补防误覆盖提示\n3. 源导入体验 1~8 项优化：源地址绝对化、导入预览、单站移除、运行时报缺口等\n4. 新增 AI 悬浮球：可拖拽吸附边缘，大屏电视/投影按设备隐藏（菜单键唤起）\n5. 修复下拉刷新中途误触发、横向手势被吞；补苹果感动效收尾\n6. 修复 TV 设置/搜索/诊断页的方向键边界、输入框卡死与返回键问题",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.15/MeowTV_03_ios_1.3.15.ipa",
+              "size": 105855394,
+              "minOSVersion": "15.0",
+              "sha256": "50d60a21fe99ce1a0f98f68e044dd5e39ec0060e98e93c1e8edca6d5796e3b75"
+            },
+            {
+              "version": "1.3.12",
+              "date": "2026-12-02",
+              "localizedDescription": "1. 界面质感升级：顶栏与分类条融合成整块玻璃面板，弹层带淡入入场，对齐苹果应用观感\n2. 详情页背景氛围升级：海报模糊铺顶、底部渐隐，横竖屏观感一致\n3. 片库详情对齐点播详情：新增氛围背景，选集改内部滚动，页面不再被整季撑长\n4. 片库竖屏右滑改逐级返回，不再一步退出片库\n5. 交互手感：搜索框改填充式、底部菜单可下滑关闭、开关页签换弹簧动画\n6. 修复 macOS 窗口圆角与转码时 ffmpeg 插件目录查找失败的问题",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.12/MeowTV_03_ios_1.3.12.ipa",
+              "size": 105849961,
+              "minOSVersion": "15.0",
+              "sha256": "9def71897351ed3593afe94d30f4e5f54fbe17ed7ae0ffe90f56877107fa1e1e"
+            },
+            {
+              "version": "1.3.11",
+              "date": "2026-12-02",
+              "localizedDescription": "1. 修复 macOS 导入源包后站点全空的问题（缺 dex 转换与加密源组件）\n2. 导入源包时若源 jar 下载失败，设置页会提示原因并继续使用旧 jar\n3. 修复 TV 扫描局域网后端偶发失败的问题\n4. 发版构建更稳，macOS 构建不再因排队被取消",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.11/MeowTV_03_ios_1.3.11.ipa",
+              "size": 105846351,
+              "minOSVersion": "15.0",
+              "sha256": "c8b1792ac7c3d4365f40692fbb890fabb0ca815798f4d06c1f5299c77e8fb868"
+            },
+            {
+              "version": "1.3.10",
+              "date": "2026-12-02",
+              "localizedDescription": "1. 修复 TV 更新框显示成运行时模块、点更新装错包的问题\n2. 修复 macOS 插件点安装提示包结构不对（node 缺清单文件）\n3. 修复侧载商店源（AltStore / SideStore）刷新提示 404\n4. 修复设置页扫描卡死、直播菜单重复、清空历史后重启又复原\n5. 修复 Windows 安装包偶发打包失败，发版更稳\n6. macOS 壳与插件改为一次构建，发版不再因排队等 macOS 机器被取消",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.10/MeowTV_03_ios_1.3.10.ipa",
+              "size": 105846258,
+              "minOSVersion": "15.0",
+              "sha256": "0d8278dc0081e7890e2278af9bef1264457c276f85f41eee200b6e21c8d668ad"
+            },
+            {
+              "version": "1.3.8",
+              "date": "2026-12-01",
+              "localizedDescription": "1. 修复导入源后大量站点误报「未生效」，切源与重启后列表即时恢复准确\n2. TV 本机网关更稳：停用立即生效、冷启动不再白等、后端地址保存即生效\n3. 搜索提速：慢源自动分流与跳过，聚合搜索明显变快\n4. 新增诊断与日志：跨进程日志与链路追踪，AI 助手可识别后端不可达并给出建议\n5. 界面打磨：详情长集名自适应列宽、直播左上角改为真返回、竖屏页签专属\n6. 新增 macOS 桌面端，Apple 芯片与 Intel 各一份 dmg，插件与运行时单独下载",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.8/MeowTV_03_ios_1.3.8.ipa",
+              "size": 105844954,
+              "minOSVersion": "15.0",
+              "sha256": "a0d4e8e5f0924b7a77ff24bad29650956b240b75b49e8026d47f6012f1f7a572"
+            },
+            {
+              "version": "1.3.7",
+              "date": "2026-11-30",
+              "localizedDescription": "1. 返回上一页立即显示上次内容，同时在后台静默刷新\n2. 搜索、分类、详情来回切换不再空白重拉，筛选与结果都保留\n3. 海报加载限流并做内存缓存，长列表滚动更顺、省流量\n4. 接口响应启用 gzip，弱网下首页与片库加载更快\n5. 首页、直播、片库的超长列表分批渲染，打开不再卡住\n6. 本机执行缺源包时提示「请先导入源包」，导入后可直接启动",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.7/Meow-unsigned-1.3.7.ipa",
+              "size": 105836317,
+              "minOSVersion": "15.0",
+              "sha256": "656b1d0098e4925a8f4247a4da64bcb2b6cf5132a368ea33c8aa4f4c13d9c237"
+            },
+            {
+              "version": "1.3.6",
+              "date": "2026-11-30",
+              "localizedDescription": "1. 直播页音量条移到右侧，左上返回随控制栏同步显隐\n2. 详情页展开简介时背景填色跟着铺满，不再截断\n3. 「更多」里的画面模式改为点开再选，不再常驻铺满面板\n4. 画面模式五档：自适应、填充、拉伸、拉高、拉宽，拉高拉宽居中留边\n5. iOS 退到后台再回来，内嵌源运行时自动恢复，无需重开 App",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.6/Meow-unsigned-1.3.6.ipa",
+              "size": 105829340,
+              "minOSVersion": "15.0",
+              "sha256": "0fbe0e0e3bd0f9232015ee33d66c743891a208395240e4d9c75d2d6353f79022"
+            },
+            {
+              "version": "1.3.5",
+              "date": "2026-11-30",
+              "localizedDescription": "1. 竖屏「我的」改为历史、收藏、片库三页签，左右滑动即可切换\n2. 手机底栏第四项恢复「设置」，片库收进「我的」，入口不再重复\n3. 竖屏搜索一源一卡并可看线路数，详情无源时直接列出其他可播源\n4. 历史与收藏可按源筛选，源已移除的标记虚线，不会整页空白\n5. 设置页可搜索设置项，输入缓存、弹幕等直接跳到对应位置\n6. 新增诊断中心与全链路追踪，断连提示统一且能自动恢复",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.5/Meow-unsigned-1.3.5.ipa",
+              "size": 105819165,
+              "minOSVersion": "15.0",
+              "sha256": "336da1416755d929c42927b35266b08ba41e0bda68f82a0a3d9a2e24996eafde"
+            },
+            {
+              "version": "1.3.4",
+              "date": "2026-11-30",
+              "localizedDescription": "1. 直播页点画面只呼出控制栏，不再把直播暂停\n2. 大屏电视直播页不显示底部控制栏，遥控器 OK 直接开频道列表\n3. 直播频道面板关闭后自动回到控制栏，不会关完一片空白\n4. 播放页「更多」新增画面模式：原比例、自适应、填充、拉伸、拉高、拉宽\n5. 设置页「画面缩放」与播放页一致，六档随时同步\n6. 慢速源按自身耗时分配等待时间并在独立通道运行，不再被永久跳过",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.4/Meow-unsigned-1.3.4.ipa",
+              "size": 105766136,
+              "minOSVersion": "15.0",
+              "sha256": "618911bba367449d552445cd868ae731ad82d80bdf1a3a566bd6b3c6e4449b8b"
+            },
+            {
+              "version": "1.3.3",
+              "date": "2026-11-29",
+              "localizedDescription": "1. 换集、换线路后自动接着播，不再停在第一帧等你按播放\n2. 跳过片头、片尾后画面继续播放，不再卡进暂停状态\n3. 多集共用同一个播放地址的源，换集后也会重新起播\n4. 弹幕设置里能看到本次弹幕的来源和抓取参数，对不齐时好定位",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.3/Meow-unsigned-1.3.3.ipa",
+              "size": 105764731,
+              "minOSVersion": "15.0",
+              "sha256": "6610b5072a4c865409c605d544b662b62b7e657b1f4b88bd24295854b6f4b328"
+            },
+            {
+              "version": "1.3.2",
+              "date": "2026-11-29",
+              "localizedDescription": "1. 片头跳过不再跳过头（标记 2:03 偶发跳到 4:06 的双倍问题已修复）\n2. TV 弹幕搜索的剧名框能正常聚焦输入，设置/日志/片库等其余输入框一并补齐\n3. 综艺一期拆上下两集时下期弹幕不再丢失，搜索与自动抓取都能命中\n4. 下拉框打开时焦点直接落在当前选中项（站点/倍速/筛选等），不用再翻着找",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.2/Meow-unsigned-1.3.2.ipa",
+              "size": 105763836,
+              "minOSVersion": "15.0",
+              "sha256": "24d59bf08cc5bb9928923363cf1c8171c7e647a7613a00dd1054e50dea86b336"
+            },
+            {
+              "version": "1.3.1",
+              "date": "2026-11-28",
+              "localizedDescription": "1. 直播：点画面呼出控制栏不再暂停或弹分类面板，底栏「频道」键可开分类台列表，点正在播的台不重播\n2. 直播：竖滑调音量/亮度不再时灵时不灵\n3. 设置：导入历史可回填之前用过的配置地址，换源之后旧的多仓列表不再显示\n4. 日志：模块下拉可用遥控器操作，播放信息里非致命错误不再显示成红错\n5. 老 Android（9）修复：safeDns 不再打挂整机 HTTPS，加密线路播放不再被 403 拦\n6. TV：坏 jar 不再卡死网关启动，更新进度数字不再重复百分号",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.1/Meow-unsigned-1.3.1.ipa",
+              "size": 105762135,
+              "minOSVersion": "15.0",
+              "sha256": "eb8aea48c53e06c6c9d7b63854d0791c619b33920763838cba6da6876a51bc6b"
+            },
+            {
+              "version": "1.3.0",
+              "date": "2026-11-27",
+              "localizedDescription": "1. iOS：片库与网盘视频原生播放（VLCKit），后台保播、进度恢复、锁屏控制齐了\n2. 运行时分层：.js 与 .py 各连各的引擎互不拖累，TV 的 .py 源恢复可用\n3. 弹幕：多源统一打分更准，腾讯时间轴修复，切集不再被上游限流截断\n4. 日志面板能看到后端 500 与转码失败的完整原因，慢请求自动留痕\n5. 插件升级链路修复：装脚本运行时自动带 Node，Docker 运行时镜像不再漏发\n6. 插件命名统一（引擎叫运行时、业务包叫组件），更新中心补齐 Python 运行时",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.3.0/Meow-unsigned-1.3.0.ipa",
+              "size": 105756308,
+              "minOSVersion": "15.0",
+              "sha256": "33965c3814afafc3cb933f2df8e2d0be6699a2f0f6fc45b38111a6e93cef88a8"
+            },
+            {
+              "version": "1.2.28",
+              "date": "2026-11-27",
+              "localizedDescription": "1. 弹幕匹配更准：多源候选统一打分，衍生剧和剧场版降权，集数不足不再硬夹\n2. 腾讯弹幕「几十秒有、几十秒空」的时间轴错位已修复\n3. 弹幕缓存加版本门，旧的错位数据自动失效并重新获取\n4. 弹幕取源避开上游限流，切到第二集不再只剩几十条\n5. 日志面板能看到后端 500 与转码失败的完整原因\n6. 高频请求不再刷屏日志，慢请求（3 秒以上）自动留痕",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.28/Meow-unsigned-1.2.28.ipa",
+              "size": 88841507,
+              "minOSVersion": "15.0",
+              "sha256": "92cfdc6265dca8f3191dccb1927cf0b8e4db1079c54bc4c08f5584eb639feaf8"
+            },
+            {
+              "version": "1.2.27",
+              "date": "2026-11-27",
+              "localizedDescription": "1. JS 运行时按 CPU 核数分配工作线程，低配 NAS 不再因内存吃满而超时\n2. Python 运行时不再在探测期间卡住其它请求，两类源可同时正常搜索\n3. 弱设备上运行时探活的判定放宽，脚本源不再被整批跳过",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.27/Meow-unsigned-1.2.27.ipa",
+              "size": 88825266,
+              "minOSVersion": "15.0",
+              "sha256": "57d54f02930d79d7ece5488389a672f0d4e8f9d557040dfd5467e6350943991c"
+            },
+            {
+              "version": "1.2.26",
+              "date": "2026-11-27",
+              "localizedDescription": "1. NAS 等低性能设备上 .js 源首次搜索超时的问题已修复\n2. 运行时探活通过时自动解除熔断，脚本源不再整批失效",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.26/Meow-unsigned-1.2.26.ipa",
+              "size": 88823709,
+              "minOSVersion": "15.0",
+              "sha256": "640625e0977e4efcf1bb35e6ef1687ed96fbc1cc10be7f69766d2299a51579ba"
+            },
+            {
+              "version": "1.2.25",
+              "date": "2026-11-27",
+              "localizedDescription": "1. 本机插件列表固定顺序，Node 运行时更名「Node 环境」，状态旁标 JS / PY\n2. PC：Python 源可用（此前运行时被 JS 占用，只报「只支持 .js」）\n3. 运行时端口顺延后自动重新对接，.js 转发不再断链\n4. 飞牛：安装包内置 JS / Python 运行时，NAS 上两类源都能用\n5. TV：内置 JS 运行时兼容 CatVod 形态的源，端口固定不再随机\n6. Docker：drpy 镜像升级，容器部署的 .js 源恢复可用",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.25/Meow-unsigned-1.2.25.ipa",
+              "size": 88824393,
+              "minOSVersion": "15.0",
+              "sha256": "dd529264115f033738d328fdf502120838b511178ec6a57939c7f9fb39894fde"
+            },
+            {
+              "version": "1.2.24",
+              "date": "2026-11-26",
+              "localizedDescription": "1. PC：Python 运行时插件装上后无法启动的问题已修复\n2. PC：插件启动失败会留下日志，便于定位问题",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.24/Meow-unsigned-1.2.24.ipa",
+              "size": 88826414,
+              "minOSVersion": "15.0",
+              "sha256": "0632936a93dce7fe6c512d677c026f73a6fe6ff00aa9a68685ab0c899a304bd2"
+            },
+            {
+              "version": "1.2.23",
+              "date": "2026-11-26",
+              "localizedDescription": "1. iOS：iPhone 版可直接跑 JS/Python 源，加密源兼容层补齐\n2. Python 源：电视、PC、Docker 和飞牛都能加载 .py 源\n3. 加密源：核心库按平台裁剪，安装包体积减半（34MB→15~16MB）\n4. iOS：全屏横屏、双击暂停、音量浮层、后台保播、进度恢复一批修复\n5. 播放器：拖进度恢复、锁按钮、自动横屏与全屏统一；站点可见性修复\n6. 飞牛：外网访问时直播/点播子清单全失败、线路偶尔误判断、微应用提示后端未连接",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.23/Meow-unsigned-1.2.23.ipa",
+              "size": 88824739,
+              "minOSVersion": "15.0",
+              "sha256": "f43a8801fcc0dc9bcf8b336f611f6952ab2b750525f0adde1548efb0e2193ac4"
+            },
+            {
+              "version": "1.2.22",
+              "date": "2026-11-24",
+              "localizedDescription": "1. iOS：全新 iPhone 端，端内跑完整 JVM 全本地出源（未签名 IPA，需自签侧载）\n2. 加密源：电脑、Docker、飞牛和电视都能加载加密源包，搜索、详情、播放可用\n3. 片库：10-bit/Hi10P 自动转码、断流续转、4K 中途起转；AC3 等无声片可选原生或转码\n4. 倒计时：播放页可选关机、休眠或退出应用，电视无 root 时自动改为退出\n5. 多仓：配置页可保存多个源仓并一键切换，不用每次重新填写\n6. 播放器：底栏和顶栏改半透明，老款投影显示正常；更多 JS 源可直接加载",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/release-v1.2.22/Meow-unsigned-1.2.22.ipa",
+              "size": 149971009,
+              "minOSVersion": "15.0",
+              "sha256": "f4f3616b9d1d910f1b28f1ff73048ce974149e04ad05ff0fd4ac0efab4a147c4"
+            }
+          ]
+        },
+        {
+          "track": "nightly",
+          "releases": [
+            {
+              "version": "1.5.8",
+              "date": "2026-12-12",
+              "localizedDescription": "测试版：手动 dispatch 构建，固定链接每次覆盖。开启 Beta Updates 并选择 nightly 轨道可见。",
+              "downloadURL": "https://github.com/upchr/meow/releases/download/ipa-test/Meow-unsigned-test.ipa",
+              "size": 108651033,
+              "minOSVersion": "15.0"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "news": []
+}
