@@ -79,6 +79,7 @@ server/host/src/shared/ApiServer.java
 server/host/src/shared/core/Cast.java
 server/host/src/shared/core/CastLan.java
 server/host/src/shared/core/CastReceiver.java
+server/host/src/shared/core/ClassFileCheck.java
 server/host/src/shared/core/ConfigText.java
 server/host/src/shared/core/DataPaths.java
 server/host/src/shared/core/Dex2Jvm.java
