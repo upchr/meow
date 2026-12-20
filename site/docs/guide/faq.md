@@ -108,11 +108,14 @@ iPhone / iPad 的问题见 [iPhone / iPad 装不上 / 签名失败 / 打开黑�
 
 ### 猫源导入失败 / 提示需要 Node 运行时
 
-先核对三件事：
+先核对四件事：
 
 1. **地址填的是 `.js.md5` 入口**：例如 `https://example.com/cat/index.js.md5`，不是同目录的 `index.js`（那是引导脚本，按普通配置读取会失败）；
 2. **Node 运行时已安装并运行**：猫源引擎跑在 Node 里，QuickJS 不能替代；TV 去「设置 → 运行时模块」装 Node，PC 先装 Node 再装 drpy，Docker 用 drpy 容器；
-3. **运行环境能解析并访问猫源域名**：导入时会依次下载校验 `index.js.md5`、`index.js`、`index.config.js.md5`、`index.config.js` 以及远程真身 bundle；报 `getaddrinfo ENOTFOUND` / 超时说明当前网络或 DNS 解析不了入口，先检查设备网络、代理或安全 DNS 后重试。
+3. **Docker 后端版本是 1.6.2 或更新**：猫源支持从 **1.6.2** 起提供。若报错是 `not a JSON config: Value <32 位 md5> of type java.lang.String cannot be converted to JSONObject`，说明当前 `meow-apiserver` 镜像还是旧版（或 `.env` 里 `MEOW_VERSION` 钉在旧版本）。执行 `docker compose pull && docker compose up -d` 更新（同时确认 `DRPY_VERSION=0.9.27` 或更新，且 compose 保留了 `DRPY_TRUST_PRIVATE: "1"`）；
+4. **运行环境能解析并访问猫源域名**：导入时会依次下载校验 `index.js.md5`、`index.js`、`index.config.js.md5`、`index.config.js` 以及远程真身 bundle；报 `getaddrinfo ENOTFOUND` / 超时说明当前网络或 DNS 解析不了入口，先检查设备网络、代理或安全 DNS 后重试。
+
+Docker 若报 `猫源引擎 HTTP 403：... drpy: unauthorized`，是 apiserver 与 drpy 跨容器访问未被信任：检查 compose 里 drpy 是否设置了 `DRPY_TRUST_PRIVATE: "1"`（自定义 compose 常漏），且 drpy 端口只绑 `127.0.0.1`。
 
 猫源脚本或 `.md5` 校验失败会拒绝导入，不会写入半截配置；猫源不提供弹幕是正常情况，可在播放页手动搜弹幕或回退自动弹幕。
 
