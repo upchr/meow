@@ -44,7 +44,7 @@ public final class Dex2Jvm {
 
     private static final long CONVERT_TIMEOUT_SEC = 90;
     private static final String SPIDER_CLASS_PREFIX = "com/github/catvod/spider/";
-    private static final String CLEAN_MARKER = ".clean1";
+    private static final String CLEAN_MARKER = ".clean2";
 
     private Dex2Jvm() {
     }
@@ -241,6 +241,7 @@ public final class Dex2Jvm {
                     return Converted.failed((pr.ok ? "" : "dex2jar: " + pr.message() + "; ") + err);
                 }
                 SanitizeResult clean = sanitizeJar(tmp);
+                if (!clean.ok) return Converted.failed("sanitize failed");
                 if (clean.removed > 0) {
                     err = validate(tmp);
                     if (err != null) {
@@ -331,6 +332,7 @@ public final class Dex2Jvm {
                 if (!tmp.isFile() || tmp.length() == 0) return src;
                 if (validate(tmp) != null) return src;
                 SanitizeResult clean = sanitizeJar(tmp);
+                if (!clean.ok) return src;
                 if (clean.removed > 0 && validate(tmp) != null) return src;
                 applyJvmFix(tmp);
                 if (validate(tmp) != null) return src;
@@ -374,6 +376,7 @@ public final class Dex2Jvm {
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 DexJvmFix.Result r = DexJvmFix.patchJar(tmp);
                 SanitizeResult clean = sanitizeJar(tmp);
+                if (!clean.ok) return src;
                 if ((r == null || r.sites == 0) && clean.removed == 0) return src;
                 if (validate(tmp) != null) return src;
                 Files.move(tmp.toPath(), out.toPath(),
@@ -398,7 +401,8 @@ public final class Dex2Jvm {
         if (!f.isFile() || f.length() == 0) return null;
         if (validate(f) != null) return null;
         /*
-         * 旧缓存也要过一遍类级清理（clean1 标记只做一次）：
+         * 旧缓存也要过一遍类级清理（clean2 标记只做一次；clean1 → clean2
+         * 是为了让旧缓存重新走一遍 ClassFileCheck 结构预校验，见 issue #29）：
          * 2026-12-14 之前转换出的 jar 可能含 d2j 写坏 UTF-8 的类，
          * 只看「有 spider 类」会把它当好的继续用。
          */
@@ -419,15 +423,14 @@ public final class Dex2Jvm {
         }
         if (!marker.isFile()) {
             SanitizeResult clean = sanitizeJar(f);
+            if (!clean.ok) return null;
             if (clean.removed > 0 && validate(f) != null) return null;
-            if (clean.ok) {
-                writeCleanMarker(f, clean);
-            }
+            writeCleanMarker(f, clean);
         }
         return f;
     }
 
-    /** 写 `.clean1` 标记：既避免重复扫类，也让 cache 命中能报 partial。 */
+    /** 写 `.clean2` 标记：既避免重复扫类，也让 cache 命中能报 partial。 */
     private static void writeCleanMarker(File jar, SanitizeResult clean) {
         if (jar == null || clean == null || !clean.ok) return;
         File marker = new File(jar.getParentFile(), jar.getName() + CLEAN_MARKER);
@@ -451,7 +454,7 @@ public final class Dex2Jvm {
         }
     }
 
-    /** 读缓存旁的 .clean1 标记：有剔除记录时，cache 命中也要报 partial。 */
+    /** 读缓存旁的 .clean2 标记：有剔除记录时，cache 命中也要报 partial。 */
     private static int cacheRemoved(File jar) {
         try {
             File marker = new File(jar.getParentFile(), jar.getName() + CLEAN_MARKER);
@@ -475,14 +478,48 @@ public final class Dex2Jvm {
 
     /**
      * 剔除无法被 JVM 校验的 class（典型是 d2j 对混淆 Unicode 名写出的非法
-     * UTF-8 常量池，加载时抛 {@link ClassFormatError}）。
+     * UTF-8 常量池，或常量池索引错位）。
+     *
+     * <p>★ 2026-12-20 issue #29：以前直接 {@code Class.forName} 探测每个类，
+     * 遇到 d2j 写坏的 class 时 JVM 在 {@code ClassFileParser / ConstantPool::klass_name_at}
+     * 直接 SIGSEGV，整个 apiserver 反复重启（Java 层 catch 不到）。现在先用
+     * {@link ClassFileCheck} 做纯字节的结构校验，把结构损坏的类剔掉，再让 JVM
+     * 加载剩余类去捕获 ClassFormatError / VerifyError。
      *
      * <p>只剔除 ClassFormatError / VerifyError 这一类**字节码本身坏掉**的类；
      * 缺可选依赖（NoClassDefFoundError，如 quickjs）不剔除——那些站点可能在
      * 运行到具体方法时才失败，不能提前把整类删掉。
      */
     private static SanitizeResult sanitizeJar(File jar) {
-        List<String> bad = new ArrayList<>();
+        Set<String> bad = new HashSet<>();
+        // 第一遍：不经过 JVM 的 class 结构校验（常量池 / 索引 / UTF-8 / 长度边界）。
+        // 必须先把结构损坏的类全部剔掉再进入 Class.forName：否则加载一个“结构
+        // 正常但继承/引用坏类”的类时，JVM 仍会顺带解析坏类而崩溃。
+        try (ZipFile z = new ZipFile(jar)) {
+            java.util.Enumeration<? extends ZipEntry> en = z.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                String n = e.getName();
+                if (!n.endsWith(".class")) continue;
+                String cn = n.substring(0, n.length() - 6).replace('/', '.');
+                if (cn.equals("module-info")) continue;
+                byte[] bytes;
+                try (InputStream in = z.getInputStream(e)) {
+                    bytes = in.readAllBytes();
+                }
+                if (ClassFileCheck.check(bytes) != null) bad.add(n);
+            }
+        } catch (Throwable t) {
+            LogBuffer.warn("dex2jvm", "类级预校验失败（保留原 jar）: "
+                    + t.getClass().getSimpleName());
+            return new SanitizeResult(0, "", false);
+        }
+        if (!bad.isEmpty() && !removeClasses(jar, bad)) {
+            LogBuffer.warn("dex2jvm", "剔除结构损坏类失败（保留原 jar）");
+            return new SanitizeResult(0, "", false);
+        }
+        int removedBeforePass2 = bad.size();
+        // 第二遍：JVM 链接/校验剩余类，捕获 VerifyError / ClassFormatError。
         try (ZipFile z = new ZipFile(jar);
              URLClassLoader cl = new URLClassLoader(
                      new URL[]{jar.toURI().toURL()}, Dex2Jvm.class.getClassLoader())) {
@@ -490,7 +527,7 @@ public final class Dex2Jvm {
             while (en.hasMoreElements()) {
                 ZipEntry e = en.nextElement();
                 String n = e.getName();
-                if (!n.endsWith(".class")) continue;
+                if (!n.endsWith(".class") || bad.contains(n)) continue;
                 String cn = n.substring(0, n.length() - 6).replace('/', '.');
                 if (cn.equals("module-info")) continue;
                 try {
@@ -503,11 +540,39 @@ public final class Dex2Jvm {
         } catch (Throwable t) {
             LogBuffer.warn("dex2jvm", "类级校验失败（保留原 jar）: "
                     + t.getClass().getSimpleName());
-            return new SanitizeResult(0, "", false);
+            return bad.isEmpty() ? new SanitizeResult(0, "", false)
+                    : new SanitizeResult(bad.size(), "", false);
         }
         if (bad.isEmpty()) return new SanitizeResult(0, "");
 
-        Set<String> drop = new HashSet<>(bad);
+        // 第二遍可能又发现坏类：只把新增的坏类再剔一次
+        if (bad.size() > removedBeforePass2 && !removeClasses(jar, bad)) {
+            LogBuffer.warn("dex2jvm", "剔除坏类失败（保留原 jar）: "
+                    + bad.size() + " 个");
+            return new SanitizeResult(0, "", false);
+        }
+        List<String> badList = new ArrayList<>(bad);
+        int shown = Math.min(5, badList.size());
+        String names = String.join(", ", badList.subList(0, shown));
+        /*
+         * ★ 2026-12-15：剔除之后必须补占位（见 DexStub）。
+         *
+         * 只删不补的后果实测过一次：「初忆」源（66 站）在 JVM 端站点全空 ——
+         * 被删的 bean/bili/<混淆名> 是字符串解码器，PySite 的静态块调它解 UA，
+         * 类没了就 ExceptionInInitializerError，40 个 PySite 子类跟着
+         * NoClassDefFoundError。补一个签名一致的壳之后，PySite 能起来，
+         * 只有真正用到解码结果的方法降级。
+         */
+        DexStub.Result stub = DexStub.fill(jar, badList);
+        LogBuffer.warn("dex2jvm", "剔除 " + bad.size()
+                + " 个无法校验的类（结构/字节码损坏）: " + names
+                + (stub.classes > 0 ? "；已补 " + stub : ""));
+        String detail = stub.classes > 0 ? names + "（占位 " + stub.classes + " 类）" : names;
+        return new SanitizeResult(bad.size(), detail, true, stub.classes);
+    }
+
+    /** 从 jar 中剔除指定条目（保留原目录条目与时间戳），原子替换。 */
+    private static boolean removeClasses(File jar, Set<String> drop) {
         File tmp = null;
         try {
             tmp = Files.createTempFile(jar.toPath().getParent(), jar.getName() + ".", ".clean").toFile();
@@ -531,30 +596,14 @@ public final class Dex2Jvm {
             Files.move(tmp.toPath(), jar.toPath(),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                     java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            return true;
         } catch (Throwable t) {
             LogBuffer.warn("dex2jvm", "剔除坏类失败（保留原 jar）: "
                     + t.getClass().getSimpleName());
-            return new SanitizeResult(0, "", false);
+            return false;
         } finally {
             if (tmp != null) tmp.delete();
         }
-        int shown = Math.min(5, bad.size());
-        String names = String.join(", ", bad.subList(0, shown));
-        /*
-         * ★ 2026-12-15：剔除之后必须补占位（见 DexStub）。
-         *
-         * 只删不补的后果实测过一次：「初忆」源（66 站）在 JVM 端站点全空 ——
-         * 被删的 bean/bili/<混淆名> 是字符串解码器，PySite 的静态块调它解 UA，
-         * 类没了就 ExceptionInInitializerError，40 个 PySite 子类跟着
-         * NoClassDefFoundError。补一个签名一致的壳之后，PySite 能起来，
-         * 只有真正用到解码结果的方法降级。
-         */
-        DexStub.Result stub = DexStub.fill(jar, bad);
-        LogBuffer.warn("dex2jvm", "剔除 " + bad.size()
-                + " 个无法校验的类（ClassFormatError）: " + names
-                + (stub.classes > 0 ? "；已补 " + stub : ""));
-        String detail = stub.classes > 0 ? names + "（占位 " + stub.classes + " 类）" : names;
-        return new SanitizeResult(bad.size(), detail, true, stub.classes);
     }
 
     private static boolean isFormatError(Throwable t) {
@@ -601,39 +650,24 @@ public final class Dex2Jvm {
     }
 
     private static String validate(File jar) {
+        /*
+         * 只读 zip 条目检查，不在这里 loadClass：
+         * 以前这里会 cl.loadClass("...Proxy")，若当前 jar 里是 d2j 写坏的 class，
+         * JVM 可能直接 SIGSEGV（issue #29 的同类路径）。真正的坏类清洗交给
+         * sanitizeJar（先字节结构校验再加载）。Proxy 不是每个 jar 都有，只要
+         * 有任意 spider class 就满足“可导入”的最低条件。
+         */
         try (ZipFile z = new ZipFile(jar)) {
-            boolean found = false;
             java.util.Enumeration<? extends ZipEntry> en = z.entries();
             while (en.hasMoreElements()) {
-                ZipEntry e = en.nextElement();
-                String n = e.getName();
+                String n = en.nextElement().getName();
                 if (n.startsWith(SPIDER_CLASS_PREFIX) && n.endsWith(".class")) {
-                    found = true;
-                    break;
+                    return null;
                 }
             }
-            if (!found) return "converted jar has no com.github.catvod.spider classes";
+            return "converted jar has no com.github.catvod.spider classes";
         } catch (Throwable t) {
             return "converted jar unreadable: " + t.getMessage();
-        }
-        try (URLClassLoader cl = new URLClassLoader(
-                new URL[]{jar.toURI().toURL()}, Dex2Jvm.class.getClassLoader())) {
-            // 只做类加载验证，不执行 init/home（可能联网/有副作用）
-            cl.loadClass("com.github.catvod.spider.Proxy");
-            return null;
-        } catch (Throwable t) {
-            // Proxy 不是每个 jar 都有；有其它 spider 类也算通过
-            try (ZipFile z = new ZipFile(jar)) {
-                java.util.Enumeration<? extends ZipEntry> en = z.entries();
-                while (en.hasMoreElements()) {
-                    String n = en.nextElement().getName();
-                    if (n.startsWith(SPIDER_CLASS_PREFIX) && n.endsWith(".class")) {
-                        return null;
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-            return "classload failed: " + t.getClass().getSimpleName();
         }
     }
 

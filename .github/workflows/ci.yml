@@ -79,6 +79,12 @@ jobs:
       - name: 空壳站点表门禁
         working-directory: server/host
         run: python3 test_empty_shell_sites.py
+      - name: 损坏 class 清洗门禁（issue #29）
+        working-directory: server/host
+        run: |
+          mkdir -p .tmp/selftest-classes
+          javac -encoding UTF-8 -cp classes -d .tmp/selftest-classes test-fixtures/DexSanitizeSelfTest.java
+          java -cp "classes:.tmp/selftest-classes:libs/*" core.DexSanitizeSelfTest
 
   # dex2jar 被裁到 13 个 jar（见 deploy/scripts/fetch-dex2jar.sh 的注释）。裁剪判据是
   # "Dex2jarCmd 可达性"，静态判断可能漏；这里用真实 dex 夹具真跑一次转换：
