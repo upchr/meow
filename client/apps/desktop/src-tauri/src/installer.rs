@@ -209,9 +209,9 @@ fn normalize_source(url: &str) -> Result<String, String> {
 /// macOS 壳读**按架构分开**的清单：插件同 id 但二进制分架构（apiserver 带 jre、
 /// node/ffmpeg/pyrt 是原生二进制），一份清单里一个 id 只能有一个 url。
 /// Windows / TV 继续用主 `packages.json`（不含 darwin 条目）。
-pub(crate) fn manifest_asset_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        if cfg!(target_arch = "aarch64") {
+fn manifest_asset_name_for(os: &str, arch: &str) -> &'static str {
+    if os == "macos" {
+        if arch == "aarch64" {
             "packages-macos-arm64.json"
         } else {
             "packages-macos-x64.json"
@@ -221,6 +221,28 @@ pub(crate) fn manifest_asset_name() -> &'static str {
     }
 }
 
+pub(crate) fn manifest_asset_name() -> &'static str {
+    manifest_asset_name_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// 显式填写 `.../packages.json` 时，macOS 优先改用同目录的按架构清单。
+///
+/// 踩过：Mac 上沿用了旧的 `.../releases/latest/download/packages.json` 源，
+/// 主清单里只有 windows-x64 条目，自动安装下到 Windows 版后端（`jre/bin/java.exe`），
+/// 启动一直等到 45s 健康检查超时 9979。取不到按架构清单时仍回退原地址，
+/// 自建源只有一份 `packages.json` 的情况不受影响。
+fn platform_manifest_url(src: &str, platform_manifest: &str) -> Option<String> {
+    let cut = src.find(|c| c == '?' || c == '#').unwrap_or(src.len());
+    let (path, tail) = src.split_at(cut);
+    let slash = path.rfind('/');
+    let name = slash.map(|i| &path[i + 1..]).unwrap_or(path);
+    if name != "packages.json" {
+        return None;
+    }
+    let prefix_end = slash.map(|i| i + 1).unwrap_or(0);
+    Some(format!("{}{}{}", &path[..prefix_end], platform_manifest, tail))
+}
+
 /// 规范化后的源地址 → 候选清单地址（按顺序尝试，取第一个能取到的）。
 ///
 /// 只给**目录**地址时不知道里面叫什么，所以按约定顺序试：
@@ -228,10 +250,22 @@ pub(crate) fn manifest_asset_name() -> &'static str {
 /// 2. `packages.json` —— 通用名（自建源 / 旧地址）
 /// 3. `index.json`   —— 早期别名，保留兼容（旧地址、旧记录都指向它）
 ///
+/// 显式指向 `packages.json` 时，macOS 同样先试本平台清单，再回退主清单。
 /// 不硬编码只认一个：改名后用户手里那些 `http://host:8099/` 形式的源
 /// 还要能继续工作。
 fn manifest_url_candidates(src: &str) -> Vec<String> {
+    manifest_url_candidates_for(src, manifest_asset_name())
+}
+
+fn manifest_url_candidates_for(src: &str, platform_manifest: &str) -> Vec<String> {
     if src.ends_with(".json") {
+        if platform_manifest != "packages.json" {
+            if let Some(alt) = platform_manifest_url(src, platform_manifest) {
+                if alt != src {
+                    return vec![alt, src.to_string()];
+                }
+            }
+        }
         return vec![src.to_string()];
     }
     let base = if src.ends_with('/') {
@@ -239,12 +273,17 @@ fn manifest_url_candidates(src: &str) -> Vec<String> {
     } else {
         format!("{src}/")
     };
-    let mut names = vec![manifest_asset_name()];
-    if manifest_asset_name() != "packages.json" {
+    let mut names = vec![platform_manifest];
+    if platform_manifest != "packages.json" {
         names.push("packages.json");
     }
     names.push("index.json");
     names.into_iter().map(|n| format!("{base}{n}")).collect()
+}
+
+/// 清单声明了平台时，必须包含当前平台；未声明（空数组）保持旧行为放行。
+fn package_platform_allows(platforms: &[String], current: &str) -> bool {
+    platforms.is_empty() || platforms.iter().any(|p| p == current)
 }
 
 /// 是否是允许挂公共代理的公开 GitHub 地址。
@@ -952,6 +991,18 @@ impl Installer {
             return Err(format!(
                 "{} 需要应用 {} 或更高（当前 {}）",
                 label, entry.min_app_version, app_version
+            ));
+        }
+
+        // 平台兜底：清单明确声明了平台却不含本机时，不要下载/覆盖安装
+        // （主清单误落到 macOS 上时就会把 Windows 版后端装进来）
+        let current_platform = crate::desktop_platform();
+        if !package_platform_allows(&entry.platform, &current_platform) {
+            return Err(format!(
+                "{} 不支持当前平台（需要 {}，当前 {}）",
+                label,
+                entry.platform.join(" / "),
+                current_platform
             ));
         }
 
@@ -1990,6 +2041,86 @@ mod tests {
         // API 端点本身不需要再转换
         assert!(!is_github_release_endpoint(
             "https://api.github.com/repos/o/r/releases/assets/1"
+        ));
+    }
+
+    /// 显式主清单在 macOS 上优先改写为按架构清单，再回退原地址。
+    #[test]
+    fn macos_显式主清单优先使用按架构清单() {
+        let src = "https://github.com/upchr/meow/releases/latest/download/packages.json";
+        assert_eq!(
+            manifest_url_candidates_for(src, "packages-macos-x64.json"),
+            vec![
+                "https://github.com/upchr/meow/releases/latest/download/packages-macos-x64.json"
+                    .to_string(),
+                src.to_string()
+            ]
+        );
+        assert_eq!(
+            manifest_url_candidates_for(src, "packages-macos-arm64.json"),
+            vec![
+                "https://github.com/upchr/meow/releases/latest/download/packages-macos-arm64.json"
+                    .to_string(),
+                src.to_string()
+            ]
+        );
+        // 目录地址仍按 平台清单 → 主清单 → index.json 顺序
+        assert_eq!(
+            manifest_url_candidates_for("https://example.com/plugins/", "packages-macos-x64.json"),
+            vec![
+                "https://example.com/plugins/packages-macos-x64.json".to_string(),
+                "https://example.com/plugins/packages.json".to_string(),
+                "https://example.com/plugins/index.json".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn macos_不改写自定义清单和已指定架构的清单() {
+        let custom = "https://example.com/plugins/custom.json";
+        assert_eq!(
+            manifest_url_candidates_for(custom, "packages-macos-x64.json"),
+            vec![custom.to_string()]
+        );
+        let explicit = "https://example.com/plugins/packages-macos-arm64.json";
+        assert_eq!(
+            manifest_url_candidates_for(explicit, "packages-macos-x64.json"),
+            vec![explicit.to_string()]
+        );
+        // 非 macOS 行为不变
+        let main = "https://github.com/upchr/meow/releases/latest/download/packages.json";
+        assert_eq!(
+            manifest_url_candidates_for(main, "packages.json"),
+            vec![main.to_string()]
+        );
+        assert_eq!(
+            manifest_asset_name_for("windows", "x86_64"),
+            "packages.json"
+        );
+        assert_eq!(
+            manifest_asset_name_for("macos", "x86_64"),
+            "packages-macos-x64.json"
+        );
+        assert_eq!(
+            manifest_asset_name_for("macos", "aarch64"),
+            "packages-macos-arm64.json"
+        );
+    }
+
+    #[test]
+    fn 插件平台声明与当前平台不符时拒绝安装() {
+        assert!(package_platform_allows(&[], "darwin-x64"));
+        assert!(package_platform_allows(
+            &["darwin-x64".to_string()],
+            "darwin-x64"
+        ));
+        assert!(!package_platform_allows(
+            &["windows-x64".to_string()],
+            "darwin-x64"
+        ));
+        assert!(package_platform_allows(
+            &["windows-x64".to_string()],
+            "windows-x64"
         ));
     }
 
