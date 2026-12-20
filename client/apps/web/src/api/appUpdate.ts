@@ -150,10 +150,11 @@ const bootPlatform = ref<AppPlatform | null>(null)
 /** 由桌面壳的 boot_info 写入；web / TV 不调用。 */
 export function recordBootPlatform(p: string): void {
   if (p === 'darwin-arm64' || p === 'darwin-x64' || p === 'windows-x64') {
-    bootPlatform.value = p
     // boot_info 到达前 currentPlatform() 可能已返回过桌面兜底 windows-x64，
     // 必须清掉缓存，否则 macOS 会永久被当成 Windows（更新下成 exe、取错清单）。
+    // 先清缓存再改 ref，防止同步 watcher 在中间读到旧平台。
     platformCache = null
+    bootPlatform.value = p
   }
 }
 

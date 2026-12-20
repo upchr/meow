@@ -7008,10 +7008,11 @@ onMounted(async () => {
     pluginTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refreshPlugins()
     }, 3000)
-    // 插件源跟随应用更新源（默认开；已有自定义源时不抢当前选择）
-    void syncPluginAppSource().then(() => loadIndex())
-    // 拉一次远端索引（失败不阻塞页面，用户仍可导入本地包）
-    void loadIndex()
+    // 先把应用更新源同步成插件源，再拉远端索引（顺序跑，避免旧源/空源先落成结果；
+// 同步失败不阻塞，仍按当前已配的插件源加载）
+void syncPluginAppSource()
+  .catch(() => {})
+  .then(() => loadIndex())
   }
 })
 
@@ -8484,7 +8485,7 @@ onBeforeUnmount(() => {
             type="checkbox"
             @change="togglePluginAppSource()"
           />
-          使用应用更新源（同一份 packages.json；插件安装器仍独立）
+          使用应用更新源（按本机平台读取清单；插件安装器仍独立）
         </label>
 
         <div
