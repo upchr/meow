@@ -179,6 +179,75 @@ class NotifierSettingsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("猫窝 v1.5.7", rows[0]["text"])
             store.close()
 
+    async def test_run_syncs_release_code_after_notify(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SimpleNamespace(
+                notify_state=Path(tmp) / "notify.json",
+                notify_baseline="1.5.5",
+                notify_enabled=True,
+                notify_groups=frozenset({"g1"}),
+                notify_at_all=True,
+                notify_links=False,
+                notify_quiet="",
+                notify_poll=300,
+                site_base="https://upchr.github.io/meow/",
+            )
+            sent = []
+
+            async def send(group, content):
+                sent.append((group, content))
+
+            rebuilt = []
+            engine = SimpleNamespace(
+                store=SimpleNamespace(
+                    docs=68,
+                    chunks=[1, 2, 3],
+                    rebuild=lambda force=False: rebuilt.append(force),
+                )
+            )
+            status = SimpleNamespace(
+                notified=lambda version: None,
+                notify_poll=lambda *args: None,
+                engine=engine,
+                docs=65,
+                chunks=[1],
+            )
+            values = {
+                "notify_enabled": True,
+                "notify_groups": "g1",
+                "notify_at_all": True,
+                "notify_links": False,
+                "notify_quiet": "",
+            }
+
+            class Settings:
+                def value(self, key):
+                    return values[key]
+
+            notifier = notify.Notifier(cfg, status, settings=Settings())
+            release = notify.ReleaseInfo("1.6.0", "release-v1.6.0", True, ["修复"])
+            sleep_calls = 0
+
+            async def fake_sleep(_):
+                nonlocal sleep_calls
+                sleep_calls += 1
+                if sleep_calls >= 3:
+                    raise asyncio.CancelledError()
+
+            with patch("meowbot.notify.fetch_releases", return_value=([release], release)), \
+                    patch("meowbot.notify.coderelease.sync",
+                          return_value={"ok": True, "changed": True, "tag": "release-v1.6.0", "files": 1585}) as sync, \
+                    patch("meowbot.notify.asyncio.sleep", side_effect=fake_sleep):
+                with self.assertRaises(asyncio.CancelledError):
+                    await notifier.run(send)
+
+            self.assertEqual(len(sent), 1)
+            self.assertIn("猫窝 v1.6.0", sent[0][1])
+            sync.assert_called_once_with(cfg, tag="release-v1.6.0")
+            self.assertEqual(rebuilt, [True])
+            self.assertEqual(status.docs, 68)
+            self.assertEqual(status.chunks, 3)
+
 
 class ViewTest(unittest.TestCase):
     def test_page_renders(self):

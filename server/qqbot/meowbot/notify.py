@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from . import coderelease
 from .autoanswer import in_quiet
 
 log = logging.getLogger("meowbot.notify")
@@ -259,6 +260,7 @@ class Notifier:
                     if sent:
                         self.state.advance(release.version)
                         self.state.save()
+                        await self._sync_release(release)
             except Exception as exc:
                 self.status.notify_poll("", f"{type(exc).__name__}: {exc}")
                 log.warning("发版轮询失败：%s", exc)
@@ -312,3 +314,27 @@ class Notifier:
             sent_any = True
             await asyncio.sleep(1)
         return sent_any
+
+    async def _sync_release(self, release: ReleaseInfo) -> dict | None:
+        """发版通知发出后，同步该版本的源码快照并重建检索索引。"""
+        try:
+            res = await asyncio.to_thread(
+                coderelease.sync, self.config, tag=release.tag
+            )
+        except Exception as exc:
+            log.warning("发版后同步 release 源码失败 v%s：%s", release.version, exc)
+            return None
+        engine = getattr(self.status, "engine", None)
+        if res.get("changed") and engine is not None:
+            try:
+                await asyncio.to_thread(engine.store.rebuild, force=True)
+                self.status.docs = engine.store.docs
+                self.status.chunks = len(engine.store.chunks)
+            except Exception as exc:
+                log.warning("发版后重建索引失败 v%s：%s", release.version, exc)
+                return res
+        log.info(
+            "发版后同步 release 源码：%s（changed=%s, files=%s）",
+            res.get("tag"), res.get("changed"), res.get("files"),
+        )
+        return res

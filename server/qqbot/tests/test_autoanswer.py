@@ -363,6 +363,37 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         item = [x for x in self.decisions.recent(10) if x["action"] == "skipped"][0]
         self.assertEqual(item["reason"], "low_confidence")
 
+    async def test_fallback_docs_answer_not_hedged(self):
+        # 模型超时后的确定性降级答带了文档证据，不应被 hedge 词静默吞掉。
+        engine = FakeEngine(
+            status="fallback",
+            text=(
+                "（模型暂时不可用，我先按刚才查到的资料给你：）\n"
+                "【安装与启动】先确认后端健康检查：curl http://127.0.0.1:9979/api/health"
+            ),
+            score=42.2,
+            docs=7,
+        )
+        auto = self.make(engine=engine)
+        auto.consider("g1", msg("m1", "Mac 安装后端插件启动失败怎么办"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("我先按刚才查到的资料给你", self.sent[0]["text"])
+
+    async def test_fallback_retry_only_still_hedged(self):
+        engine = FakeEngine(
+            status="fallback",
+            text="（模型暂时不可用，稍后再试）\n可以先看常见问题：https://meow.example/faq",
+            score=42.2,
+            docs=7,
+        )
+        auto = self.make(engine=engine)
+        auto.consider("g1", msg("m1", "Mac 安装后端插件启动失败怎么办"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.sent, [])
+        item = [x for x in self.decisions.recent(10) if x["action"] == "skipped"][0]
+        self.assertEqual(item["reason"], "hedged")
+
     async def test_daily_group_cap(self):
         auto = self.make()
         auto.settings.set("auto_daily_group", 1, "g1")

@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import tarfile
+import threading
 import time
 import urllib.request
 from pathlib import Path, PurePosixPath
@@ -29,6 +30,7 @@ MAX_TARBALL_BYTES = 160 * 1024 * 1024
 MAX_FILES = 30000
 MAX_TOTAL_BYTES = 320 * 1024 * 1024
 USER_AGENT = "meowbot-code-release/1.0"
+_SYNC_LOCK = threading.Lock()
 
 
 def release_dir(config) -> Path:
@@ -199,7 +201,7 @@ def _sync_tree(src_new: Path, dst_repo: Path) -> None:
         _move_children(new_docs, dst_docs)
 
 
-def sync(config, tag: str = "", tarball: bytes | None = None) -> dict:
+def _sync_unlocked(config, tag: str = "", tarball: bytes | None = None) -> dict:
     """同步最新（或指定）release 源码；失败写入状态后抛出异常。"""
     base = release_dir(config)
     repo = repo_slug(config)
@@ -249,3 +251,9 @@ def sync(config, tag: str = "", tarball: bytes | None = None) -> dict:
             },
         )
         raise
+
+
+def sync(config, tag: str = "", tarball: bytes | None = None) -> dict:
+    """串行化同步，避免发版通知与定时维护同时替换快照目录。"""
+    with _SYNC_LOCK:
+        return _sync_unlocked(config, tag=tag, tarball=tarball)

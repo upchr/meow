@@ -233,6 +233,7 @@ class ViewPageTest(unittest.TestCase):
             meta={"status": "agent", "faq_guard": "passed"},
         )
         store.add_memory("g2", "g2专属注入测试记忆内容", kind="fact", pinned=True)
+        store.observe_user("g2", "u2")
         page = _page(self.status, "insights", {"group": "g2", "days": "30"})
         for text in (
             "规则自检通过率", "语义复核", "FAQ 草稿审核", "注入预览",
