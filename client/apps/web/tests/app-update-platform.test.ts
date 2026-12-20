@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import {
   entryFitsPlatform,
   familyOf,
+  isAppPackageId,
+  platformFamilyLabel,
   platformOfPackageId,
   platformOfUrl,
 } from '@/api/appUpdate'
@@ -40,6 +42,11 @@ describe('id 隐含的平台', () => {
     expect(platformOfPackageId('app-tv')).toBe('android')
   })
 
+  it('macOS 应用条目按架构区分的 id 识别为 macOS', () => {
+    expect(platformOfPackageId('meow-pc-macos-x64')).toBe('macos')
+    expect(platformOfPackageId('meow-pc-macos-arm64')).toBe('macos')
+  })
+
   it('旧的单条 app 推不出平台（当年 PC/TV 共用一条）', () => {
     expect(platformOfPackageId('app')).toBe(null)
     expect(platformOfPackageId('')).toBe(null)
@@ -53,10 +60,12 @@ describe('id 隐含的平台', () => {
 })
 
 describe('url 扩展名隐含的平台', () => {
-  it('认 exe / msi / apk', () => {
+  it('认 exe / msi / dmg / apk / ipa', () => {
     expect(platformOfUrl('https://x/a/meow-setup-0.9.38.exe')).toBe('windows')
     expect(platformOfUrl('https://x/a/meow.msi')).toBe('windows')
+    expect(platformOfUrl('https://x/a/MeowTV_05_macos_arm64_1.6.3.dmg')).toBe('macos')
     expect(platformOfUrl('https://x/a/meow-tv.apk')).toBe('android')
+    expect(platformOfUrl('https://x/a/Meow-unsigned.ipa')).toBe('ios')
   })
 
   it('带 query / hash 也要认（下载端点常挂 token）', () => {
@@ -125,6 +134,33 @@ describe('familyOf', () => {
     expect(familyOf('android-armv7')).toBe('android')
     expect(familyOf('android-x86_64')).toBe('android')
     expect(familyOf('windows-x64')).toBe('windows')
+    expect(familyOf('darwin-arm64')).toBe('macos')
+    expect(familyOf('darwin-x64')).toBe('macos')
     expect(familyOf('web')).toBe('web')
+  })
+})
+
+describe('macOS 应用更新条目的平台校验', () => {
+  it('本架构放行，Windows / 另一架构拒绝', () => {
+    expect(entryFitsPlatform('meow-pc-macos-x64', ['darwin-x64'], 'darwin-x64')).toBe(true)
+    expect(entryFitsPlatform('meow-pc-macos-arm64', ['darwin-arm64'], 'darwin-arm64')).toBe(true)
+    expect(entryFitsPlatform('meow-pc-macos-x64', ['darwin-arm64'], 'darwin-x64')).toBe(false)
+    expect(entryFitsPlatform('meow-pc', ['windows-x64'], 'darwin-x64')).toBe(false)
+    expect(entryFitsPlatform('meow-pc-macos-x64', ['windows-x64'], 'darwin-x64')).toBe(false)
+  })
+
+  it('应用条目 id 全部识别（含 macOS 架构条目），避免混进插件列表', () => {
+    for (const id of ['meow-pc', 'meow-tv', 'app', 'app-pc', 'app-tv', 'meow-pc-macos-x64', 'meow-pc-macos-arm64']) {
+      expect(isAppPackageId(id)).toBe(true)
+    }
+    for (const id of ['apiserver', 'drpy', 'node', 'meow-other']) {
+      expect(isAppPackageId(id)).toBe(false)
+    }
+  })
+
+  it('平台家族文案区分 macOS / Windows / Android', () => {
+    expect(platformFamilyLabel('macos')).toBe('macOS')
+    expect(platformFamilyLabel('windows')).toBe('Windows')
+    expect(platformFamilyLabel('android')).toBe('Android')
   })
 })

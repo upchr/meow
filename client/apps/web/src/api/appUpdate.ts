@@ -151,6 +151,9 @@ const bootPlatform = ref<AppPlatform | null>(null)
 export function recordBootPlatform(p: string): void {
   if (p === 'darwin-arm64' || p === 'darwin-x64' || p === 'windows-x64') {
     bootPlatform.value = p
+    // boot_info 到达前 currentPlatform() 可能已返回过桌面兜底 windows-x64，
+    // 必须清掉缓存，否则 macOS 会永久被当成 Windows（更新下成 exe、取错清单）。
+    platformCache = null
   }
 }
 
@@ -335,8 +338,17 @@ let platformCache: AppPlatform | null = null
 
 export function currentPlatform(): AppPlatform {
   if (platformCache) return platformCache
-  platformCache = detectPlatform()
-  return platformCache
+  const p = detectPlatform()
+  /*
+   * 桌面壳在 boot_info 到达前只能暂按 windows-x64 兜底（兼容旧壳）。
+   * ★ 这个兜底不能写进缓存：main.ts 在 bootstrap 之前就会调 currentPlatform()
+   *   标 macOS 窗口圆角，一旦缓存了 windows-x64，随后 boot_info 报
+   *   darwin-arm64/darwin-x64 也不会再生效 —— 更新中心会把 Mac 当 Windows，
+   *   去读 packages.json 并下载 exe（1.6.3 实报）。
+   */
+  if (isDesktopShell() && !bootPlatform.value && !devPlatformOverride()) return p
+  platformCache = p
+  return p
 }
 
 function detectPlatform(): AppPlatform {
@@ -409,10 +421,35 @@ export function familyOf(platform: AppPlatform): PlatformFamily {
 export function platformOfPackageId(id: string): PlatformFamily | null {
   const s = (id || '').trim().toLowerCase()
   if (!s) return null
+  if (s.startsWith('meow-pc-macos')) return 'macos'
   if (s.endsWith('-pc')) return 'windows'
   if (s.endsWith('-tv')) return 'android'
   // 旧的单条记录 `app`：当年 PC/TV 共用一条，平台只能看 platform 数组
   return null
+}
+
+/**
+ * 是否是应用自身安装包条目（不是插件）。
+ *
+ * <p>各端清单里的应用条目 id 不同：Windows `meow-pc`、TV `meow-tv`、
+ * macOS 按架构 `meow-pc-macos-x64` / `meow-pc-macos-arm64`，另有历史 id。
+ * 插件列表必须全部挡掉，否则会被当成插件走解压安装。
+ */
+export function isAppPackageId(id: string): boolean {
+  const s = (id || '').trim().toLowerCase()
+  if (!s) return false
+  if (s === APP_PC_ID || s === APP_TV_ID || s === APP_PACKAGE_ID) return true
+  if (s === 'app-pc' || s === 'app-tv') return true
+  return s.startsWith('meow-pc-macos')
+}
+
+/** 平台家族给用户看的名字（错误提示/更新中心共用，避免 Mac 被写成 Android） */
+export function platformFamilyLabel(family: PlatformFamily): string {
+  if (family === 'windows') return 'Windows'
+  if (family === 'macos') return 'macOS'
+  if (family === 'android') return 'Android'
+  if (family === 'ios') return 'iOS'
+  return 'Web'
 }
 
 /**
@@ -430,6 +467,7 @@ export function platformOfUrl(url: string): PlatformFamily | null {
   const path = (url || '').split('?')[0].split('#')[0].trim().toLowerCase()
   if (!path) return null
   if (/\.(exe|msi)$/.test(path)) return 'windows'
+  if (/\.dmg$/.test(path)) return 'macos'
   if (/\.apk$/.test(path)) return 'android'
   if (/\.ipa$/.test(path)) return 'ios'
   return null
@@ -1061,8 +1099,11 @@ async function fetchManifestText(url: string, token: string): Promise<string> {
   // ② 官方源失败时试公开静态清单（开源前 404，开源后可用）
   if (isOfficialReleaseSource(url)) {
     try {
-      // index: true 允许 jsDelivr；静态清单是小文件，和 release 资产不同
-      const mirror = await fetchRawTextCandidates(DEFAULT_MIRROR_SOURCE, '', { index: true })
+      // index: true 允许 jsDelivr；静态清单是小文件，和 release 资产不同。
+      // macOS 要取自己架构的镜像清单：拿主 packages.json 兜底会“成功”但只有
+      // windows-x64 条目，把真正的网络失败伪装成「已是最新版本」。
+      const mirrorUrl = DEFAULT_MIRROR_SOURCE.replace(/packages\.json$/, manifestAssetName())
+      const mirror = await fetchRawTextCandidates(mirrorUrl, '', { index: true })
       const doc = JSON.parse(mirror) as { packages?: Record<string, unknown> }
       if (doc && doc.packages) return mirror
     } catch {
@@ -1447,15 +1488,17 @@ export async function startDownload(update: AppUpdate): Promise<void> {
   const byId = platformOfPackageId(update.packageId || '')
   if (byId && byId !== want) {
     throw new Error(
-      `清单里的「${update.packageId}」是 ${byId === 'windows' ? 'Windows' : 'Android'} 安装包，` +
-        `本机是 ${want === 'windows' ? 'Windows' : 'Android'}，已拒绝下载（清单可能配错了 id）`,
+      `清单里的「${update.packageId}」是 ${platformFamilyLabel(byId)} 安装包，` +
+        `本机是 ${platformFamilyLabel(want)}，已拒绝下载（清单可能配错了 id）`,
     )
   }
   const byUrl = platformOfUrl(update.url)
   if (byUrl && byUrl !== want) {
+    const ext =
+      byUrl === 'windows' ? 'exe/msi' : byUrl === 'macos' ? 'dmg' : byUrl === 'ios' ? 'ipa' : 'apk'
     throw new Error(
-      `下载地址指向 ${byUrl === 'windows' ? 'exe/msi' : 'apk'}，` +
-        `本机是 ${want === 'windows' ? 'Windows' : 'Android'}，已拒绝下载（清单里的 url 可能配错了）`,
+      `下载地址指向 ${ext}（${platformFamilyLabel(byUrl)}），` +
+        `本机是 ${platformFamilyLabel(want)}，已拒绝下载（清单里的 url 可能配错了）`,
     )
   }
 
@@ -1500,7 +1543,12 @@ export function fileNameFor(update: AppUpdate): string {
   } catch {
     /* 落到默认名 */
   }
-  return update.packageId === APP_TV_ID ? 'MeowTV_02_tv.apk' : 'MeowTV_04_win_setup.exe'
+  const pid = update.packageId || ''
+  if (pid === 'meow-pc-macos-arm64' || pid === 'meow-pc-macos-x64') {
+    const arch = pid.endsWith('arm64') ? 'arm64' : 'x64'
+    return `MeowTV_05_macos_${arch}.dmg`
+  }
+  return pid === APP_TV_ID ? 'MeowTV_02_tv.apk' : 'MeowTV_04_win_setup.exe'
 }
 
 /** 读一次下载进度（不轮询，由调用方定时调） */

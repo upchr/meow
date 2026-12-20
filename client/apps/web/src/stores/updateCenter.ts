@@ -14,6 +14,7 @@ import { reactive, ref } from 'vue'
 import { isDesktop } from '@/api'
 import {
   checkAppUpdate,
+  currentPlatform,
   downloadCandidates,
   fetchTextViaNativeJob,
   getBackupUpdateSource,
@@ -715,10 +716,18 @@ export async function checkPlugins(silent = false): Promise<boolean> {
     }
     pluginConfigured.value = true
     const idx = await fetchPluginIndex()
+    const cur = currentPlatform()
     const out: PluginLatest[] = []
     for (const [id, info] of Object.entries(installed || {})) {
       const remote = idx?.packages?.[id]
       if (!remote || remote.hidden) continue
+      if (
+        Array.isArray(remote.platform) &&
+        remote.platform.length &&
+        !remote.platform.includes(cur)
+      ) {
+        continue
+      }
       if (verCmp(String(remote.version || ''), String(info.version || '')) > 0) {
         out.push({
           id,

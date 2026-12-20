@@ -89,7 +89,8 @@ installDiagnostics()
  * 后注入脚本丢失，这里按壳平台身份补一次，保证圆角不因刷新消失。
  * 判据来自壳侧给的平台（currentPlatform），不做 UA 判断。
  */
-if (isDesktop()) {
+function syncDesktopOsAttr() {
+  if (!isDesktop()) return
   try {
     if (currentPlatform().startsWith('darwin')) {
       document.documentElement.dataset.os = 'mac'
@@ -98,6 +99,7 @@ if (isDesktop()) {
     /* 平台未知按 Windows 处理（B4 已有 DWM 圆角） */
   }
 }
+syncDesktopOsAttr()
 /*
  * iOS 真机排障：JS 异常 / 未处理的 Promise / 路由失败都上送宿主。
  * WKWebView 的控制台在端上拿不到，只能靠这条通道在「维护 → 日志」里看。
@@ -494,6 +496,8 @@ async function bootstrap() {
     bootMask.showBrand('正在启动后端…', { hardCap: false })
     try {
       const info = await initBackend((msg) => bootMask.update(msg))
+      // boot_info 到达后平台身份才确定，补写一次 macOS 圆角标记
+      syncDesktopOsAttr()
       if (info && !info.ok) {
         // 失败原因交给 App.vue 展示（store.error）
         console.error('[boot] 后端未就绪:', info.fatal_reason)

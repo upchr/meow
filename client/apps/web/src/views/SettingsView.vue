@@ -137,12 +137,11 @@ import {
   setBackupUpdateSource,
   setDownloadCandidates,
   setUpdateSource,
-  APP_PACKAGE_ID,
-  APP_PC_ID,
-  APP_TV_ID,
   formatNoteLines,
   currentPlatform,
   familyOf,
+  isAppPackageId,
+  packageIdFor,
 } from '@/api/appUpdate'
 import { fetchChangelogHistory, type ChangelogEntry } from '@/api/changelog'
 import {
@@ -6569,13 +6568,11 @@ const availablePlugins = computed(() => {
       // 本机平台（Windows → windows-x64；macOS 壳 → darwin-arm64/x64）
       e.platform.includes(updPlatform.value) &&
 
-      // 应用自身的安装包条目（meow-pc / meow-tv 及旧 id app-pc / app-tv / app）
+      // 应用自身的安装包条目（meow-pc / meow-tv / meow-pc-macos-* 及旧 id）
       // 不是插件：走了插件安装器会解压找不到 manifest.json 而失败。
       // 清单里已经写了 hidden:true，这里再挡一层——清单可能是别人手写的，
       // 也可能是 0.9.29 那版遗留的 app-pc 条目（改名桥）。
-      e.id !== APP_PC_ID &&
-      e.id !== APP_TV_ID &&
-      e.id !== APP_PACKAGE_ID,
+      !isAppPackageId(e.id),
   )
 })
 
@@ -6595,6 +6592,14 @@ function updateFor(id: string): RemotePlugin | null {
     plugins.value.find((p) => p.id === id && p.installed)?.version ||
     installedMap.value[id]?.version
   if (!remote || !localVer) return null
+  // 远端条目若声明了平台，必须适配本机（macOS 不拿 windows-x64 的包判升级）
+  if (
+    Array.isArray(remote.platform) &&
+    remote.platform.length &&
+    !remote.platform.includes(updPlatform.value)
+  ) {
+    return null
+  }
   return compareVer(remote.version, localVer) > 0 ? remote : null
 }
 
@@ -11653,7 +11658,7 @@ onBeforeUnmount(() => {
         <span class="font-medium text-ink-2">应用更新源与高级设置</span>
         <span class="text-[11px] text-ink-3">
           <template v-if="ios">当前 v{{ currentAppVersion() }} · 检测侧载商店源里的新版本（iOS 只提示，需到 LiveContainer / SideStore 更新）</template>
-          <template v-else>当前 v{{ appVersion }} · 清单里 {{ updPlatform === 'windows-x64' ? 'meow-pc' : 'meow-tv' }} 有更高版本时才提示</template>
+          <template v-else>当前 v{{ appVersion }} · 清单里 {{ packageIdFor(updPlatform) }} 有更高版本时才提示</template>
         </span>
         <span class="flex-1" />
         <button
@@ -11774,7 +11779,7 @@ onBeforeUnmount(() => {
           不回落官方源。
         </p>
         <p v-if="!ios" class="mt-1 text-[11px] text-ink-3">
-          清单地址取其中 <span class="font-mono">{{ updPlatform === 'windows-x64' ? 'packages.meow-pc' : 'packages.meow-tv' }}</span>
+          清单地址取其中 <span class="font-mono">{{ packageIdFor(updPlatform) }}</span>
           一条，需允许跨域读取。
         </p>
         <p v-if="ios" class="mt-1 text-[11px] text-ink-3">

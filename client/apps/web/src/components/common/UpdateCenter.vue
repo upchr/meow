@@ -324,7 +324,7 @@ onMounted(() => {
 
     <!-- 壳（updPlatform 已包含 ios 独立身份，统一用 !== 'web' 门控，无平台特例） -->
     <div v-if="updPlatform !== 'web'" class="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2" data-update-row="app">
-      <span class="w-24 shrink-0 text-[11px] text-ink-2">猫窝 {{ updPlatform === 'ios' ? 'iOS 侧载版' : (updPlatform === 'windows-x64' ? 'PC' : 'TV') }}</span>
+      <span class="w-24 shrink-0 text-[11px] text-ink-2">猫窝 {{ updPlatform === 'ios' ? 'iOS 侧载版' : (updPlatform.startsWith('darwin') ? 'macOS' : (updPlatform === 'windows-x64' ? 'PC' : 'TV')) }}</span>
       <span class="font-mono text-[11px] text-ink-3">{{ appVersion || '—' }}</span>
       <span class="text-[11px] text-ink-3">{{ appLabel }}</span>
       <span v-if="updFound" class="text-[11px] text-ink-3">{{ fmtSize(updFound.size) }}</span>
