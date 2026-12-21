@@ -43,6 +43,8 @@ export interface LibraryTop {
   id: string
   name: string
   dirs?: LibraryEntry[]
+  /** 库根直接放的影片文件（没有子目录的片库靠它显示内容） */
+  files?: LibraryEntry[]
   error?: string
 }
 

@@ -63,6 +63,7 @@ fn app_routes(state: AppState) -> Router {
 
     Router::new()
         .route("/healthz", get(crate::health::healthz))
+        .route("/health", get(crate::health::api_health))
         // 必须在 /api/*path 之前显式注册：否则会被当成站点名转给后端
         .route("/api/health", get(crate::health::api_health))
         .route("/api/_shell/info", get(crate::health::shell_info))
@@ -75,9 +76,14 @@ fn app_routes(state: AppState) -> Router {
         .route("/api/_shell/app/detail", get(crate::appcenter::detail))
         // 自更新落盘。必须排在 /api/*path 之前，否则会被当成站点名转给后端。
         .route("/api/_shell/upgrade/fpk", crate::upgrade::route())
-        // 精确路径与 Docker nginx 模板一致；/proxy 不反代（它是 jar 对后端本机的端口握手点）
+        // 精确路径与 Docker nginx 模板一致。
+        // /proxy 不是只给 jar 做端口握手：Bili / BiliGuard / Hxq 等 jar 的
+        // play 地址会展开成 /proxy?do=...，前端 selfProxySrc 会把它改成当前
+        // 后端可达地址；fpk 直连和飞牛网关都必须转发到 Java，否则会落到静态
+        // SPA 兜底返回 index.html（表现为播放失败）。
         .route("/config.json", any(crate::proxy::forward))
         .route("/spider-latest.jar", any(crate::proxy::forward))
+        .route("/proxy", any(crate::proxy::forward))
         .route("/api/*path", any(crate::proxy::forward))
         .fallback_service(static_svc)
         .layer(middleware::from_fn(cache_headers))
@@ -158,22 +164,23 @@ fn apply_cors(res: &mut Response, origin: &str) {
 ///   `/app/{appname}` 强制注册路由，ui/config 里写别的 gatewayPrefix 会被忽略
 ///   —— 包名从 meow 改成 com.meow.player 后，写死 `/app/meow` 的旧常量导致
 ///   网关入口全 404（TCP 直连正常，unix 入口 Not Found）。所以运行时从
-///   TRIM_APPNAME 推导；不在 fnOS 环境（无该变量）时退回旧值兜底。
+///   TRIM_APPNAME 推导；不在 fnOS 环境（无该变量）时退回当前 manifest 的
+///   appname `meowtv`（web 构建 base 也是 `/app/meowtv/`，两者必须一致）。
 pub fn gateway_prefix() -> &'static str {
     static PREFIX: OnceLock<String> = OnceLock::new();
     PREFIX.get_or_init(|| match std::env::var("TRIM_APPNAME") {
         Ok(app) if !app.trim().is_empty() => format!("/app/{}", app.trim()),
-        _ => "/app/meow".to_string(),
+        _ => "/app/meowtv".to_string(),
     })
 }
 
-/// 网关入口：`nest_service` 在**路由匹配阶段**就剥掉 `/app/meow/`
-/// （`/app/meow/healthz` → `/healthz`、`/app/meow/api/*` → `/api/*`）。
+/// 网关入口：`nest_service` 在**路由匹配阶段**就剥掉 `/app/meowtv/`
+/// （`/app/meowtv/healthz` → `/healthz`、`/app/meowtv/api/*` → `/api/*`）。
 ///
 /// 实测不能改用 `Router::layer`：axum 的 layer 是路由命中之后才执行，
-/// `/app/meow/healthz` 那时已经落到 ServeDir 兜底并返回 index.html 了。
+/// `/app/meowtv/healthz` 那时已经落到 ServeDir 兜底并返回 index.html 了。
 pub fn build_gateway_router(state: AppState) -> Router {
-    // ★ 用 app_routes 而不是 build_router：后者带"根路径 307 到 /app/meow/"，
+    // ★ 用 app_routes 而不是 build_router：后者带"根路径 307 到 /app/meowtv/"，
     //   而网关收到的是**已剥前缀**的路径，"/" 再跳回前缀会 302 死循环。
     let inner = app_routes(state).layer(middleware::from_fn(set_forwarded_prefix));
     let prefix = gateway_prefix();
@@ -260,10 +267,12 @@ mod tests {
             run_dir: root.join("run"),
             log_dir: root.join("logs"),
         };
+        let client = crate::proxy::build_client(&cfg.data_dir).unwrap();
+        let state_cfg = Arc::new(cfg);
         AppState {
-            cfg: Arc::new(cfg),
+            cfg: state_cfg,
             deps: Deps::probe(&PathBuf::from(".")),
-            client: crate::proxy::build_client().unwrap(),
+            client,
             plugins: plugins::new_registry(),
         }
     }
@@ -277,17 +286,17 @@ mod tests {
 
     #[tokio::test]
     async fn gateway_redirects_root_to_trailing_slash() {
-        let res = request("/app/meow?x=1").await;
+        let res = request("/app/meowtv?x=1").await;
         assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
         assert_eq!(
             res.headers().get(header::LOCATION).unwrap(),
-            "/app/meow/?x=1"
+            "/app/meowtv/?x=1"
         );
     }
 
     #[tokio::test]
     async fn gateway_strips_prefix_for_shell_routes() {
-        let res = request("/app/meow/healthz").await;
+        let res = request("/app/meowtv/healthz").await;
         assert_eq!(res.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
             .await
@@ -298,20 +307,20 @@ mod tests {
 
     #[tokio::test]
     async fn gateway_serves_spa_through_prefix() {
-        let res = request("/app/meow/settings").await;
+        let res = request("/app/meowtv/settings").await;
         assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test]
     async fn gateway_rejects_prefix_collision() {
-        let res = request("/app/meowx").await;
+        let res = request("/app/meowtvx").await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     // ---------------- TCP（30010）入口：带前缀的 web 资源必须真命中文件 ----------------
     //
     // 2026-11-16 用户实测：直接开 `http://<IP>:30010/` 黑屏。根因是 fpk 的 web
-    // 构建 base=/app/meow/，index 引用 `/app/meow/assets/*`，而 TCP router 只有
+    // 构建 base=/app/meowtv/，index 引用 `/app/meowtv/assets/*`，而 TCP router 只有
     // 裸路径 → 被 SPA fallback 成 index.html（200 text/html），浏览器把 HTML
     // 当 JS 执行报错 → 全黑。
 
@@ -326,12 +335,12 @@ mod tests {
     async fn tcp_root_redirects_to_app_prefix() {
         let res = request_tcp("/").await;
         assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(res.headers().get(header::LOCATION).unwrap(), "/app/meow/");
+        assert_eq!(res.headers().get(header::LOCATION).unwrap(), "/app/meowtv/");
     }
 
     #[tokio::test]
     async fn tcp_serves_assets_behind_prefix() {
-        let res = request_tcp("/app/meow/assets/probe.js").await;
+        let res = request_tcp("/app/meowtv/assets/probe.js").await;
         assert_eq!(res.status(), StatusCode::OK);
         let ct = res
             .headers()

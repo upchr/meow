@@ -59,6 +59,7 @@ import {
   waitLibraryTranscode,
   type LibraryEntry,
   type LibraryOverview,
+  type LibraryTop,
   type TitleGroup,
 } from '@/api/library'
 import { useReturnRestore } from '@/composables/useReturnRestore'
@@ -81,6 +82,20 @@ const libTabLabel = backendIsLocal() ? '本地片库' : '服务器片库'
 
 const loading = ref(true)
 const overview = ref<LibraryOverview | null>(null)
+/**
+ * 各片库根目录直接放的影片文件（按片名归组）。
+ *
+ * <p>根层以前只渲染 `top.dirs`，用户把片库指向一个只放视频文件的目录
+ * （或视频全在根层、没有子目录）时，屏幕上只剩库名，看起来像“没加载到内容”。
+ * 后端 `/api/library` 的 tops 一并返回 files，这里和目录内层用同一套归组/海报/刮削。
+ */
+const rootGroups = computed<Record<string, TitleGroup[]>>(() => {
+  const out: Record<string, TitleGroup[]> = {}
+  for (const t of overview.value?.tops || []) {
+    out[t.id] = groupByTitle(t.files || [], t.name, '')
+  }
+  return out
+})
 /** 当前路径栈：每级是 {lib, path, name}，用于面包屑与返回 */
 const trail = ref<Array<{ lib: string; path: string; name: string }>>([])
 
@@ -354,6 +369,8 @@ async function loadRoot() {
     // **不能拿分类名本身去刮**——见 doScrapeDirs 的说明。
     for (const t of overview.value.tops || []) {
       void doScrapeDirs(t.id, `root|${t.id}`, t.dirs || [])
+      const rg = rootGroups.value[t.id] || []
+      if (rg.length) void doScrape(`root|${t.id}`, rg, t.id)
     }
   } catch (e) {
     // 后端不可用时，局域网里的 NAS 其实还在——只是没有进程去做 PROPFIND。
@@ -809,8 +826,8 @@ function dirPosterOf(d: LibraryEntry, lib = currentLib.value): string {
   return posters.value[dirKey(lib, d.path)] || ''
 }
 
-function posterOf(title: string, year = 0): string {
-  return posters.value[posterKey(currentLib.value, title, year)] || ''
+function posterOf(title: string, year = 0, lib = currentLib.value): string {
+  return posters.value[posterKey(lib, title, year)] || ''
 }
 
 /**
@@ -819,8 +836,8 @@ function posterOf(title: string, year = 0): string {
  * key 用**刮削名**而不是卡片名：`教父 第1部` 这类卡片的刮削名是「教父」
  * （见 groupByTitle），写和读必须是同一个名字，否则永远取不到。
  */
-function groupPosterOf(g: TitleGroup): string {
-  return posterOf(scrapeTitleOf(g), g.year)
+function groupPosterOf(g: TitleGroup, lib = currentLib.value): string {
+  return posterOf(scrapeTitleOf(g), g.year, lib)
 }
 
 /** 影片层头图：卡片缓存的是 m_，详情区要 l_（posterBig 负责换算） */
@@ -1105,6 +1122,8 @@ async function onLibSaved() {
     error.value = ''
     for (const t of overview.value.tops || []) {
       void doScrapeDirs(t.id, `root|${t.id}`, t.dirs || [])
+      const rg = rootGroups.value[t.id] || []
+      if (rg.length) void doScrape(`root|${t.id}`, rg, t.id)
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -1377,6 +1396,21 @@ function openGroup(g: TitleGroup, auto = false) {
   activeEp.value = g.files[0]?.path || ''
   // 上一部片的搜刮结果不能带到这一部（否则会看到别人的"已匹配到…"）
   scrapeMsg.value = ''
+}
+
+/**
+ * 从根层影片卡进入影片层。
+ *
+ * <p>根层没有 trail，直接 openGroup 会让 currentLib 为空、播放地址拼成
+ * `/api/library/stream?lib=`；先 open 进该库根目录补上 trail（也把 URL
+ * 同步成可刷新/可返回的 `?lib=…&path=`），再打开对应影片。
+ */
+async function openRootGroup(top: LibraryTop, g: TitleGroup) {
+  await open(top.id, '', top.name)
+  const cur = trail.value[trail.value.length - 1]
+  if (!cur || cur.lib !== top.id) return
+  const hit = groups.value.find((x) => groupKey(x) === groupKey(g))
+  if (hit) openGroup(hit, true)
 }
 
 /** 影片层：整组的体积与集数，放在标题下方（对齐详情页的元信息行） */
@@ -1910,6 +1944,63 @@ onBeforeUnmount(() => {
                     {{ d.name }}
                   </div>
                   <div class="mt-0.5 truncate text-[11px] text-ink-3">目录</div>
+                </div>
+              </button>
+            </div>
+
+            <!-- 片库根目录直接放的影片（没有子目录的片库也要能显示） -->
+            <div
+              v-if="(rootGroups[top.id] || []).length"
+              class="poster-grid mt-5" :style="colsStyle(cols)"
+            >
+              <button
+                v-for="(g, i) in rootGroups[top.id] || []"
+                :key="groupKey(g)"
+                class="group block w-full text-left"
+                @click="openRootGroup(top, g)"
+              >
+                <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
+                  <img
+                    v-if="groupPosterOf(g, top.id)"
+                    :src="groupPosterOf(g, top.id)"
+                    :alt="g.title"
+                    class="h-full w-full object-cover transition duration-300 group-hover:brightness-110"
+                    :loading="i < 12 ? 'eager' : 'lazy'"
+                    decoding="async"
+                    @error="onPosterError(posterKey(top.id, scrapeTitleOf(g), g.year), $event)"
+                  />
+                  <div
+                    v-else
+                    class="flex h-full w-full flex-col items-center justify-center gap-2 bg-field px-3 text-center text-ink-3"
+                  >
+                    <svg class="h-8 w-8 opacity-40" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V4h-4z" />
+                    </svg>
+                    <span class="line-clamp-3 text-[length:var(--fs-mini)] leading-snug">{{ g.title }}</span>
+                  </div>
+                  <span v-if="g.files.length > 1" class="poster-badge font-medium">
+                    {{ g.files.length }} 集
+                  </span>
+                  <div
+                    class="absolute inset-0 grid place-items-center bg-field opacity-0 transition group-hover:opacity-100"
+                  >
+                    <span class="grid h-12 w-12 place-items-center rounded-full bg-accent/90 text-on-accent shadow-lg">
+                      <svg class="ml-0.5 h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M8 5v14l11-7z" />
+                      </svg>
+                    </span>
+                  </div>
+                  <div
+                    class="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/80 to-transparent"
+                  />
+                </div>
+                <div class="mt-2 px-0.5">
+                  <div class="poster-title truncate font-medium text-ink group-hover:text-accent">
+                    {{ g.title }}
+                  </div>
+                  <div class="mt-0.5 truncate text-[11px] text-ink-3">
+                    {{ [g.year ? String(g.year) : '', g.files.length > 1 ? `${g.files.length} 集` : fmtSize(g.files[0]?.size || 0)].filter(Boolean).join(' · ') || '　' }}
+                  </div>
                 </div>
               </button>
             </div>

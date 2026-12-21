@@ -506,6 +506,18 @@ function normalizeRoute(route) {
   return r
 }
 
+/* 猫源配置里的路由段可能直接是中文（如 `/spider/小学课堂/3`）。
+ * Node 的 http.request 拒绝未转义的 path（ERR_UNESCAPED_CHARACTERS），
+ * 必须按路径段做百分号编码；解码后再编码，已转义的地址不会二次转义。 */
+function encodeCatRoutePath(route) {
+  return String(route || '').split('/').map((seg) => {
+    if (!seg) return ''
+    let s = seg
+    try { s = decodeURIComponent(seg) } catch (_) { /* keep raw */ }
+    return encodeURIComponent(s)
+  }).join('/')
+}
+
 /* 把猫源返回里的本机地址转换成宿主机可用的形式：
  *   - /imageProxy?url=...&customHeaders=... → 解出目标 URL + @Referer/@User-Agent
  *     （宿主 /api/proxy/image 会拒绝 127.0.0.1，且 Docker 下猫源端口在另一个容器）；
@@ -612,6 +624,25 @@ function qualitiesFromArray(arr) {
   return out.length ? out : null
 }
 
+function looksLikeMpdUrl(value) {
+  if (typeof value !== 'string') return false
+  let s = value.trim()
+  if (!s) return false
+  try {
+    const u = new URL(s, 'http://127.0.0.1')
+    if (/\/cat\/proxy$/i.test(u.pathname)) {
+      const inner = u.searchParams.get('url') || ''
+      if (inner) s = inner
+    }
+  } catch (_) { /* keep raw */ }
+  const low = s.toLowerCase()
+  if (/\.mpd(?:$|[?#])/.test(low)) return true
+  if (/\/mpd(?:\/|\.|$)/.test(low)) return true
+  if (/[?&](?:type|format)=mpd(?:&|$)/.test(low)) return true
+  if (/dash\+xml/.test(low)) return true
+  return false
+}
+
 function normalizePlayResult(catPort, obj) {
   if (!obj || typeof obj !== 'object') return obj
   let pairs = null
@@ -634,7 +665,93 @@ function normalizePlayResult(catPort, obj) {
     }
   }
   if (typeof obj.url === 'string') obj.url = rewritePlayUrl(catPort, obj.url)
+  // 猫源返回的 DASH 清单没有 format 字段（代理地址还是 /proxy/mpd/.../xxx.bin），
+  // 前端会把它当普通视频丢给 <video>。按地址形态补齐 MIME，交给 dash.js 播放。
+  if (!obj.format && (looksLikeMpdUrl(obj.url)
+    || (Array.isArray(obj.qualities) && obj.qualities.some((q) => looksLikeMpdUrl(q && q.url))))) {
+    obj.format = 'application/dash+xml'
+  }
   return obj
+}
+
+/**
+ * 把猫源 Worker 响应里的回环 `/spider/...` 地址改写为同目录相对 `proxy?url=...`。
+ * DASH (.mpd) 与 HLS (.m3u8) 都是纯文本清单，共用同一套改写规则：
+ * 远端 Web / 飞牛 App / 手机上 127.0.0.1 指向客户端自身，原样透传必然无法播放；
+ * 相对地址让播放器按清单自身 URL 的目录解析，网关 `/app/meowtv` 子路径也能命中。
+ */
+function rewriteMpdProxyUrls(xml, catPort) {
+  if (typeof xml !== 'string' || !xml || !catPort) return xml
+  const port = String(catPort).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp('https?://(?:127\\.0\\.0\\.1|localhost):' + port + '/spider/[^<\\s"\'\\]]+', 'gi')
+  return xml.replace(re, (raw) => {
+    const target = raw.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    return 'proxy?url=' + encodeURIComponent(target)
+  })
+}
+
+/**
+ * 把猫源 Worker 的响应转发给客户端；对 DASH / HLS 文本清单改写其中的
+ * 127.0.0.1:<worker 端口> 地址并重算 Content-Length。
+ */
+function forwardCatResponse(req, res, r, catPort) {
+  const h = {}
+  for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag', 'cache-control']) {
+    if (r.headers[k]) h[k] = r.headers[k]
+  }
+  const ct = String(r.headers['content-type'] || '')
+  const isHead = req.method === 'HEAD'
+  // 有的 Worker 返回 m3u8 时只给 application/octet-stream；再按请求 URL 里的 .m3u8 兜底识别。
+  let reqHint = ''
+  try { reqHint = decodeURIComponent(String(req.url || '')) } catch (_) { reqHint = String(req.url || '') }
+  const isMpd = /dash\+xml/i.test(ct)
+  // 仅对文本/未知类型按请求 URL 兜底识别 m3u8；明确是音视频/图片二进制时不能改写
+  // （否则 .mp4 地址的查询参数里碰巧带 .m3u8 会被当成清单缓冲，超过 8MB 直接 502）。
+  const textualCt = !/^(?:video|audio|image)\//i.test(ct.trim())
+  const isPlaylist = textualCt
+    && (/mpegurl|m3u8/i.test(ct)
+      || /\.m3u8(?:$|[?&#])|\/m3u8(?:[/?&#]|$)/i.test(reqHint))
+  const canRewrite = !isHead && r.statusCode === 200 && (isMpd || isPlaylist) && !req.headers.range
+  if (!canRewrite) {
+    res.writeHead(r.statusCode || 502, h)
+    if (isHead) { r.resume(); return res.end() }
+    r.pipe(res)
+    return
+  }
+  const chunks = []
+  let size = 0
+  let aborted = false
+  const maxBytes = 8 * 1024 * 1024
+  r.on('data', (c) => {
+    if (aborted) return
+    size += c.length
+    if (size > maxBytes) {
+      aborted = true
+      try { r.destroy() } catch (_) { /* ignore */ }
+      if (!res.headersSent) {
+        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end('{"code":-1,"msg":"cat proxy: 清单过大"}')
+      }
+      return
+    }
+    chunks.push(c)
+  })
+  r.on('end', () => {
+    if (aborted || res.headersSent) return
+    const out = rewriteMpdProxyUrls(Buffer.concat(chunks).toString('utf8'), catPort)
+    const buf = Buffer.from(out, 'utf8')
+    delete h['content-range']
+    h['content-length'] = String(buf.length)
+    res.writeHead(r.statusCode || 200, h)
+    res.end(buf)
+  })
+  r.on('error', () => {
+    if (!res.headersSent) {
+      try { res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' }); res.end('{"code":-1,"msg":"cat proxy: 清单读取失败"}') } catch (_) { /* ignore */ }
+    } else {
+      try { res.destroy() } catch (_) { /* ignore */ }
+    }
+  })
 }
 
 function deepRewriteMedia(node, catPort, depth) {
@@ -658,7 +775,7 @@ async function initRoute(entry, route, siteExt, timeoutMs) {
     try {
       // init 失败只影响当前站点；调用方会收到可读错误并在下次重试
       const payload = { ext: siteExt == null ? '' : siteExt }
-      await requestCatJson(entry.port, entry.controlPort, 'POST', route + '/init', payload, Math.max(300, timeoutMs || ACTION_TIMEOUT_MS), 'init-' + (++reqSeq))
+      await requestCatJson(entry.port, entry.controlPort, 'POST', encodeCatRoutePath(route) + '/init', payload, Math.max(300, timeoutMs || ACTION_TIMEOUT_MS), 'init-' + (++reqSeq))
     } catch (e) {
       if (!e || !e.missingRoute) throw e
     }
@@ -791,7 +908,7 @@ async function handleAction(desc, action, body) {
     const reqId = 'r-' + Date.now() + '-' + (++reqSeq)
     let res
     try {
-      res = await requestCatJson(entry.port, entry.controlPort, 'POST', desc.route + '/' + method, payload, left(), reqId)
+      res = await requestCatJson(entry.port, entry.controlPort, 'POST', encodeCatRoutePath(desc.route) + '/' + method, payload, left(), reqId)
     } catch (e) {
       if (e && e.missingRoute) {
         throw new Error('猫源站点未实现 ' + method + ' 接口')
@@ -924,13 +1041,17 @@ module.exports = {
   shutdown,
   hasPort,
   touchPort,
+  forwardCatResponse,
   // 供测试/诊断
   _internal: {
     deriveCatUrls,
     normalizeMd5Text,
+    encodeCatRoutePath,
     rewriteMediaUrl,
     rewritePlayUrl,
+    looksLikeMpdUrl,
     normalizePlayResult,
+    rewriteMpdProxyUrls,
     sourcePaths,
     DATA_DIR,
     ACTION_TIMEOUT_MS,

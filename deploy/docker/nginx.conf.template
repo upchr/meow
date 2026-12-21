@@ -91,6 +91,24 @@ server {
         error_page 502 = @backend_down;
     }
 
+    # jar 内 Proxy 的播放端点（Bili / BiliGuard / Hxq 等的 /proxy?do=...）。
+    # 前端把 jar 返回的 127.0.0.1:<apiPort>/proxy?... 改写成当前后端可达地址，
+    # 所以 web 端也必须把它转给 apiserver；否则会被 location / 兜成 index.html。
+    location = /proxy {
+        proxy_pass $meow_backend;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_intercept_errors on;
+        error_page 502 = @backend_down;
+    }
+
     location @backend_down {
         default_type "application/json; charset=utf-8";
         add_header Cache-Control "no-store" always;

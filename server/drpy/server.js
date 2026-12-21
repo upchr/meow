@@ -340,13 +340,7 @@ function catProxy(req, res, url) {
     method: req.method,
     headers,
   }, (r) => {
-    const h = {}
-    for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag', 'cache-control']) {
-      if (r.headers[k]) h[k] = r.headers[k]
-    }
-    res.writeHead(r.statusCode || 502, h)
-    if (req.method === 'HEAD') { r.resume(); return res.end() }
-    r.pipe(res)
+    catEngine.forwardCatResponse(req, res, r, u.port)
   })
   upstream.on('error', (e) => {
     if (!res.headersSent) return sendJson(res, 502, { code: -1, msg: 'cat proxy: ' + String((e && e.message) || e) })

@@ -390,7 +390,10 @@ public final class LibraryRoutes {
                     JSONObject o = new JSONObject();
                     o.put("id", l.optString("id"));
                     o.put("name", l.optString("name"));
+                    // 根目录可能直接就是影片文件（用户把片库指到一个电影文件夹）。
+                    // 只返回 dirs 会让前端根层把这类库显示成空库。
                     o.put("dirs", r.optJSONArray("dirs"));
+                    o.put("files", r.optJSONArray("files"));
                     tops.put(o);
                 } catch (Exception e) {
                     // 单个库连不上不能拖垮整个首页：标出错误让前端显示"该库不可用"
@@ -511,7 +514,9 @@ public final class LibraryRoutes {
         if (path.toLowerCase().endsWith(".strm")) {
             try {
                 String target = core.Library.resolveStrm(lib, path);
-                String loc = "/api/proxy/stream?url=" + urlEnc(target);
+                // 飞牛网关入口在 /app/meowtv 下；不带 X-Forwarded-Prefix 的
+                // Location 会被浏览器解析到 fnOS 站点根，落到别的应用/登录页。
+                String loc = Api.forwardedPrefix(ex) + "/api/proxy/stream?url=" + urlEnc(target);
                 ex.getResponseHeaders().set("Location", loc);
                 ex.sendResponseHeaders(302, -1);
                 ex.close();

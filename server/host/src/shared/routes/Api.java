@@ -142,6 +142,25 @@ public final class Api {
         }
     }
 
+    /**
+     * 读网关注入的子路径前缀（与 ApiServer.forwardedPrefix 同口径）。
+     *
+     * <p>只接受「以 / 开头、无空白 / `..` / `://`」的路径；校验不能省，
+     * 这个请求头来自客户端，未校验会被用来构造开放跳转。
+     */
+    public static String forwardedPrefix(HttpExchange ex) {
+        String raw = ex.getRequestHeaders().getFirst("X-Forwarded-Prefix");
+        if (raw == null) return "";
+        String p = raw.trim();
+        if (p.isEmpty() || p.charAt(0) != '/') return "";
+        if (p.contains("..") || p.contains("://")) return "";
+        for (int i = 0; i < p.length(); i++) {
+            if (Character.isWhitespace(p.charAt(i))) return "";
+        }
+        while (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
+        return p;
+    }
+
     // ---------------------------------------------------------------- CORS
 
     /**

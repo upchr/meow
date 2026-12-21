@@ -19226,7 +19226,12 @@ public class ApiServer {
                     m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(0)));
                     continue;
                 }
-                String proxy = "/api/proxy/stream?url="
+                /*
+                 * 用相对 MPD 同目录的地址：直连 /proxy、Docker 根路径、fnOS 网关
+                 * /app/meowtv/proxy 下都解析到同一后端前缀；写死 /api/proxy/stream
+                 * 在 fpk 网关页会打到 fnOS 根路径（不是本应用）导致 DASH 分片全失败。
+                 */
+                String proxy = "api/proxy/stream?url="
                         + java.net.URLEncoder.encode(url, "UTF-8")
                         + "&referer=" + java.net.URLEncoder.encode("https://www.bilibili.com", "UTF-8")
                         + "&ua=" + java.net.URLEncoder.encode(

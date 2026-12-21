@@ -837,9 +837,13 @@ function pollTranscodeProgress(params: Record<string, string>) {
  * 而是换成当前后端可达的地址；同源页面用 window.location.origin。
  */
 function selfProxySrc(raw: string): string {
+  if (typeof raw !== 'string' || !raw) return ''
+  const b = apiBase().replace(/\/+$/, '') || window.location.origin
+  // 后端归一化后的地址可能是相对根路径（旧配置 / 反代剥离主机），
+  // 在 fnOS 网关下也必须补成 `/app/meowtv/proxy?...`，否则会打到 fnOS 根。
+  if (raw.startsWith('/proxy?')) return b + raw
   if (!/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/proxy\?/i.test(raw)) return ''
   const q = raw.slice(raw.indexOf('/proxy?'))
-  const b = apiBase().replace(/\/+$/, '') || window.location.origin
   return b + q
 }
 
@@ -2108,7 +2112,7 @@ const canUseNative = computed(() => {
   const u = typeof raw === 'string' ? raw : ''
   // 猫源等自家 /api 代理地址经 apiBase 补全后也是可播 http(s)，允许走原生解码
   return (hasNativePlayer() || hasIosNativePlayer()) && !!u
-    && (/^https?:/i.test(u) || u.startsWith('/api/'))
+    && (/^https?:/i.test(u) || u.startsWith('/api/') || u.startsWith('/proxy?'))
 })
 
 /** 当前应从哪里开始播：有续播记录就用它，否则从头 */
@@ -2172,8 +2176,8 @@ function buildNativeMeta(): string {
  * 永远直连——包一层会变成"后端再访问自己"，回环还会被 SSRF 防线拒。
  */
 function nativePlayUrl(raw: string): string {
-  // 猫源/转码等自家 /api 路径：原生播放器只认绝对 http(s)，补上 apiBase。
-  if (raw.startsWith('/api/')) return absoluteApi(raw)
+  // 猫源/转码/Guard 等自家 /api 或 /proxy 路径：原生播放器只认绝对 http(s)，补上 apiBase。
+  if (raw.startsWith('/api/') || raw.startsWith('/proxy?')) return absoluteApi(raw)
   if (!playViaProxy.value || !/^https?:/i.test(raw)) return raw
   if (raw.includes('/api/proxy/stream?')) return raw
   try {
@@ -3199,7 +3203,8 @@ async function fetchProbeRoute() {
 function unwrapProxyUrl(u: string): string {
   try {
     const x = new URL(u, location.origin)
-    if (x.pathname === '/api/proxy/stream') {
+    // fnOS 网关会在前面加 `/app/meowtv`，不能要求等于根路径 `/api/proxy/stream`
+    if (x.pathname.replace(/\/+$/, '').endsWith('/api/proxy/stream')) {
       const real = x.searchParams.get('url') || ''
       if (/^https?:/i.test(real)) return real
     }
