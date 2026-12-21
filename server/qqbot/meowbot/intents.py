@@ -191,6 +191,35 @@ INTENTS: tuple[Intent, ...] = (
         direct=True,
     ),
     Intent(
+        name="cat_source_config",
+        pattern=_p(
+            r"(?:猫源|猫爪).{0,16}(?:怎么用|怎么使用|怎么配置|怎么配|怎么导入|怎么安装|怎么部署|"
+            r"怎么填|怎么加|怎么装|填(?:什么|哪(?:个|里)?|那个|一下)|"
+            r"地址(?:填|写|怎么|在哪|是什么)|入口地址|配置地址|"
+            r"需要什么|要装什么|装什么|运行时|是什么|什么是|"
+            r"在哪(?:里)?(?:填|配置|导入|设置)?)",
+            guard=True,
+        ),
+        answer=(
+            "猫源（猫爪 / 猫影视 / xiugou-tv 系 Node 整包配置）直接按配置地址导入，不需要源服务：\n"
+            "1. 入口：设置 →「搜索与源」→「配置地址」填以 .js.md5 结尾的入口地址"
+            "（例如 https://example.com/cat/index.js.md5）→ 点「读取」→ 选切换/并入 →「确认导入」。\n"
+            "2. 不要填同目录的 index.js：它是引导脚本，要填的是 index.js.md5 入口。\n"
+            "3. 猫源必须用 Node 运行时，QuickJS 不能替代：PC / macOS 先装 Node，再到设置 →"
+            "「本机插件」装 drpy；TV / 手机去 设置 →「运行时模块」装 Node；"
+            "飞牛 fnOS 由应用中心按依赖自动安装 Node 22；Docker 使用 drpy 容器；"
+            "iOS 使用随包 Node 运行时。\n"
+            "4. 首次导入会下载并校验 index.js.md5、index.js、index.config.js 等文件，"
+            "入口或真身域名需能被当前设备/后端访问；校验失败不会写入半截配置。\n"
+            "如果导入或播放报错，把完整报错和端类型发出来，我再按端排查。\n"
+            "说明：{doc:ecosystem/source-format.md}\n"
+            "导入步骤：{doc:guide/source-pack.md}\n"
+            "常见问题：{doc:guide/faq.md}"
+        ),
+        docs=("ecosystem/source-format.md", "guide/source-pack.md", "guide/faq.md"),
+        direct=True,
+    ),
+    Intent(
         name="source_runtime",
         pattern=_p(
             r"(?:js|\.js|drpy|park|py|python|\.py)\s*源|"

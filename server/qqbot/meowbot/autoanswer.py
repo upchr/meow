@@ -1054,6 +1054,7 @@ class AutoAnswerer:
                 count_quota=False,
                 allow_agent=bool(getattr(self.config, "agent_enabled", True)),
                 allow_source_check=False,
+                allow_ask_user=False,
                 session_key=self._session_key(group, candidate.user),
                 remember=False,
                 min_score=min_score,

@@ -198,6 +198,15 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         actions = [item["action"] for item in self.decisions.recent(10)]
         self.assertIn("sent", actions)
 
+    async def test_auto_answer_disallows_ask_user(self):
+        # 自动答是单轮被动回复，不能让模型反问后结束本轮；须要求直接给通用答案。
+        engine = FakeEngine()
+        auto = self.make(engine=engine)
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIs(engine.calls[-1]["allow_ask_user"], False)
+
     async def test_shared_session_key_and_remember_after_send(self):
         engine = FakeEngine()
         auto = self.make(engine=engine)
@@ -206,6 +215,7 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         call = engine.calls[-1]
         self.assertEqual(call["session_key"], "g1:u1")
         self.assertFalse(call["remember"])
+        self.assertIs(call["allow_ask_user"], False)
         self.assertEqual(len(engine.remembered), 1)
 
     async def test_image_only_is_buffered(self):

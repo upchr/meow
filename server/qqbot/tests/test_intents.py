@@ -86,6 +86,9 @@ class IntentMatchTest(unittest.TestCase):
             "怎么配置外部后端": "backend_config",
             "后端地址在哪填": "backend_config",
             "怎么切换源": "import_source",
+            "猫源怎么用": "cat_source_config",
+            "你好猫源填那个位值": "cat_source_config",
+            "猫源需要什么运行时": "cat_source_config",
             "js源怎么用": "source_runtime",
             "py源怎么用": "source_runtime",
             "怎么降级": "downgrade",
@@ -120,6 +123,10 @@ class IntentMatchTest(unittest.TestCase):
     def test_fault_questions_get_topic_anchor(self):
         self.assertEqual(intents.match("导入源包后没有站点").name, "source_issue")
         self.assertEqual(intents.match("播不了怎么办").name, "playback_issue")
+        hit = intents.match("猫源导入失败怎么办")
+        self.assertFalse(bool(hit and hit.direct))
+        hit = intents.match("猫源站点无法播放")
+        self.assertFalse(bool(hit and hit.direct))
 
 
 class ImageExtractTest(unittest.TestCase):
