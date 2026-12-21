@@ -14599,48 +14599,132 @@ public class ApiServer {
         if (host == null || host.isEmpty()) host = "127.0.0.1:9979";
         String proto = ex.getRequestHeaders().getFirst("X-Forwarded-Proto");
         if (proto == null || proto.trim().isEmpty()) proto = "http";
-        // 飞牛微应用（fnOS）经网关把 /app/meow/... 转到 unix socket，此时 Host 是
-        // NAS:5666，真正入口却在 /app/meow 下；不补前缀，m3u8 分片会被改写成站点根
-        // 地址（不属于本应用），播放必坏。TCP 直连没有该头，行为不变。
-        //
-        // ★ 同一层网关还常把端口丢掉（nginx `proxy_set_header Host $host` 只给主机名）。
-        // 实测 fnOS 5666：Host=nas.local（无端口）→ 分片被改写成 http://nas.local/app/meow/...
-        // → 打到 80 端口变成登录页 302，播放永远起不来。浏览器请求自带的 Origin/Referer
-        // 是带端口的，主机名一致时优先用它（只换 authority，路径前缀仍走上面的头）。
-        return externalOrigin(ex, host, proto) + forwardedPrefix(ex);
+        proto = proto.trim().toLowerCase();
+        if (!"http".equals(proto) && !"https".equals(proto)) proto = "http";
+        String prefix = forwardedPrefix(ex);
+        // 飞牛微应用（fnOS）经网关把 /app/meowtv/... 转到 unix socket，此时 Host 是
+        // NAS:5666（或不带端口），真正入口却在 /app/meowtv 下；不补前缀，m3u8 分片、
+        // config.json 的 spider 地址都会落到站点根（不属于本应用）。
+        return externalOrigin(ex, host, proto, prefix) + prefix;
     }
 
-    /** 取请求里更可信的外部源（含端口）；主机名必须与 Host 一致，避免被 Referer 带到别的主机。 */
-    private static String externalOrigin(HttpExchange ex, String host, String proto) {
-        String fallback = proto.trim().toLowerCase() + "://" + host;
-        String want = authorityHost(host);
-        if (want.isEmpty()) return fallback;
+    /**
+     * 取请求里更可信的外部源（含端口/协议）。
+     *
+     * <p>顺序：Origin / Referer → X-Forwarded-Host（+ X-Forwarded-Port）→ Host。
+     * 飞牛网关和远程中继实测会把 Host 改写成内网 IP、丢掉端口、把 Proto 写成 http，
+     * 但浏览器自带的 Origin/Referer 仍是外部真实入口（例如
+     * https://office.example.com:58223）。旧逻辑要求 Referer 主机必须等于 Host，
+     * 远程访问时必然回退成 http://内网IP，config.json 的 spider 和弹幕 /list 的绝对
+     * 地址在外网页面里会变成私有地址或混合内容。这里只回显当前请求方自己带来的源，
+     * 不会让后端请求该地址，因此不再用 Host 主机名做匹配限制。
+     */
+    private static String externalOrigin(HttpExchange ex, String host, String proto, String prefix) {
+        String fallback = proto + "://" + host;
+        String origin = originFromUrl(ex.getRequestHeaders().getFirst("Origin"));
+        if (origin != null) return origin;
+        origin = originFromUrl(ex.getRequestHeaders().getFirst("Referer"));
+        if (origin != null) return origin;
+
         String forwarded = ex.getRequestHeaders().getFirst("X-Forwarded-Host");
         if (forwarded != null && forwarded.contains(",")) forwarded = forwarded.split(",", 2)[0].trim();
-        // 顺序有讲究：浏览器自带的 Origin/Referer 一定带端口；X-Forwarded-Host
-        // 可能和 Host 一样被网关写成无端口，所以只在它们不可用时兜底。
-        String[] candidates = {
-                ex.getRequestHeaders().getFirst("Origin"),
-                ex.getRequestHeaders().getFirst("Referer"),
-                forwarded
-        };
-        for (String raw : candidates) {
-            if (raw == null) continue;
-            String v = raw.trim();
-            if (v.isEmpty() || "null".equalsIgnoreCase(v)) continue;
-            try {
-                URI u = new URI(v);
-                String scheme = u.getScheme();
-                if (scheme == null) continue;
-                if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) continue;
-                String h = u.getHost();
-                if (h == null || !h.equalsIgnoreCase(want)) continue;
-                int port = u.getPort();
-                return scheme.toLowerCase() + "://" + h + (port > 0 ? ":" + port : "");
-            } catch (Exception ignored) {
-            }
+        String forwardedPort = ex.getRequestHeaders().getFirst("X-Forwarded-Port");
+        if (forwardedPort != null && forwardedPort.contains(",")) forwardedPort = forwardedPort.split(",", 2)[0].trim();
+        origin = originFromAuthority(forwarded, proto, forwardedPort);
+        if (origin != null) return origin;
+
+        // fnOS 网关经 unix socket 转发时 nginx 只传 `Host $host`（无端口），无 Referer
+        // 的脚本/外部客户端请求 /config.json 也会落到内网主机 + 默认 80/443 端口。
+        // 局域网直连飞牛网关（Host 是内网地址/`.local`/单标签主机名且没有显式端口）时，
+        // 补回飞牛网关默认 HTTP 5666 / HTTPS 5667；公网域名与自定义反代不受影响。
+        if (!prefix.isEmpty() && isLanHost(host) && !hasExplicitPort(host)) {
+            String port = "https".equals(proto) ? "5667" : "5666";
+            return proto + "://" + host + ":" + port;
         }
         return fallback;
+    }
+
+    /** Origin / Referer 等绝对 URL → `scheme://host[:port]`；非法返回 null。 */
+    private static String originFromUrl(String raw) {
+        if (raw == null) return null;
+        String v = raw.trim();
+        if (v.isEmpty() || "null".equalsIgnoreCase(v)) return null;
+        try {
+            URI u = new URI(v);
+            String scheme = u.getScheme();
+            if (scheme == null) return null;
+            scheme = scheme.toLowerCase();
+            if (!"http".equals(scheme) && !"https".equals(scheme)) return null;
+            String h = u.getHost();
+            if (h == null || h.isEmpty()) return null;
+            return scheme + "://" + formatAuthorityHost(h, u.getPort());
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** X-Forwarded-Host 通常是裸 authority（host[:port]）；非法返回 null。 */
+    private static String originFromAuthority(String raw, String proto, String portHeader) {
+        if (raw == null) return null;
+        String v = raw.trim();
+        if (v.isEmpty() || "null".equalsIgnoreCase(v)) return null;
+        if (v.contains("://")) {
+            String o = originFromUrl(v);
+            if (o != null) return o;
+        }
+        try {
+            URI u = new URI(proto + "://" + v);
+            String h = u.getHost();
+            if (h == null || h.isEmpty()) return null;
+            int port = u.getPort();
+            if (port <= 0 && portHeader != null && portHeader.matches("\\d{1,5}")) {
+                try {
+                    int p = Integer.parseInt(portHeader);
+                    if (p > 0 && p <= 65535) port = p;
+                } catch (Exception ignored) {
+                }
+            }
+            return proto + "://" + formatAuthorityHost(h, port);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String formatAuthorityHost(String host, int port) {
+        String h = host;
+        if (h.contains(":") && !h.startsWith("[")) h = "[" + h + "]";
+        return h + (port > 0 ? ":" + port : "");
+    }
+
+    private static boolean hasExplicitPort(String authority) {
+        try {
+            return new URI("http://" + authority).getPort() > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Host 是否为飞牛网关常见的局域网地址（内网 IP / [::1] / localhost / .local / 单标签主机名）。 */
+    private static boolean isLanHost(String authority) {
+        String h = authorityHost(authority);
+        if (h.isEmpty()) return false;
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        h = h.toLowerCase();
+        if (h.equals("localhost") || h.equals("::1")) return true;
+        if (h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.")
+                || h.startsWith("169.254.")) return true;
+        if (h.contains(":") && (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:"))) return true;
+        if (h.startsWith("172.")) {
+            String[] p = h.split("\\.");
+            if (p.length == 4) {
+                try {
+                    int n = Integer.parseInt(p[1]);
+                    if (n >= 16 && n <= 31) return true;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return h.endsWith(".local") || !h.contains(".") && !h.contains(":");
     }
 
     private static String authorityHost(String authority) {

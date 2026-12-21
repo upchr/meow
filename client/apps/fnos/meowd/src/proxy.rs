@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::{
     body::{to_bytes, Body},
     extract::State,
-    http::{header, HeaderName, Request, StatusCode},
+    http::{header, HeaderName, HeaderValue, Request, StatusCode},
     response::{IntoResponse, Response},
 };
 use reqwest::redirect::Policy;
@@ -167,12 +167,33 @@ pub async fn forward(State(st): State<AppState>, req: Request<Body>) -> Response
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let upstream_headers = resp.headers().clone();
     let mut out = Response::builder().status(status);
+    // 飞牛网关（nginx / trim_http_cgi）默认会缓冲响应；视频 Range、HLS/MPD 清单与 SSE
+    // 必须边收边发，否则高码率拖动延迟、长连接被缓存或撑爆 NAS 临时盘。后端有显式值时
+    // 保留，缺省只对媒体/事件流补 `X-Accel-Buffering: no`（普通 JSON 不改变行为）。
+    let streaming_ct = upstream_headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            let lower = v.to_ascii_lowercase();
+            lower.starts_with("video/")
+                || lower.starts_with("audio/")
+                || lower.starts_with("text/event-stream")
+                || lower.contains("mpegurl")
+                || lower.contains("dash+xml")
+        })
+        .unwrap_or(false);
     if let Some(map) = out.headers_mut() {
         for (name, value) in upstream_headers.iter() {
             if is_hop_by_hop(name) {
                 continue;
             }
             map.insert(name, value.clone());
+        }
+        if streaming_ct && !map.contains_key("x-accel-buffering") {
+            map.insert(
+                HeaderName::from_static("x-accel-buffering"),
+                HeaderValue::from_static("no"),
+            );
         }
     }
 

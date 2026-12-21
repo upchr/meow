@@ -32,7 +32,9 @@ pub struct AppState {
 /// 前缀路由剥掉后再交给同一套应用路由（assets 正常命中）；裸路径照旧
 /// （`/api`、`/assets` 直连仍可用，不破坏已有脚本与探针）。
 pub fn build_router(state: AppState) -> Router {
-    let inner = app_routes(state);
+    // TCP（30010）入口不接受客户端自带 X-Forwarded-Prefix：该头只能由 fnOS 网关
+    // 入口中间件写入，否则直连请求可以伪造前缀污染 Java 生成的 302 / 绝对 URL。
+    let inner = app_routes(state).layer(middleware::from_fn(strip_forwarded_prefix));
     let prefix = gateway_prefix();
     let nested = format!("{prefix}/");
     Router::new()
@@ -205,13 +207,21 @@ async fn gateway_redirect(req: Request<Body>) -> Response {
 
 /// 后端拼绝对地址（m3u8 分片等）时只拿得到 Host，必须靠这个头把子路径补回去；
 /// 该头不是逐跳头，proxy::forward 会原样透传给 Java。
+///
+/// ★ 必须**无条件覆盖**：fnOS 网关会透传客户端自带的 `X-Forwarded-Prefix`，以前只在
+///   头不存在时写入，客户端带 `/evil` 就能让 /config.json、302 Location 等全部串到
+///   错误前缀。网关入口的真实前缀只由 gateway_prefix() 决定。
 async fn set_forwarded_prefix(mut req: Request<Body>, next: Next) -> Response {
-    if !req.headers().contains_key("x-forwarded-prefix") {
-        req.headers_mut().insert(
-            HeaderName::from_static("x-forwarded-prefix"),
-            HeaderValue::from_str(gateway_prefix()).expect("gateway prefix is a valid header value"),
-        );
-    }
+    req.headers_mut().insert(
+        HeaderName::from_static("x-forwarded-prefix"),
+        HeaderValue::from_str(gateway_prefix()).expect("gateway prefix is a valid header value"),
+    );
+    next.run(req).await
+}
+
+/// TCP 直连入口：清掉客户端自带的 X-Forwarded-Prefix（路径前缀仅网关入口使用）。
+async fn strip_forwarded_prefix(mut req: Request<Body>, next: Next) -> Response {
+    req.headers_mut().remove("x-forwarded-prefix");
     next.run(req).await
 }
 
@@ -360,5 +370,51 @@ mod tests {
         // 裸 /assets 也仍可用（不破坏已有直连）
         let res = request_tcp("/assets/probe.js").await;
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    async fn echo_prefix(req: Request<Body>) -> String {
+        req.headers()
+            .get("x-forwarded-prefix")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn gateway_overrides_client_forwarded_prefix() {
+        let app = Router::new()
+            .route("/echo", get(echo_prefix))
+            .layer(middleware::from_fn(set_forwarded_prefix));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/echo")
+                    .header("x-forwarded-prefix", "/evil")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(bytes.as_ref(), gateway_prefix().as_bytes());
+    }
+
+    #[tokio::test]
+    async fn tcp_strips_client_forwarded_prefix() {
+        let app = Router::new()
+            .route("/echo", get(echo_prefix))
+            .layer(middleware::from_fn(strip_forwarded_prefix));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/echo")
+                    .header("x-forwarded-prefix", "/evil")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        assert!(bytes.is_empty(), "TCP 入口应清掉外部 X-Forwarded-Prefix");
     }
 }

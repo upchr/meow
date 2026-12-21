@@ -37,6 +37,46 @@ if [ -n "$MIG_OLD" ] && [ ! -f "$MIG_MARK" ] && [ ! -f "$MIG_NEW" ]; then
         echo "已从旧版 meow 迁移站点配置（${MIG_N} 个源），无需重新导入。" >> "$TRIM_TEMP_LOGFILE" 2>/dev/null
 fi
 
+# ── 旧版片库（旧 appdata/meow）→ 新 appdata/meowtv 一键兼容 ───────────────
+# 旧版把默认片库放在 @appdata/meow/media，升级到 meowtv 后目录名变了。
+# 已经在旧版本完成过配置迁移的机器（.migrated-from-meow 已存在）同样要
+# 修复片库路径，不能只在“首次迁移”分支里处理；这里幂等执行：
+#   · 旧 media 还在且新 media 不存在：同盘硬链一份（失败回退真拷贝）；
+#   · library.json 里仍写着旧 appdata 前缀的 base 改到新目录。
+# 新目录已存在、前缀已是新路径时自动跳过，不覆盖用户后续改动。
+for _oldroot in /vol*/@appdata/meow; do
+    [ -d "$_oldroot" ] || continue
+    if [ -d "$_oldroot/media" ] && [ ! -e "$TRIM_PKGVAR/media" ]; then
+        cp -al "$_oldroot/media" "$TRIM_PKGVAR/media" 2>/dev/null \
+            || cp -a "$_oldroot/media" "$TRIM_PKGVAR/media" 2>/dev/null
+        chown -R meow:meow "$TRIM_PKGVAR/media" 2>/dev/null
+    fi
+    if [ -f "$TRIM_PKGVAR/data/library.json" ] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$TRIM_PKGVAR/data/library.json" "$_oldroot/" "$TRIM_PKGVAR/" <<'PY' 2>/dev/null || true
+import json, os, sys
+path, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    changed = False
+    for lib in (data.get('libs') or []) if isinstance(data, dict) else []:
+        if not isinstance(lib, dict):
+            continue
+        base = lib.get('base')
+        if isinstance(base, str) and base.startswith(old):
+            lib['base'] = new + base[len(old):]
+            changed = True
+    if changed:
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+        os.replace(tmp, path)
+except Exception:
+    pass
+PY
+        chown meow:meow "$TRIM_PKGVAR/data/library.json" 2>/dev/null
+    fi
+done
 # ── 片库默认位置（wizard_library_mode）────────────────────────────────────
 # 向导默认 share = 直接用应用共享目录 meow/library 建一个本地库。
 # ★ 之前这个选项是死的：向导收集了、没有任何代码消费，用户装完还得自己建库，
