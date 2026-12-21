@@ -23,7 +23,6 @@ describe('TV 安卓竖屏挖孔安全区', () => {
     expect(MAIN).toContain('LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES')
     expect(MAIN).toContain('installDisplayCutoutSupport();')
     expect(MAIN).toContain('SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN')
-    expect(MAIN).toContain('setDecorFitsSystemWindows(false)')
   })
 
   it('cutout 物理像素按 density 换算成 CSS px 再注入 --meow-safe-top', () => {

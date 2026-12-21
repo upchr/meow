@@ -857,8 +857,9 @@ public class MainActivity extends Activity {
          * 只写 FULLSCREEN/HIDE_NAVIGATION 在安卓手机（Android 15 + 挖孔）上
          * 不够：窗口 frame 虽满屏，系统仍按 mAppBounds 把 WebView 放到挖孔
          * 下方（1440×2560 屏实测 screenY=136），顶部露出窗口底色一条黑。
-         * LAYOUT_FULLSCREEN / LAYOUT_HIDE_NAVIGATION 让内容区也铺满；API 30+
-         * 再关掉 decor 自动 fitInsets。横屏电视无挖孔，视觉与原来一致。
+         * 补上 LAYOUT_FULLSCREEN / LAYOUT_HIDE_NAVIGATION 后内容区也铺满。
+         * 不调用 setDecorFitsSystemWindows(false)：保持 WebView 现有的 IME
+         * 调整行为（输入框/搜索页不被键盘挡住）；横屏电视无挖孔无影响。
          */
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -867,9 +868,6 @@ public class MainActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            getWindow().setDecorFitsSystemWindows(false);
-        }
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         installDisplayCutoutSupport();
         /*
