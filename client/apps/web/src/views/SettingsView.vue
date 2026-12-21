@@ -10360,8 +10360,16 @@ onBeforeUnmount(() => {
         直播只靠这里的播放列表。添加时会先拉一遍，解析不出频道就不保存。
       </p>
       <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
-        内置两条源：Guovin（836 频道）和 iptv-org 中文台（222 频道）。它们只是索引，
-        源站不稳时可能打不开；可逐条删除换成自己的（删了不会自己回来）。
+        内置三条源：vbskycn 社区源、Guovin（约 800 频道）和 iptv-org 中文台（约 220 频道）。它们只是索引，
+        源站不稳时可能打不开；支持 GitHub 加速候选与上次成功缓存兜底，也可逐条删除换成自己的（删了不会自己回来）。
+      </p>
+      <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
+        兼容 Fongmi / CatVod live 字段：<code class="rounded bg-field px-1">ua</code> /
+        <code class="rounded bg-field px-1">timeout</code> 会用于拉取播放列表和媒体代理，
+        <code class="rounded bg-field px-1">type</code> /
+        <code class="rounded bg-field px-1">playerType</code> /
+        <code class="rounded bg-field px-1">epg</code> 原样保存透传（播放内核固定为内置 HLS / FLV）。
+        spider 的 <code class="rounded bg-field px-1">liveContent</code> 已接入后台聚合，与 IPTV 列表并存。
       </p>
       <!-- 多条源时的显示方式：合并（一个台一行、多线路）还是选一条用 -->
       <label class="mt-2 flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">

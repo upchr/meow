@@ -100,7 +100,10 @@ async fn run(cfg: config::Config) -> Result<()> {
         match bind_gateway_socket(&cfg.gateway_socket)? {
             Some(socket) => {
                 let tcp = async move {
-                    axum::serve(listener, app)
+                    axum::serve(
+                        listener,
+                        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                    )
                         .with_graceful_shutdown(wait_shutdown(rx1))
                         .await
                         .context("http server")
@@ -111,7 +114,10 @@ async fn run(cfg: config::Config) -> Result<()> {
             }
             None => {
                 // socket 建不起来不该拖垮整个应用：TCP 30010 仍可直连，网关入口返回 502
-                axum::serve(listener, app)
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
                     .with_graceful_shutdown(wait_shutdown(rx.clone()))
                     .await
                     .context("http server")?;
@@ -120,7 +126,10 @@ async fn run(cfg: config::Config) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        axum::serve(listener, app)
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
             .with_graceful_shutdown(wait_shutdown(rx))
             .await
             .context("http server")?;

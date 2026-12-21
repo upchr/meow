@@ -1514,7 +1514,31 @@ public class ApiServer {
 
     /** policy.json 没配时的默认值：一次播放的 Range 请求通常个位数，给足余量。 */
     private static int rateLimitDefault(String bucket) {
-        return bucket.equals("parse") ? 30 : 240;
+        // 直播媒体分片是高频小请求；海报墙和弹幕也各走自己的桶，别共用
+        // 同一个 240/10s 配额互相挤占（2026-12-21 全量核查实测共享桶会把
+        // 直播流和缓存图片一起打到 429）。
+        switch (bucket) {
+            case "parse":
+                return 30;
+            case "proxy_stream":
+                return 1200;
+            case "proxy_image":
+                return 600;
+            case "proxy_danmaku":
+                return 300;
+            default:
+                return 240;
+        }
+    }
+
+    /** `/api/proxy/...` 按用途拆桶，避免图片/弹幕把直播分片挤到 429。 */
+    private static String proxyBucket(String path) {
+        if ("/api/proxy/stream".equals(path) || "/api/proxy/prefetch".equals(path)) {
+            return "proxy_stream";
+        }
+        if ("/api/proxy/image".equals(path)) return "proxy_image";
+        if (path != null && path.startsWith("/api/proxy/danmaku")) return "proxy_danmaku";
+        return "proxy";
     }
 
     /** 0 或负数 = 关闭该桶限流（自建环境不需要时可在 policy.json 关掉）。 */
@@ -1549,6 +1573,20 @@ public class ApiServer {
      */
     private static String clientIp(HttpExchange ex) {
         try {
+            java.net.InetAddress remote = ex.getRemoteAddress().getAddress();
+            /*
+             * fnOS/meowd 部署：meowd 把 TCP 客户端地址写进内部可信头
+             * X-Meow-Client-IP（只在本机回环连接上采信；客户端自带的同名头
+             * 在 meowd 入口已被清掉）。这样同一 NAS 上的多台设备不再全部
+             * 共用 127.0.0.1 一个限流桶，Docker/nginx 的 trustProxy 路径不变。
+             */
+            if (remote != null && remote.isLoopbackAddress()) {
+                String meowIp = ex.getRequestHeaders().getFirst("X-Meow-Client-IP");
+                if (meowIp != null) {
+                    meowIp = meowIp.trim();
+                    if (isIpLike(meowIp)) return meowIp;
+                }
+            }
             if (loadPolicy().optBoolean("trustProxy", false)) {
                 String xff = ex.getRequestHeaders().getFirst("X-Forwarded-For");
                 if (xff != null && !xff.trim().isEmpty()) {
@@ -1559,10 +1597,22 @@ public class ApiServer {
                 String real = ex.getRequestHeaders().getFirst("X-Real-IP");
                 if (real != null && !real.trim().isEmpty()) return real.trim();
             }
-            return ex.getRemoteAddress().getAddress().getHostAddress();
+            return remote == null ? "unknown" : remote.getHostAddress();
         } catch (Throwable t) {
             return "unknown";
         }
+    }
+
+    /** 限流键只接受 IP 文本，避免把任意大头/控制字符记进桶 key。 */
+    private static boolean isIpLike(String s) {
+        if (s == null || s.isEmpty() || s.length() > 64) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F') || c == '.' || c == ':' || c == '%';
+            if (!ok) return false;
+        }
+        return true;
     }
 
     /** 超过配额返回 true。窗口满时顺带清理过期条目，避免长期运行堆无限涨。 */
@@ -1888,10 +1938,17 @@ public class ApiServer {
         // 被刷时先耗尽的是源站配额和我们的线程池，所以在路由前就挡住。
         if (path.equals("/api/parse") || path.startsWith("/api/proxy/")) {
             boolean isParse = path.equals("/api/parse");
-            int limit = rateLimitFor(isParse ? "parse" : "proxy");
-            if (limit > 0 && rateLimited(clientIp(ex), isParse ? "parse" : "proxy", limit, rateWindowMs())) {
-                sendJson(ex, 429, "{\"code\":-1,\"msg\":\"too many requests\"}");
-                return;
+            /*
+             * /api/proxy/image 在 handleImage 里等本地海报缓存命中之后再限流：
+             * 磁盘缓存命中完全不占上游额度，海报墙刷新也不该消耗图片桶。
+             */
+            if (!path.equals("/api/proxy/image")) {
+                String bucket = isParse ? "parse" : proxyBucket(path);
+                int limit = rateLimitFor(bucket);
+                if (limit > 0 && rateLimited(clientIp(ex), bucket, limit, rateWindowMs())) {
+                    sendJson(ex, 429, "{\"code\":-1,\"msg\":\"too many requests\"}");
+                    return;
+                }
             }
         }
 
@@ -4803,6 +4860,10 @@ public class ApiServer {
 
     /** 直播聚合的总预算：和搜索一样，不能让一个卡死的源拖住整个页面。 */
     private static final long LIVE_TOTAL_TIMEOUT_MS = 12_000;
+    /** 默认聚合结果缓存：前端已不阻塞等待，这里避免旧客户端/后台刷新反复空转 12s。 */
+    private static final long LIVE_AGG_CACHE_MS = 60_000L;
+    private static volatile String liveAggCacheBody;
+    private static volatile long liveAggCacheAt;
 
     /**
      * `POST /api/live` —— 聚合所有站点的直播频道。
@@ -4826,6 +4887,12 @@ public class ApiServer {
     private static String liveAll(String body) throws Exception {
         JSONObject req = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
         JSONArray reqSites = req.optJSONArray("sites");
+        if (reqSites == null && !req.optBoolean("fresh", false)) {
+            String cached = liveAggCacheBody;
+            if (cached != null && System.currentTimeMillis() - liveAggCacheAt < LIVE_AGG_CACHE_MS) {
+                return cached;
+            }
+        }
         List<String> targets = new ArrayList<>();
         if (reqSites != null) {
             for (int i = 0; i < reqSites.length(); i++) targets.add(reqSites.optString(i, ""));
@@ -4925,12 +4992,25 @@ public class ApiServer {
             if (l == null) continue;
             String u = l.optString("url", "");
             if (u.isEmpty()) continue;
-            playlists.put(new JSONObject()
+            JSONObject pl = new JSONObject()
                     .put("name", l.optString("name", "直播源 " + (i + 1)))
-                    .put("url", u));
+                    .put("url", u);
+            // 对齐 Fongmi live 配置：这些字段影响请求头和列表类型解析，丢一个都可能让源不可用
+            for (String k : new String[]{"type", "ua", "timeout", "playerType", "epg"}) {
+                if (l.has(k) && !l.isNull(k)) {
+                    Object v = l.opt(k);
+                    if (v != null && !(v instanceof String && ((String) v).isEmpty())) pl.put(k, v);
+                }
+            }
+            playlists.put(pl);
         }
         out.put("playlists", playlists);
-        return out.toString();
+        String json = out.toString();
+        if (reqSites == null) {
+            liveAggCacheBody = json;
+            liveAggCacheAt = System.currentTimeMillis();
+        }
+        return json;
     }
 
     /**
@@ -6146,6 +6226,9 @@ public class ApiServer {
             if (!url.equals(l.optString("url", "").trim())) continue;
             String nm = in.optString("name", "").trim();
             if (!nm.isEmpty()) l.put("name", nm);
+            for (String k : new String[]{"type", "ua", "timeout", "playerType", "epg"}) {
+                if (in.has(k) && !in.isNull(k)) l.put(k, in.opt(k));
+            }
             if (!saveLives(lives, null)) {
                 sendJson(ex, 500, "{\"code\":-1,\"msg\":\"cannot write config.sites.json\"}");
                 return;
@@ -6159,7 +6242,11 @@ public class ApiServer {
 
         JSONObject verifyInfo = null;
         if (in.optBoolean("verify", false)) {
-            verifyInfo = new JSONObject(livePlaylist(new JSONObject().put("url", url).toString()));
+            JSONObject vreq = new JSONObject().put("url", url).put("force", true);
+            for (String k : new String[]{"type", "ua", "timeout", "playerType", "epg", "proxies", "candidates"}) {
+                if (in.has(k) && !in.isNull(k)) vreq.put(k, in.opt(k));
+            }
+            verifyInfo = new JSONObject(livePlaylist(vreq.toString()));
             int got = verifyInfo.optInt("channels", 0);
             if (!verifyInfo.optBoolean("ok", false) || got <= 0) {
                 sendJson(ex, 200, new JSONObject()
@@ -6175,6 +6262,9 @@ public class ApiServer {
         String name = in.optString("name", "").trim();
         if (name.isEmpty()) name = hostNameOf(url);
         entry.put("name", name.isEmpty() ? ("直播源 " + (lives.length() + 1)) : name);
+        for (String k : new String[]{"type", "ua", "timeout", "playerType", "epg"}) {
+            if (in.has(k) && !in.isNull(k)) entry.put(k, in.opt(k));
+        }
         lives.put(entry);
         if (!saveLives(lives, null)) {
             sendJson(ex, 500, "{\"code\":-1,\"msg\":\"cannot write config.sites.json\"}");
@@ -6265,12 +6355,193 @@ public class ApiServer {
      * <p>播放列表可能放在局域网（自建 IPTV hub），所以走**宽松档** SSRF：
      * 只拒回环与链路本地，和媒体代理一致。
      */
+    private static final long LIVE_PL_FRESH_MS = 10 * 60_000L;
+    private static final long LIVE_PL_FAIL_MS = 60_000L;
+
+    static final class LivePlCache {
+        boolean ok;
+        String body;
+        long at;
+        String msg;
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, LivePlCache> LIVE_PL_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Object> LIVE_PL_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 内置源的旧镜像地址（如 gh-proxy.com/raw.githubusercontent.com/...）还原成
+     * 逻辑 raw URL：这样它和"源导入"走同一套 GitHub 加速候选，而不是把
+     * 某个固定镜像写死成唯一入口。
+     */
+    private static String rawGitHubUrl(String url) {
+        if (url == null) return null;
+        String u = url.trim();
+        int i = u.indexOf("raw.githubusercontent.com/");
+        if (i < 0) return null;
+        return "https://" + u.substring(i);
+    }
+
+    /** raw.githubusercontent.com/{owner}/{repo}/{ref}/{path} → jsDelivr gh URL（镜像兜底）。 */
+    private static String jsdelivrGitHubUrl(String rawUrl) {
+        try {
+            String path = new URL(rawUrl).getPath();
+            if (path == null) return null;
+            String[] p = path.split("/");
+            // 常见两种写法：
+            //   /owner/repo/master/tv/x.m3u
+            //   /owner/repo/refs/heads/master/tv/x.m3u  （vbskycn 内置源就是这种）
+            if (p.length < 5) return null;
+            String owner = p[1], repo = p[2], ref;
+            int restAt;
+            if ("refs".equals(p[3])) {
+                if (p.length < 6) return null;
+                if (!"heads".equals(p[4]) && !"tags".equals(p[4])) return null;
+                ref = p[5];
+                restAt = 6;
+            } else {
+                ref = p[3];
+                restAt = 4;
+            }
+            StringBuilder rest = new StringBuilder();
+            for (int i = restAt; i < p.length; i++) {
+                if (rest.length() > 0) rest.append('/');
+                rest.append(p[i]);
+            }
+            if (owner.isEmpty() || repo.isEmpty() || ref.isEmpty() || rest.length() == 0) return null;
+            return "https://fastly.jsdelivr.net/gh/" + owner + "/" + repo + "@" + ref + "/" + rest;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 配置导入/用户设置里启用的加速前缀（与前端 gitAccel 对齐），去重且只留 http(s)。 */
+    private static List<String> liveProxyPrefixes(JSONObject req) {
+        List<String> out = new ArrayList<>();
+        JSONArray arr = req == null ? null : req.optJSONArray("proxies");
+        List<String> src = new ArrayList<>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) src.add(arr.optString(i, ""));
+        } else {
+            try {
+                src.addAll(core.Jars.getAccelProxies());
+            } catch (Throwable ignore) {
+            }
+        }
+        for (String s : src) {
+            String p = s == null ? "" : s.trim();
+            if (p.isEmpty()) continue;
+            if (p.contains("jsdelivr")) continue;
+            if (!p.startsWith("http://") && !p.startsWith("https://")) continue;
+            if (p.endsWith("/") && !p.endsWith("://")) {
+                // 保留末尾 / 不是错，但拼接时避免双斜杠：后面统一处理
+            }
+            if (!out.contains(p)) out.add(p);
+        }
+        return out;
+    }
+
+    /**
+     * 候选顺序：用户给的请求 URL 优先（保留旧镜像可用性），然后逻辑 raw URL、
+     * 已启用的 GitHub 加速前缀、jsDelivr 兜底。任何候选都要过媒体安全校验。
+     */
+    private static List<String> liveUrlCandidates(String url, JSONObject req) {
+        List<String> out = new ArrayList<>();
+        String u = url == null ? "" : url.trim();
+        if (u.isEmpty()) return out;
+        String raw = rawGitHubUrl(u);
+        if (raw == null) {
+            out.add(u);
+        } else {
+            // GitHub 类源：逻辑 raw URL 优先，接着配置的加速前缀，再 jsDelivr，
+            // 原来的镜像 URL（如旧 gh-proxy）放最后兜底——避免一个已挂掉的旧镜像
+            // 先超时 15s 把整轮预算吃光，jsDelivr 永远轮不到。
+            if (!out.contains(raw)) out.add(raw);
+            JSONArray extra = req == null ? null : req.optJSONArray("candidates");
+            if (extra != null) {
+                for (int i = 0; i < extra.length() && out.size() < 12; i++) {
+                    String c = extra.optString(i, "").trim();
+                    if (!c.isEmpty() && !out.contains(c)) out.add(c);
+                }
+            }
+            // jsDelivr 也是 gitAccel 的默认预设之一，且对 raw 文件稳定在亚秒级：
+            // 放在前缀代理前，避免多个已经失效的 gh 前缀每个拖 4~5s 把预算吃光。
+            String jsd = jsdelivrGitHubUrl(raw);
+            if (jsd != null && !out.contains(jsd)) out.add(jsd);
+            for (String prefix : liveProxyPrefixes(req)) {
+                String c;
+                if (prefix.contains("{url}")) c = prefix.replace("{url}", raw);
+                else {
+                    String p = prefix.endsWith("/") ? prefix : prefix + "/";
+                    c = p + raw;
+                }
+                if (!out.contains(c)) out.add(c);
+                if (out.size() >= 10) break;
+            }
+            if (!out.contains(u)) out.add(u);
+        }
+        List<String> safe = new ArrayList<>();
+        for (String c : out) {
+            if (core.UrlSafety.isSafeMediaUrl(c) && !safe.contains(c)) safe.add(c);
+        }
+        return safe;
+    }
+
+    private static String fetchLivePlaylistOnce(String u, String ua, int timeoutSec) throws Exception {
+        String current = u;
+        for (int hop = 0; hop < 5; hop++) {
+            HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
+            try {
+                c.setInstanceFollowRedirects(false);
+                c.setConnectTimeout(Math.min(8_000, timeoutSec * 1000));
+                c.setReadTimeout(timeoutSec * 1000);
+                c.setRequestProperty("User-Agent", ua);
+                int code = c.getResponseCode();
+                if (code >= 300 && code < 400) {
+                    String loc = c.getHeaderField("Location");
+                    if (loc == null || loc.trim().isEmpty()) throw new java.io.IOException("HTTP " + code + " without Location");
+                    URL next = new URL(new URL(current), loc.trim());
+                    if (!core.UrlSafety.isSafeMediaUrl(next.toString())) {
+                        throw new java.io.IOException("redirect url not allowed");
+                    }
+                    current = next.toString();
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    throw new java.io.IOException("HTTP " + code);
+                }
+                String lm = c.getHeaderField("Last-Modified");
+                String text = read(c.getInputStream());
+                if (lm != null) LIVE_LAST_MODIFIED.set(lm);
+                return text;
+            } finally {
+                c.disconnect();
+            }
+        }
+        throw new java.io.IOException("too many redirects");
+    }
+
+    private static final ThreadLocal<String> LIVE_LAST_MODIFIED = new ThreadLocal<>();
+
+    /**
+     * 解析 IPTV 播放列表（m3u / txt），带服务端缓存 + 多候选 (GitHub 加速/jsDelivr)
+     * + 上次成功缓存兜底。
+     *
+     * <p>缓存 fresh 10min（失败 60s）；force:true 跳过 fresh 但仍保留 stale 兜底。
+     * 响应字段：ok / groups / channels / updated / stale / sourceUrl / fallback。
+     *
+     * <p>对齐 Fongmi live 字段：ua / timeout 用于请求；type / playerType / epg 原样保存透传。
+     * 其中 live.type=3（脚本/爬虫型直播源）当前不做脚本执行，仍按 m3u/txt 解析并给出明确失败原因；
+     * spider 的 liveContent 由 /api/live 聚合链路单独支持。
+     */
     private static String livePlaylist(String body) {
         JSONObject out = new JSONObject();
         String url = "";
+        long t0 = System.currentTimeMillis();
         try {
             JSONObject req = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
-            url = req.optString("url", "");
+            url = req.optString("url", "").trim();
             if (url.isEmpty()) {
                 out.put("ok", false).put("msg", "url required");
                 return out.toString();
@@ -6279,41 +6550,164 @@ public class ApiServer {
                 out.put("ok", false).put("msg", "url not allowed");
                 return out.toString();
             }
-            String text;
-            // 源的"新鲜度"：GitHub Pages 会给 Last-Modified，前端据此显示
-            // 「更新于 X 天前」—— 实测 Guovin 那条停在 10-12（25 天前），
-            // 这是死链率高的直接原因，必须在界面上能看见
-            String lastModified = null;
-            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-            try {
-                c.setConnectTimeout(8_000);
-                c.setReadTimeout(20_000);
-                c.setRequestProperty("User-Agent", "Mozilla/5.0");
-                int code = c.getResponseCode();
-                if (code < 200 || code >= 300) {
-                    out.put("ok", false).put("msg", "HTTP " + code);
+            boolean force = req.optBoolean("force", false);
+            String raw = rawGitHubUrl(url);
+            String cacheKey = raw != null ? raw : url;
+            LivePlCache cached = LIVE_PL_CACHE.get(cacheKey);
+            if (!force && cached != null) {
+                long age = System.currentTimeMillis() - cached.at;
+                if (cached.ok && age < LIVE_PL_FRESH_MS) {
+                    try {
+                        JSONObject hit = new JSONObject(cached.body);
+                        hit.put("cached", true);
+                        return hit.toString();
+                    } catch (Exception ignore) {
+                    }
+                }
+                if (!cached.ok && cached.msg != null && age < LIVE_PL_FAIL_MS) {
+                    return new JSONObject().put("ok", false).put("msg", cached.msg).put("cached", true).toString();
+                }
+            }
+            String ua = req.optString("ua", "").trim();
+            if (ua.isEmpty()) ua = "Mozilla/5.0";
+            int timeoutSec = req.optInt("timeout", 15);
+            if (timeoutSec < 3) timeoutSec = 3;
+            if (timeoutSec > 15) timeoutSec = 15;
+
+            // 同一个 URL 的并发请求只回源一次（首屏刷新/app/多个端同时打开时很常见）
+            Object lock = LIVE_PL_LOCKS.computeIfAbsent(cacheKey, k -> new Object());
+            synchronized (lock) {
+                cached = LIVE_PL_CACHE.get(cacheKey);
+                if (!force && cached != null) {
+                    long age = System.currentTimeMillis() - cached.at;
+                    if (cached.ok && age < LIVE_PL_FRESH_MS) {
+                        try {
+                            JSONObject hit = new JSONObject(cached.body);
+                            hit.put("cached", true);
+                            return hit.toString();
+                        } catch (Exception ignore) {
+                        }
+                    }
+                    if (!cached.ok && cached.msg != null && age < LIVE_PL_FAIL_MS) {
+                        return new JSONObject().put("ok", false).put("msg", cached.msg).put("cached", true).toString();
+                    }
+                }
+                List<String> cands = liveUrlCandidates(url, req);
+                if (cands.isEmpty()) {
+                    out.put("ok", false).put("msg", "url not allowed");
                     return out.toString();
                 }
-                lastModified = c.getHeaderField("Last-Modified");
-                text = read(c.getInputStream());
-            } finally {
-                c.disconnect();
+                String text = null;
+                String used = null;
+                JSONArray groups = null;
+                int channels = 0;
+                String lastModified = null;
+                Throwable lastErr = null;
+                int tried = 0;
+                long deadline = t0 + (cands.size() > 1 ? 24_000L : Math.max(20_000L, timeoutSec * 1000L));
+                for (String cand : cands) {
+                    long left = deadline - System.currentTimeMillis();
+                    if (left <= 500) break;
+                    tried++;
+                    int candTimeout = cands.size() > 1 ? Math.min(timeoutSec, 5) : timeoutSec;
+                    if (left < candTimeout * 1000L) candTimeout = Math.max(1, (int) (left / 1000L));
+                    LIVE_LAST_MODIFIED.remove();
+                    try {
+                        String t = fetchLivePlaylistOnce(cand, ua, candTimeout);
+                        JSONArray g = parsePlaylist(t);
+                        int ch = 0;
+                        for (int i = 0; i < g.length(); i++) {
+                            JSONObject grp = g.optJSONObject(i);
+                            if (grp != null) {
+                                JSONArray arr = grp.optJSONArray("channels");
+                                if (arr != null) ch += arr.length();
+                            }
+                        }
+                        if (ch <= 0) {
+                            lastErr = new java.io.IOException("列表里没有解析出频道");
+                            continue;
+                        }
+                        text = t;
+                        groups = g;
+                        channels = ch;
+                        used = cand;
+                        lastModified = LIVE_LAST_MODIFIED.get();
+                        break;
+                    } catch (Throwable e) {
+                        lastErr = e;
+                    }
+                }
+                if (groups != null) {
+                    out.put("ok", true).put("groups", groups).put("channels", channels);
+                    if (lastModified != null && !lastModified.trim().isEmpty()) {
+                        out.put("updated", lastModified);
+                    }
+                    if (used != null && !used.equals(url)) {
+                        out.put("sourceUrl", used);
+                        out.put("fallback", true);
+                    }
+                    out.put("ms", System.currentTimeMillis() - t0);
+                    String json = out.toString();
+                    LivePlCache entry = new LivePlCache();
+                    entry.ok = true;
+                    entry.body = json;
+                    entry.at = System.currentTimeMillis();
+                    LIVE_PL_CACHE.put(cacheKey, entry);
+                    return json;
+                }
+
+                // 全部候选失败：有上次成功版本就用它兜底（明确标 stale）
+                if (cached != null && cached.ok && cached.body != null) {
+                    try {
+                        JSONObject stale = new JSONObject(cached.body);
+                        stale.put("stale", true);
+                        stale.put("cached", true);
+                        stale.put("msg", "源站暂时不可达，显示上次成功缓存");
+                        return stale.toString();
+                    } catch (Exception ignore) {
+                    }
+                }
+
+                Throwable err = lastErr;
+                String kind = core.EgressStats.classify(err);
+                String[] hp = core.EgressStats.hostPort(url);
+                String where = hp == null ? "" : "（" + hp[0] + ":" + hp[1] + "）";
+                String msg;
+                if (err != null && err.getMessage() != null && err.getMessage().startsWith("HTTP ")) {
+                    String codeTxt = err.getMessage().substring(5).trim();
+                    msg = "源站返回 HTTP " + codeTxt + where;
+                } else if (err != null && err.getMessage() != null && err.getMessage().contains("没有解析出频道")) {
+                    msg = "源站返回了内容，但列表里没有解析出频道" + where;
+                } else {
+                    switch (kind) {
+                        case "timeout":
+                            msg = "连接源站超时" + where
+                                    + "：若部署机（如飞牛）防火墙限制出站，请放行该端口后重试";
+                            break;
+                        case "refused":
+                            msg = "源站端口拒绝连接" + where + "：源站服务未启动或已下线";
+                            break;
+                        case "dns":
+                            msg = "源站域名解析失败" + where;
+                            break;
+                        default:
+                            msg = "连接源站失败" + where + "："
+                                    + (err == null ? "unknown" : err.getClass().getSimpleName());
+                            break;
+                    }
+                }
+                if (tried > 1) msg += "（已尝试 " + tried + " 个线路）";
+                if (err != null) core.EgressStats.recordFromUrl(url, err, "直播");
+                out.put("ok", false).put("msg", msg);
+                String failJson = out.toString();
+                LivePlCache failEntry = new LivePlCache();
+                failEntry.ok = false;
+                failEntry.msg = msg;
+                failEntry.at = System.currentTimeMillis();
+                LIVE_PL_CACHE.put(cacheKey, failEntry);
+                return failJson;
             }
-            JSONArray groups = parsePlaylist(text);
-            int channels = 0;
-            for (int i = 0; i < groups.length(); i++) {
-                channels += groups.optJSONObject(i).optJSONArray("channels").length();
-            }
-            out.put("ok", true).put("groups", groups).put("channels", channels);
-            if (lastModified != null && !lastModified.trim().isEmpty()) {
-                out.put("updated", lastModified);
-            }
-            return out.toString();
         } catch (Throwable t) {
-            /*
-             * 失败原因要能直接指导用户：原来只回 "parse failed: <异常>"，
-             * 用户分不清是源站挂了还是本机防火墙拦了出站（2026-12-03 飞牛论坛）。
-             */
             String kind = core.EgressStats.classify(t);
             String[] hp = core.EgressStats.hostPort(url);
             String where = hp == null ? "" : "（" + hp[0] + ":" + hp[1] + "）";
@@ -6458,6 +6852,9 @@ public class ApiServer {
     private static void invalidateConfigTables() {
         CFG_SNAPSHOT = null;
         CFG_SNAPSHOT_AT = 0;
+        // 源表变了，/api/live 的 60s 聚合快照也不能继续带旧 playlists
+        liveAggCacheBody = null;
+        liveAggCacheAt = 0;
     }
 
     /**
@@ -19243,6 +19640,13 @@ public class ApiServer {
             ex.sendResponseHeaders(200, cachedBytes.length);
             ex.getResponseBody().write(cachedBytes);
             ex.close();
+            return;
+        }
+
+        // 只有真正需要回源的图片才消耗 proxy_image 桶（缓存命中已在上方返回）。
+        int imgLimit = rateLimitFor("proxy_image");
+        if (imgLimit > 0 && rateLimited(clientIp(ex), "proxy_image", imgLimit, rateWindowMs())) {
+            sendJson(ex, 429, "{\"code\":-1,\"msg\":\"too many requests\"}");
             return;
         }
 

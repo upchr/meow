@@ -168,6 +168,11 @@ public final class Jars {
         return s != null && s.startsWith("https://") && s.indexOf(' ') < 0 && s.length() <= 512;
     }
 
+    /** 已配置的加速前缀（只读副本；直播播放列表多候选复用同一套配置）。 */
+    public static List<String> getAccelProxies() {
+        return new ArrayList<>(accel());
+    }
+
     private static List<String> accel() {
         List<String> a = ACCEL;
         if (a != null) return a;

@@ -54,8 +54,15 @@ describe('分组名中文化', () => {
     expect(zhGroupName('General')).toBe('综合')
   })
 
-  it('中文分类原样保留', () => {
-    expect(zhGroupName('📺央视频道')).toBe('📺央视频道')
+  it('中文分类去除 emoji/符号并归并常见别名', () => {
+    expect(zhGroupName('📺央视频道')).toBe('央视频道')
+    expect(zhGroupName('📡卫视频道')).toBe('卫视频道')
+    expect(zhGroupName('☘️广东频道')).toBe('地方频道')
+    expect(zhGroupName('🌊港·澳·台')).toBe('港澳台')
+    expect(zhGroupName('💰央视付费频道')).toBe('央视付费频道')
+    expect(zhGroupName('央视IPV4')).toBe('央视频道')
+    expect(zhGroupName('卫视IPV4')).toBe('卫视频道')
+    expect(zhGroupName('Culture;Documentary;Travel')).toBe('文化')
   })
 
   it('未命中的英文保留原文（不塞进"其他"）', () => {
@@ -126,7 +133,7 @@ describe('多源合并（方案 3：分类保留 + 线路池共享）', () => {
     // （全局去重会让 C 少掉这个台，用户点进去找不到熟悉的台）
     const merged = mergeSources([guovin, iptvOrg])
     const groupsOfCctv1 = merged.filter((g) => g.channels.some((c) => c.name === 'CCTV-1'))
-    expect(groupsOfCctv1.map((g) => g.group)).toEqual(['📺央视频道', '新闻'])
+    expect(groupsOfCctv1.map((g) => g.group)).toEqual(['央视频道', '新闻'])
     const urls = groupsOfCctv1.map(
       (g) => g.channels.find((c) => c.name === 'CCTV-1')!.urls.join(','),
     )
@@ -144,7 +151,7 @@ describe('多源合并（方案 3：分类保留 + 线路池共享）', () => {
 
   it('★ 分类全部保留（不再有"台被搬走导致分类消失"）', () => {
     const merged = mergeSources([guovin, iptvOrg])
-    expect(merged.map((g) => g.group)).toEqual(['📺央视频道', '📡卫视频道', '新闻', '综合'])
+    expect(merged.map((g) => g.group)).toEqual(['央视频道', '卫视频道', '新闻', '综合'])
     // News 分类里的台没被搬走，且台名统一成了规范名（否则用户以为是两个不同的台）
     const news = merged.find((g) => g.group === '新闻')!
     expect(news.channels.map((c) => c.name)).toEqual(['CCTV-1', 'CCTV-6'])
@@ -161,7 +168,7 @@ describe('多源合并（方案 3：分类保留 + 线路池共享）', () => {
     }
     // 分类归属不变
     expect(merged.find((g) => g.channels.some((c) => c.name === 'CCTV-1'))!.group).toBe(
-      '📺央视频道',
+      '央视频道',
     )
   })
 

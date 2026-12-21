@@ -10,7 +10,15 @@
 /** 会话缓存：二次进入直播页秒开（stale-while-revalidate，见 load()） */
 export interface LiveSessionCache {
   groups: LiveGroup[]
-  playlists: Array<{ name: string; url: string }>
+  playlists: Array<{
+    name: string
+    url: string
+    type?: number
+    ua?: string
+    timeout?: number
+    playerType?: number
+    epg?: string
+  }>
   stats: { tried: number; failed: number }
 }
 let cache: LiveSessionCache | null = null
@@ -27,7 +35,7 @@ let pendingGroupsClear = false
 /** m3u 解析结果缓存（按 url）：切换/重进播放列表时不再重复拉 100KB。
  *  形状与 fetchLivePlaylist 的 groups 一致（组装成 LiveGroup 在 openPlaylist 里做） */
 type ParsedGroups = Array<{ group: string; channels: LiveChannel[] }>
-const parsedCache = new Map<string, { groups: ParsedGroups; at: number }>()
+const parsedCache = new Map<string, { groups: ParsedGroups; at: number; updated?: string }>()
 /** m3u 每天更新，10 分钟内直接复用解析结果 */
 const PARSE_TTL = 10 * 60_000
 
@@ -79,9 +87,9 @@ import { isDesktopShell } from '@/compat/shell'
 /**
  * 直播页。
  *
- * 数据来自后端 `/api/live`（并发问所有站点要 `liveContent`，12 秒预算），
- * 所以这里是**一个聚合视图**，不是"逐站浏览"——用户打开就该看到频道，
- * 而不是先选源。
+ * 数据来自后端 `/api/lives`（config.lives 源表，毫秒级）和各源 m3u/txt
+ * 播放列表解析（多源渐进合并，谁先回来先显示）；`/api/live`（spider
+ * liveContent 聚合，12 秒预算）只在后台刷新，不阻塞首屏。
  *
  * 播放用独立的最小播放器（hls.js + video），不复用 `VideoPlayer`：
  * 直播没有进度/续播/片头尾/选集，套上那套只会多出一堆永不触发的分支。
@@ -91,7 +99,16 @@ import { useOverlayHost } from '@/composables/useOverlayHost'
 import { useRouter } from 'vue-router'
 import Hls from 'hls.js'
 
-import { addLiveSource, fetchLive, fetchLivePlaylist, proxyStream, type LiveChannel, type LiveGroup } from '@/api'
+import {
+  addLiveSource,
+  fetchLive,
+  fetchLivePlaylist,
+  fetchLives,
+  proxyStream,
+  type LiveChannel,
+  type LiveGroup,
+  type LiveSource,
+} from '@/api'
 import { isTvEnv } from '@/composables/useCardCols'
 import {
   beginInlineInput,
@@ -107,12 +124,22 @@ import {
   systemVolume,
 } from '@/api/nativeBridge'
 import { getPrefs, savePrefs } from '@/stores/prefs'
-import { isLiveBad, noteLiveFail, noteLiveOk, sortLiveByHealth } from '@/stores/liveHealth'
+import {
+  isLiveBad,
+  noteLiveFail,
+  noteLiveLineFail,
+  noteLiveLineOk,
+  noteLiveOk,
+  sortLiveByHealth,
+  sortLiveLines,
+} from '@/stores/liveHealth'
 import { describeSources, liveSourceKey, mergeSources, sourceCountOf, type ParsedSource } from '@/api/liveMerge'
 
 const groups = ref<LiveGroup[]>([])
-/** config.lives 的直连播放列表；点开才解析，避免打开页面就拉十几条 m3u */
-const playlists = ref<Array<{ name: string; url: string }>>([])
+/** config.lives 的直连播放列表（含 Fongmi 可选元数据）；点开才解析 */
+const playlists = ref<LiveSource[]>([])
+/** 后端 /api/lives 返回的「内置源 URL」列表（驱动内置识别，不再靠名字猜） */
+const builtinUrls = ref<string[]>([])
 const playlistBusy = ref('')
 /**
  * ★ 初始 false 而不是 true：有会话缓存时 load() 走秒开路径（数据立刻
@@ -122,7 +149,7 @@ const playlistBusy = ref('')
  *   缓存明明命中了）。
  */
 const loading = ref(false)
-/** 聚合已等待秒数：/api/live 要 10-12 秒才回，只给个转圈用户分不清"在干活"还是"卡死了" */
+/** 源表加载已等待秒数（正常毫秒级；慢网络时让用户知道在干活而不是卡死） */
 const loadingSeconds = ref(0)
 let loadTimer: number | undefined
 const stats = ref<{ tried: number; failed: number } | null>(null)
@@ -145,7 +172,7 @@ let prevConsumeBack: (() => boolean) | null = null
 /** 当前选中的频道（含多线路） */
 const current = ref<{
   name: string
-  urls: Array<{ url: string; label: string }>
+  urls: Array<{ url: string; label: string; src?: string }>
   /** 在 channels 里的下标。**不能用名字定位**：IPTV 列表里同一频道
    *  会有很多条同名（CCTV1 × 200），按名字 findIndex 永远命中第一条，
    *  换台就变成"换到自己"（实测踩过）。 */
@@ -207,6 +234,8 @@ watch(
   { immediate: true },
 )
 const error = ref('')
+/** 自动试线/跳台到达上限后的恢复动作（错误浮层上给一个可点按钮） */
+const recoveryAction = ref<'' | 'continue-lines' | 'next-channel' | 'retry-channel'>('')
 
 const video = ref<HTMLVideoElement | null>(null)
 const hls = shallowRef<Hls | null>(null)
@@ -646,8 +675,16 @@ let autoSkipCount = 0
  * 与 autoSkipCount 分开：换线不是"跳台"，混用会让整组频道很快被误判成全坏。
  */
 let lineTryCount = 0
+/** 当前台本轮是否已经记过频道级失败（同台试 N 条线只记一次） */
+let channelFailCycle = false
+/** 当前台本轮已试过/判失败的线路 URL（健康排序 + 总预算状态机用） */
+const lineAttempted = new Set<string>()
+/** 当前台自动试线的起始时间（0 = 尚未开始）：总预算超时后停止自动串行 */
+let lineTrialStartedAt = 0
 /** 一轮换台最多自动跳几次，防止整组全坏时疯狂刷源 */
 const MAX_AUTO_SKIP = 5
+/** 单台自动试线总预算（秒）：一个台 8 条死线不能把用户拖在黑洞里几十秒 */
+const LINE_TRIAL_BUDGET_MS = 9000
 /**
  * 起播判定窗口。
  *
@@ -803,6 +840,115 @@ function readDiskCache(): boolean {
   }
 }
 
+/**
+ * 每个源上一次成功解析的结果（stale-if-error 兜底，失败源不清空列表）。
+ * 只存解析后的 groups（压缩后很小），按 URL 索引，7 天过期，最多 6 个源。
+ */
+const SOURCE_GOOD_KEY = 'meow.live.sourceGood.v1'
+const SOURCE_GOOD_TTL = 7 * 24 * 3600_000
+const SOURCE_GOOD_MAX = 6
+
+interface SourceGoodEntry {
+  at: number
+  name: string
+  groups: ParsedGroups
+  updated?: string
+}
+type SourceGoodMap = Record<string, SourceGoodEntry>
+
+function readSourceGood(): SourceGoodMap {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SOURCE_GOOD_KEY) || '{}') as SourceGoodMap
+    const out: SourceGoodMap = {}
+    const now = Date.now()
+    for (const [url, v] of Object.entries(raw || {})) {
+      if (!url || !v || !Array.isArray(v.groups) || !v.groups.length) continue
+      if (now - (Number(v.at) || 0) > SOURCE_GOOD_TTL) continue
+      out[url] = v
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function saveSourceGood(url: string, name: string, groups: ParsedGroups, updated?: string) {
+  try {
+    const map = readSourceGood()
+    map[url] = { at: Date.now(), name, groups, updated }
+    const keys = Object.keys(map)
+    if (keys.length > SOURCE_GOOD_MAX) {
+      keys
+        .sort((a, b) => (map[a].at || 0) - (map[b].at || 0))
+        .slice(0, keys.length - SOURCE_GOOD_MAX)
+        .forEach((k) => delete map[k])
+    }
+    localStorage.setItem(SOURCE_GOOD_KEY, JSON.stringify(map))
+  } catch {
+    /* 配额满/隐私模式：本次失败就只显示错误，不影响其它源 */
+  }
+}
+
+function goodForSource(url: string): SourceGoodEntry | null {
+  return readSourceGood()[url] || null
+}
+
+function countParsedChannels(groups: ParsedGroups): number {
+  let n = 0
+  for (const g of groups || []) n += (g.channels || []).length
+  return n
+}
+
+type SourceState = 'idle' | 'loading' | 'ok' | 'stale' | 'error'
+interface SourceStatus {
+  state: SourceState
+  msg?: string
+  updated?: string
+  channels?: number
+  at?: number
+}
+const sourceStatus = ref<Record<string, SourceStatus>>({})
+
+function setSourceStatus(url: string, st: SourceStatus) {
+  sourceStatus.value = { ...sourceStatus.value, [url]: st }
+}
+
+function sourceStatusOf(url: string): SourceStatus {
+  return sourceStatus.value[url] || { state: 'idle' }
+}
+
+function sourceStatusText(url: string): string {
+  const s = sourceStatusOf(url)
+  if (s.state === 'loading') return '加载中…'
+  if (s.state === 'ok') {
+    if (s.updated) {
+      const t = Date.parse(s.updated)
+      if (Number.isFinite(t)) {
+        const days = Math.max(0, Math.floor((Date.now() - t) / 86400_000))
+        if (days >= 1) return `更新于${days}天前`
+      }
+    }
+    return s.channels ? `${s.channels}台` : '已加载'
+  }
+  if (s.state === 'stale') return '缓存'
+  if (s.state === 'error') return '失败'
+  return ''
+}
+
+function sourceStatusClass(url: string): string {
+  const s = sourceStatusOf(url)
+  if (s.state === 'error') return 'bg-hot/20 text-hot'
+  if (s.state === 'stale') return 'bg-warn/15 text-warn'
+  if (s.state === 'loading') return 'bg-white/10 text-white/50'
+  if (s.state === 'ok') return 'bg-ok/15 text-ok'
+  return 'bg-white/5 text-white/40'
+}
+
+function sourceStatusTitle(url: string): string {
+  const s = sourceStatusOf(url)
+  return s.msg || (s.state === 'error' ? '加载失败' : '')
+}
+
 function lastSourceUrl(): string {
   try {
     return localStorage.getItem(SRC_KEY) || ''
@@ -858,17 +1004,43 @@ function srcScoreOf(name: string): number {
   return v ? (v.ok || 0) * 2 - (v.fail || 0) : 0
 }
 
-/** 当前线路来自哪个源（label 形如「线路 3 · Guovin」） */
+/** 当前线路来自哪个源（优先结构化 src，旧缓存退回 label / 单源推断） */
 function currentLineSrc(): string {
   const cur = current.value
   if (!cur) return ''
-  const label = cur.urls[currentUrlIndex.value]?.label || ''
+  const line = cur.urls[currentUrlIndex.value]
+  if (line?.src) return line.src.trim()
+  const label = line?.label || ''
   const at = label.lastIndexOf(' · ')
-  return at >= 0 ? label.slice(at + 3).trim() : ''
+  if (at >= 0) return label.slice(at + 3).trim()
+  // 单源模式：分组 site_name === 源名，线路未带 src 时按唯一源归属
+  if (playlists.value.length === 1) return playlists.value[0].name || ''
+  return ''
+}
+
+/** 按源名查配置元数据（UA / timeout / 类型等，对齐 Fongmi live） */
+function sourceMeta(name?: string): LiveSource | undefined {
+  const n = (name || '').trim()
+  if (n) {
+    const hit = playlists.value.find((p) => p.name === n)
+    if (hit) return hit
+  }
+  return playlists.value.length === 1 ? playlists.value[0] : undefined
+}
+
+/** 当前线路应带上的 UA（供 /api/proxy/stream 透传到上游） */
+function lineHeaderOf(url: string): Record<string, string> | undefined {
+  const line = current.value?.urls.find((u) => u.url === url)
+  const ua = sourceMeta(line?.src || currentLineSrc())?.ua
+  return ua ? { 'User-Agent': ua } : undefined
 }
 
 function isBuiltinSource(p: { name: string; url: string }): boolean {
-  return /公共直播源/.test(p.name) || /guovin\.github\.io/i.test(p.url)
+  return (
+    builtinUrls.value.includes(p.url) ||
+    /公共直播源/.test(p.name) ||
+    /guovin\.github\.io|vbskycn|iptv-org\/cn/i.test(p.url)
+  )
 }
 
 /**
@@ -876,7 +1048,7 @@ function isBuiltinSource(p: { name: string; url: string }): boolean {
  *
  * ★ 2026-11-26 真机：死源排第一会让进去长时间转圈（每个台先试它 5~6 条死线路）。
  */
-function orderedLives(list: Array<{ name: string; url: string }>) {
+function orderedLives(list: LiveSource[]): LiveSource[] {
   const scores = readSrcScore()
   const haveOk = list.some((p) => (scores[p.name]?.ok || 0) > 0)
   if (haveOk) {
@@ -897,7 +1069,7 @@ function orderedLives(list: Array<{ name: string; url: string }>) {
 }
 
 /** 上次用的那条源（没了就退回第一条；没记录时优先内置每日更新源） */
-function preferPlaylist(): { name: string; url: string } {
+function preferPlaylist(): LiveSource {
   const last = lastSourceUrl()
   return (
     playlists.value.find((p) => p.url === last) ||
@@ -922,40 +1094,111 @@ const mergeBusy = ref(0)
  *
  * <p>进度可见性：`mergeBusy` 递减到 0 才算完成；中途失败的单源只丢自己。
  */
-async function refreshMerged() {
+async function refreshMerged(force = false) {
   // 先按"上次用的 / 内置每日更新"排序：合并时线路顺序 = 源的顺序
   const lives = orderedLives(playlists.value.slice())
   if (!lives.length) return
   const got = new Map<string, ParsedSource>()
+  const goodMap = readSourceGood()
+  const freshAt = new Map<string, number>()
 
-  // 会话内解析缓存先顶上（同一进程里切回直播页不用重拉）
+  // 先顶上：会话内新鲜解析缓存；没有则用该源上次成功结果（stale-while-revalidate）
   for (const p of lives) {
     const hit = parsedCache.get(p.url)
-    if (hit && Date.now() - hit.at < PARSE_TTL) {
+    if (!force && hit && Date.now() - hit.at < PARSE_TTL) {
       got.set(p.url, { name: p.name, url: p.url, groups: hit.groups })
+      freshAt.set(p.url, hit.at)
+      setSourceStatus(p.url, {
+        state: 'ok',
+        updated: hit.updated,
+        channels: countParsedChannels(hit.groups),
+        at: hit.at,
+      })
+      continue
+    }
+    const good = goodMap[p.url]
+    if (good?.groups?.length) {
+      got.set(p.url, { name: p.name, url: p.url, groups: good.groups })
+      setSourceStatus(p.url, {
+        state: 'stale',
+        updated: good.updated,
+        channels: countParsedChannels(good.groups),
+        at: good.at,
+        msg: '显示上次成功结果，正在后台刷新',
+      })
     }
   }
   if (got.size) applyMerged(lives, got)
 
-  const todo = lives.filter((p) => !got.has(p.url))
+  // 需要回源的源：不在新鲜缓存里的全部并行拉（渐进合并，谁先回来先上屏）
+  const todo = lives.filter((p) => !freshAt.has(p.url))
   if (!todo.length) return
-  mergeBusy.value = todo.length
+  mergeBusy.value += todo.length
+  const errors: string[] = []
   await Promise.all(
     todo.map(async (p) => {
+      const prev = sourceStatusOf(p.url)
+      setSourceStatus(p.url, {
+        state: 'loading',
+        updated: prev.updated,
+        channels: prev.channels,
+        at: prev.at,
+        msg: prev.state === 'stale' ? '正在刷新（保留上次成功结果）' : undefined,
+      })
       try {
-        const r = await fetchLivePlaylist(p.url)
+        const r = await fetchLivePlaylist(p.url, { ua: p.ua, timeout: p.timeout, force })
         if (r.ok && r.groups?.length) {
-          parsedCache.set(p.url, { groups: r.groups, at: Date.now() })
+          const at = Date.now()
+          parsedCache.set(p.url, { groups: r.groups, at, updated: r.updated })
+          saveSourceGood(p.url, p.name, r.groups, r.updated)
           got.set(p.url, { name: p.name, url: p.url, groups: r.groups })
           applyMerged(lives, got)
+          setSourceStatus(p.url, {
+            state: r.stale ? 'stale' : 'ok',
+            updated: r.updated,
+            channels: countParsedChannels(r.groups),
+            at,
+            msg: r.stale ? r.msg || '源站暂时不可达，显示上次成功缓存' : undefined,
+          })
+        } else {
+          const msg = r.msg || '该播放列表没有频道'
+          if (got.has(p.url)) {
+            // 失败源保留上次成功结果（stale），不丢分组
+            setSourceStatus(p.url, {
+              state: 'stale',
+              updated: prev.updated,
+              channels: prev.channels,
+              at: prev.at,
+              msg,
+            })
+          } else {
+            setSourceStatus(p.url, { state: 'error', msg })
+            errors.push(`${p.name}：${msg}`)
+          }
         }
-      } catch {
-        /* 单源失败不影响其它源 */
+      } catch (e: any) {
+        const msg = e?.message || '播放列表获取失败'
+        if (got.has(p.url)) {
+          setSourceStatus(p.url, {
+            state: 'stale',
+            updated: prev.updated,
+            channels: prev.channels,
+            at: prev.at,
+            msg,
+          })
+        } else {
+          setSourceStatus(p.url, { state: 'error', msg })
+          errors.push(`${p.name}：${msg}`)
+        }
       } finally {
         mergeBusy.value = Math.max(0, mergeBusy.value - 1)
       }
     }),
   )
+  // 没有可显示的台时才把错误抬到页面级（已有画面时只在信号源列表里标状态）
+  if (!got.size && errors.length && !groups.value.length) {
+    error.value = errors.join('；')
+  }
 }
 
 /**
@@ -966,7 +1209,7 @@ async function refreshMerged() {
  * @param prefer 上次用的源 URL（只影响线路顺序）
  */
 function applyMerged(
-  lives: Array<{ name: string; url: string }>,
+  lives: LiveSource[],
   got: Map<string, ParsedSource>,
   prefer?: string,
 ) {
@@ -1022,7 +1265,7 @@ const activeGroup = computed(() => groups.value.find((g) => keyOf(g) === activeK
 function parseUrls(
   raw: string[] | undefined,
   srcs?: string[],
-): Array<{ url: string; label: string }> {
+): Array<{ url: string; label: string; src?: string }> {
   return (raw || [])
     .map((x, i) => {
       const s = String(x || '').trim()
@@ -1032,11 +1275,15 @@ function parseUrls(
       const tail = src ? ` · ${src}` : ''
       const at = s.lastIndexOf('$')
       if (at > 0 && at < s.length - 1 && !s.slice(at + 1).includes('/')) {
-        return { url: s.slice(0, at), label: (s.slice(at + 1) || `线路${i + 1}`) + tail }
+        return {
+          url: s.slice(0, at),
+          label: (s.slice(at + 1) || `线路${i + 1}`) + tail,
+          src: src || undefined,
+        }
       }
-      return { url: s, label: `线路${i + 1}${tail}` }
+      return { url: s, label: `线路${i + 1}${tail}`, src: src || undefined }
     })
-    .filter((x): x is { url: string; label: string } => !!x)
+    .filter((x): x is { url: string; label: string; src: string | undefined } => !!x)
 }
 
 /**
@@ -1049,11 +1296,64 @@ function parseUrls(
  *   二次进入的等待是 0 秒。后台拉回的新数据同样落进缓存，
  *   正在播的流不受影响（current 自己持有地址，不依赖 groups 引用）。
  */
+function applyPlaylistList(next: LiveSource[]) {
+  playlists.value = next
+  const freshKey = liveSourceKey(playlists.value)
+  if (cacheSrcKey !== freshKey) {
+    invalidateLiveCache({ keepGroups: !!current.value })
+    cacheSrcKey = freshKey
+    if (!freshKey) pendingGroupsClear = !!current.value
+  }
+}
+
+function applySpiderGroups(next: LiveGroup[]) {
+  if (!next.length) return
+  const playlistGroups = groups.value.filter((g) => g.site === 'playlist')
+  groups.value = [...playlistGroups, ...next]
+  if (!activeKey.value || !groups.value.some((g) => keyOf(g) === activeKey.value)) {
+    activeKey.value = groups.value.length ? keyOf(groups.value[0]) : ''
+  }
+  if (!current.value) autoPlayFirst()
+  snapshotCache()
+}
+
+/**
+ * 后台拉 /api/live 的 liveContent 聚合（12 秒预算）。
+ *
+ * 绝不阻塞直播页首屏：现在首屏直接从 /api/lives + m3u 开始，蜘蛛聚合
+ * 只在后台跑，真有站点实现 liveContent 时再把分组补进来。
+ */
+function refreshSpiderLive(force = false) {
+  // 用 then 而不是 await：这个函数可能被 load() 直接调用，必须立即返回
+  void fetchLive()
+    .then((r) => {
+      // `/api/live` 失败时没有 playlists 字段；只有后端真的答了数组才采用
+      const nextPlaylists = Array.isArray(r.playlists)
+        ? (r.playlists as LiveSource[])
+        : null
+      if (nextPlaylists && nextPlaylists.length && !playlists.value.length) {
+        applyPlaylistList(nextPlaylists)
+        if (mergeOn.value && playlists.value.length > 1) void refreshMerged(force)
+        else if (playlists.value.length) void openPlaylist(preferPlaylist(), force)
+      }
+      stats.value = { tried: r.tried || 0, failed: r.failed || 0 }
+      const nextGroups = (r.groups || []) as LiveGroup[]
+      if (nextGroups.length) {
+        applySpiderGroups(nextGroups)
+      } else {
+        snapshotCache()
+      }
+    })
+    .catch(() => {
+      /* 后台聚合失败不影响已显示的 IPTV 分组 */
+    })
+}
+
 async function load(force = false) {
   const hasCache = !!cache && cache.groups.length > 0
   if (hasCache && !force) {
     groups.value = cache!.groups
-    playlists.value = cache!.playlists
+    playlists.value = cache!.playlists as LiveSource[]
     stats.value = cache!.stats
     cacheSrcKey = liveSourceKey(playlists.value)
     activeKey.value = groups.value.length ? keyOf(groups.value[0]) : ''
@@ -1061,127 +1361,58 @@ async function load(force = false) {
   } else if (!force && readDiskCache()) {
     /*
      * 跨进程缓存命中：0 秒出画面。
-     * 下面照常拉 /api/live + 解析 m3u —— 那是**后台刷新**，新数据回来才替换，
-     * 用户看到的是"打开就能看"，不是"转圈 6 秒"。
+     * 后台仍会刷新源表与 m3u，新数据回来才替换，用户看到的是"打开就能看"。
      */
     autoPlayFirst()
   } else {
     loading.value = true
-    // 强制刷新 = 用户要"全部重拉"，m3u 解析缓存也一并作废
+    // 强制刷新 = 用户要"全部重拉"，m3u 解析缓存也一并作废（源级上次成功仍保留兜底）
     if (force) parsedCache.clear()
   }
   loadingSeconds.value = 0
   error.value = ''
+  recoveryAction.value = ''
   // load 会被刷新/重试按钮重复触发，每次先清旧计时器再开新的，
   // 否则并发两个 interval 会让秒数一秒跳两下。
   clearInterval(loadTimer)
   loadTimer = window.setInterval(() => {
     loadingSeconds.value++
   }, 1000)
-  // 本次聚合（/api/live）到底有没有给出分组。注意它在 try 里赋值、在后面用，
-  // 所以必须提到外面声明 —— 直接引用 try 里的 `next` 会编译失败。
-  let aggHasGroups = false
-  try {
-    const r = await fetchLive()
-    /*
-     * `playlists` 只有"后端真的答了"才更新。
-     *
-     * fetchLive 失败时返回 `{groups:[],tried:0,failed:0}`（没有 playlists 字段），
-     * 旧代码 `r.playlists || []` 会把源列表直接清空 —— 一次网络抖动就让直播页
-     * 掉进「还没有可用的直播源」，而且下一次成功前都无法恢复。
-     */
-    const nextPlaylists = Array.isArray(r.playlists)
-      ? (r.playlists as Array<{ name: string; url: string }>)
-      : null
-    const next = {
-      groups: (r.groups || []) as LiveGroup[],
-      playlists: nextPlaylists || playlists.value.slice(),
-      stats: { tried: r.tried || 0, failed: r.failed || 0 },
-    }
-    aggHasGroups = next.groups.length > 0
-    // 只缓存有分组的结果（见 cache 定义处的说明）
-    if (next.groups.length) cache = next
-    /*
-     * ★ playlists / stats 必须**无条件**更新：它们与 groups 无关，清了也不会
-     *   让画面卸载。踩过（2026-11-06）：把 playlists 的赋值也塞进
-     *   `if (next.groups.length)` 里 —— 而我们 jar 里零个类实现 liveContent，
-     *   聚合结果 groups 恒为空，于是 playlists 永远停在 []，自动展开
-     *   openPlaylist 的条件不成立，直播页直接掉进"还没有可用的直播源"空态。
-     */
-    playlists.value = next.playlists
-    stats.value = next.stats
-    /*
-     * ★ 源表指纹校验（2026-12-01 论坛反馈「删了重加，菜单重复」）。
-     *
-     * 缓存里的分组只对生成它的那组源有效。设置页删/加/改名后，旧分组
-     * 会在单源模式/聚合失败时原样留着（openPlaylist 只按名字清），
-     * 再叠加每次进页回写缓存，就变成"怎么删都在"。
-     *
-     * 指纹不一致：整份缓存作废，让下面的 refreshMerged/openPlaylist 用新源重建。
-     * 有台在播时只作废存储、不清 groups（清了会卸载 stage 黑一下），
-     * 源被删空的情况等播放结束后由 watch(current) 清菜单。
-     */
-    if (nextPlaylists) {
-      const freshKey = liveSourceKey(playlists.value)
-      if (cacheSrcKey !== freshKey) {
-        invalidateLiveCache({ keepGroups: !!current.value })
-        cacheSrcKey = freshKey
-        if (!freshKey) pendingGroupsClear = !!current.value
-      }
-    }
-    if (next.groups.length) {
-      groups.value = next.groups
-      if (!hasCache || force) {
-        activeKey.value = groups.value.length ? keyOf(groups.value[0]) : ''
-      }
-    }
-    /*
-     * ★ 聚合结果为空时**绝不能清** groups：真正的频道是 openPlaylist 塞进来的。
-     *   清了它，正在播的画面会因模板 v-if 链整个卸载（stage 消失、
-     *   重新触发 openPlaylist 再恢复），表现为"看着看着黑一下"。
-     *   本来就空（无缓存首进）时走下方自动展开兜底。
-     */
-  } finally {
-    // fetchLive 自己吞掉异常（api/index.ts 的 catch），finally 只是给计时器兜底
-    clearInterval(loadTimer)
-    loadTimer = undefined
-    loading.value = false
-  }
 
-  // 聚合全失败时自动展开第一个播放列表。
-  //
-  // 实测：spider jar 里没有一个类实现 liveContent（`/api/live` 出来
-  // tried=52 failed=52 groups=[]），但 config.lives 里的 IPTV 地址完全可用
-  // （同一地址解析出 85 组 7085 频道）。不自动展开的话，用户进页面
-  // 只看到"当前配置里没有可用的直播源"，就走了——功能其实在，只是没接上。
   /*
-   * ★ 判据必须是"**这次聚合**有没有分组"，不能是 groups.value 有没有内容。
-   *
-   * 踩过（2026-11-11 用户加了几个国家源，直播页里没有它们）：
-   * 原来写的是 `!groups.value.length` —— 而进入页面时 groups 已经被
-   * 磁盘缓存/会话缓存填满了，条件恒假 → 后台合并永远不跑。
-   * 结果是"设置里加了源，直播页还是上次的老列表"，连面板的「刷新」
-   * 都救不回来（force 只重拉 /api/live，不重拉 m3u）。
-   *
-   * 现在：只要 /api/live 没给分组、而配置里有播放列表，就一定要合并
-   * （refreshMerged 是渐进式，缓存列表先留着，解析回来一条换一条，
-   * 不影响正在播的流）。单源模式同理，重开一次 preferPlaylist()。
+   * 兼容说明：旧实现用 `aggHasGroups = next.groups.length > 0` 记录本次聚合结果，
+   * 再用 `if (!aggHasGroups && playlists.value.length)` 决定是否展开播放列表；
+   * 新实现拿到源表就立即展开，不再等待 /api/live 的 12 秒聚合（后者只做后台刷新）。
    */
-  if (!aggHasGroups && playlists.value.length) {
+  try {
+    // /api/lives 是毫秒级接口：先立刻拿到源表和内置标记，不再等 12 秒聚合
+    const lr = await fetchLives()
+    if (lr && Array.isArray(lr.lives)) {
+      builtinUrls.value = lr.builtin || []
+      applyPlaylistList(lr.lives)
+    }
+  } catch {
+    /* 临时失败时保留已有 playlists / 由后台 /api/live 兜底 */
+  }
+  // ★ 蜘蛛类 liveContent 聚合只在后台尝试（不 await），绝不阻塞首屏
+  void refreshSpiderLive(force)
+
+  if (!stats.value) stats.value = { tried: 0, failed: 0 }
+  loading.value = false
+  clearInterval(loadTimer)
+  loadTimer = undefined
+
+  if (playlists.value.length) {
     /*
-     * 有播放列表但没有站点分组（我们的 jar 里零个类实现 liveContent，
-     * 所以这是常态）。两种模式：
-     *   · 多源合并（默认）→ 并行解析，谁先回来先显示，慢源后台补
-     *   · 单源 → 打开上次用的那条（没有就第一条），行为和以前一致
+     * ★ 关键：拿到源表就立刻开始解析 m3u，不再等 /api/live 的 12 秒聚合。
+     *   多源合并 → 渐进并行，谁先回来先显示；单源 → 打开上次用的那条。
      */
     if (mergeOn.value && playlists.value.length > 1) {
-      void refreshMerged()
+      void refreshMerged(force)
     } else {
-      void openPlaylist(preferPlaylist())
+      void openPlaylist(preferPlaylist(), force)
     }
-  } else if (!current.value) {
-    // /api/live 直接给了分组（有源实现了 liveContent）：也要自动出画面。
-    // 有缓存秒开的路径已在上面起播过，current 有值就不重复。
+  } else if (groups.value.length) {
     autoPlayFirst()
   }
   snapshotCache()
@@ -1204,18 +1435,26 @@ function enterFullscreenIfPlaying() {
   })
 }
 
-async function playChannel(ch: { name?: string; urls?: string[]; srcs?: string[] }) {
-  const urls = parseUrls(ch.urls, ch.srcs)
+async function playChannel(
+  ch: { name?: string; urls?: string[]; srcs?: string[] },
+  opts?: { auto?: boolean },
+) {
+  // 换了台 → 台内试线计数归零（新台从头开始试；resetChannelTrial 会一并清其他状态）
+  lineTryCount = 0
+  const name = ch.name || '未命名频道'
+  // 上次成功过的线优先，有失败记录的线排后（首次播/手动换台都生效）
+  const urls = sortLiveLines(name, parseUrls(ch.urls, ch.srcs))
   if (!urls.length) {
     error.value = '该频道没有可播放地址'
     return
   }
-  // 换了台 → 台内换线计数归零（新台从头开始试）
-  lineTryCount = 0
+  if (!opts?.auto) autoSkipCount = 0
+  // 换了台（或用户主动选台）→ 台内试线状态全部重置
+  resetChannelTrial()
   // 下标优先从当前分组里反查（点网格时能拿到准确位置）；
   // 找不到就是 -1，换台会从头开始扫，不会卡住。
   const idx = channels.value.findIndex((c) => c === ch)
-  current.value = { name: ch.name || '未命名频道', urls, idx }
+  current.value = { name, urls, idx }
   // <video> 是 v-if="current" 渲染的：不等这一拍，video.value 还是 null，
   // switchUrl 会静默什么都不做（表现为"点了没反应"）。
   await nextTick()
@@ -1230,30 +1469,65 @@ async function playChannel(ch: { name?: string; urls?: string[]; srcs?: string[]
 }
 
 /** 展开一条播放列表：解析成功后作为普通分组塞进列表 */
-async function openPlaylist(p: { name: string; url: string }, force = false) {
+async function openPlaylist(p: LiveSource, force = false) {
   playlistBusy.value = p.url
   error.value = ''
+  recoveryAction.value = ''
   // 记住"上次用的源"：下次进来优先用它（合并模式下决定线路优先顺序）
   try {
     localStorage.setItem(SRC_KEY, p.url)
   } catch {
     /* 存不了就算了，退回第一条 */
   }
+  setSourceStatus(p.url, { ...sourceStatusOf(p.url), state: 'loading', msg: undefined })
   try {
     // 解析结果缓存：重进页面/切回列表时不再重复拉 100KB m3u（见 parsedCache）
     const hit = parsedCache.get(p.url)
-    const fresh = hit && Date.now() - hit.at < PARSE_TTL ? hit.groups : null
+    const fresh = !force && hit && Date.now() - hit.at < PARSE_TTL ? hit.groups : null
     let parsed: ParsedGroups
     if (fresh) {
       parsed = fresh
+      setSourceStatus(p.url, {
+        state: 'ok',
+        updated: hit!.updated,
+        channels: countParsedChannels(parsed),
+        at: hit!.at,
+      })
     } else {
-      const r = await fetchLivePlaylist(p.url)
-      if (!r.ok || !r.groups?.length) {
-        error.value = r.msg || '该播放列表没有频道'
-        return
+      const r = await fetchLivePlaylist(p.url, { ua: p.ua, timeout: p.timeout, force })
+      if (r.ok && r.groups?.length) {
+        parsed = r.groups
+        const at = Date.now()
+        parsedCache.set(p.url, { groups: parsed, at, updated: r.updated })
+        saveSourceGood(p.url, p.name, parsed, r.updated)
+        setSourceStatus(p.url, {
+          state: r.stale ? 'stale' : 'ok',
+          updated: r.updated,
+          channels: countParsedChannels(parsed),
+          at,
+          msg: r.stale ? r.msg || '源站暂时不可达，显示上次成功缓存' : undefined,
+        })
+      } else {
+        const msg = r.msg || '该播放列表没有频道'
+        // 失败源保留上次成功结果（stale-if-error），不把已有列表/画面清掉
+        const good = goodForSource(p.url)
+        if (good?.groups?.length) {
+          parsed = good.groups
+          parsedCache.set(p.url, { groups: parsed, at: good.at, updated: good.updated })
+          setSourceStatus(p.url, {
+            state: 'stale',
+            updated: good.updated,
+            channels: countParsedChannels(parsed),
+            at: good.at,
+            msg,
+          })
+        } else {
+          setSourceStatus(p.url, { state: 'error', msg })
+          // 没有历史成功可兜底：错误留在面板里并中止本次切换
+          error.value = r.msg || '该播放列表没有频道'
+          return
+        }
       }
-      parsed = r.groups
-      parsedCache.set(p.url, { groups: parsed, at: Date.now() })
     }
     /*
      * 先清掉**全部**播放列表来源的分组，再放这次解析的。
@@ -1272,7 +1546,14 @@ async function openPlaylist(p: { name: string; url: string }, force = false) {
         site: 'playlist',
         site_name: p.name,
         group: g.group,
-        channels: g.channels,
+        // 单源模式也把来源名写进 srcs：换线 UA / 线路健康 / 换线提示都需要它
+        channels: (g.channels || []).map((ch) => ({
+          ...ch,
+          srcs:
+            Array.isArray(ch.srcs) && ch.srcs.length
+              ? ch.srcs
+              : (ch.urls || []).map(() => p.name),
+        })),
       }
       groups.value.push(next)
       // 选中键必须用 keyOf(g)，不能用"列表名"——侧栏按 site|group 匹配，
@@ -1371,8 +1652,9 @@ async function doAddLive() {
       return
     }
     addUrl.value = ''
-    await load()
-    const added = (r.lives || []).find((l) => l.url === url)
+    // 添加接口已经回全量源表：直接更新，避免再走 load() 与自动展开竞态
+    if (Array.isArray(r.lives) && r.lives.length) applyPlaylistList(r.lives)
+    const added = (r.lives || []).find((l) => l.url === url) || preferPlaylist()
     if (added) await openPlaylist(added)
     addMsg.value = r.duplicate ? '这个地址已经在了' : '已添加'
   } catch (e: any) {
@@ -1548,6 +1830,7 @@ const currentUrlIndex = computed(() => {
 function replayCurrent() {
   const urls = current.value?.urls || []
   if (!urls.length) return
+  resetChannelTrial()
   switchUrl(urls[currentUrlIndex.value]?.url || urls[0].url)
   wake()
 }
@@ -1595,6 +1878,8 @@ function cycleLine(dir: 1 | -1) {
   if (urls.length < 2) return
   const i = urls.findIndex((u) => u.url === activeUrl.value)
   const next = (Math.max(0, i) + dir + urls.length) % urls.length
+  // 用户手动选线：开启新一轮尝试（之前自动判失败的线仍排在后面，但允许重试）
+  resetChannelTrial()
   switchUrl(urls[next].url)
   flashZap(`线路 ${urls[next].label}`)
 }
@@ -2366,13 +2651,26 @@ function onVideoPlaying() {
   buffering.value = false
   clearSkipError()
   autoPlayPending = false
-  // 真的出画面了 → 清掉这个台的失败记录（#1）
-  const name = current.value?.name || ''
-  if (name) markLiveOk(name)
+  notePlaybackHealthy()
   // 首帧耗时（切源 → 第一次 playing）：慢源排查时比"感觉有点慢"有用
   if (firstFrameMs.value == null && loadStartedAt.value) {
     firstFrameMs.value = Date.now() - loadStartedAt.value
   }
+}
+
+/** 真出画面：频道级 + 线路级都记成功，并复位本轮自动跳台/试线状态。 */
+function notePlaybackHealthy() {
+  const name = current.value?.name || ''
+  const url = activeUrl.value
+  const src = currentLineSrc()
+  if (name) markLiveOk(name)
+  if (name && url) noteLiveLineOk(name, src, url)
+  autoSkipCount = 0
+  channelFailCycle = false
+  lineTryCount = 0
+  lineAttempted.clear()
+  lineTrialStartedAt = 0
+  recoveryAction.value = ''
 }
 
 /**
@@ -2766,6 +3064,7 @@ async function sniffLiveType(src: string): Promise<string> {
 function switchUrl(url: string) {
   activeUrl.value = url
   error.value = ''
+  recoveryAction.value = ''
   // 起播等待态：慢源要 2–5 秒，期间必须有转圈，否则画面全黑像"点了没反应"
   buffering.value = true
   loadStartedAt.value = Date.now()
@@ -2774,11 +3073,14 @@ function switchUrl(url: string) {
   lastAdvanceCt = 0
   lastAdvanceAt = performance.now()
   bufRecovered = false
+  // 单台自动试线总预算从首次起播算起（首条线慢也不能无限续命）
+  if (!lineTrialStartedAt) lineTrialStartedAt = Date.now()
   clearTimeout(badTimer)
   const v = video.value
   if (!v) return
-  // 直播流同样要走代理：源站普遍校验 Referer，且不允许跨源拉流
-  const src = proxyStream(url)
+  // 直播流同样要走代理：源站普遍校验 Referer/UA，且不允许跨源拉流
+  // Fongmi live 的 ua 字段按线路所属源带上（单源/合并源都能生效）
+  const src = proxyStream(url, lineHeaderOf(url))
   destroyHls()
   const isM3u8Url = /\.m3u8(\?|$)/i.test(url)
   const isFlvUrl = /\.flv(\?|$)/i.test(url)
@@ -2873,11 +3175,8 @@ function armBadChannelWatchdog() {
      * 现在要求 `readyState >= 3`（CAN_FUTURE_DATA）或时间真的往前走了。
      */
     if (!v || v.readyState >= 3 || v.currentTime > 0) {
-      autoSkipCount = 0
-      lineTryCount = 0
+      notePlaybackHealthy()
       clearSkipError()
-      const name = current.value?.name || ''
-      if (name) markLiveOk(name)
       return
     }
     markBadAndAdvance(myUrl)
@@ -2892,32 +3191,55 @@ function armBadChannelWatchdog() {
  */
 function markBadAndAdvance(myUrl: string) {
   if (myUrl !== activeUrl.value) return
+  // 已停在"等待用户决定"的错误态（试线预算/连跳上限）：别让看门狗重复累加失败
+  if (error.value && recoveryAction.value) return
   /*
    * ★ 先在同台内换线路，全试完才换台（2026-11-06）。
-   *
-   * 多源合并后一个台常有 4~6 条线路（CCTV-1 实测 6 条，来自 2 个源）。
-   * 原来第一条线路 3 秒不出画面就直接跳到下一个台 —— 用户得手动
-   * 按 ← 回头切线路，多源合并"提高可播率"的收益完全没吃到。
-   *
-   * 计数分开：`lineTryCount` 管台内换线（每台最多 urls.length-1 次），
-   * `autoSkipCount` 管换台（MAX_AUTO_SKIP 次）。混用一个会让"换线尝试"
-   * 被算成"跳了 N 个台"，整组频道很快就误报"全都放不出来"。
+   * ★ 2026-12-21 综合重构（全量核查 476/1396 可播、63 个台首线死）：
+   *   · 线路级健康落盘：失败只记这条线，上次成功的线下次优先；
+   *   · 同台多条线共享总试线预算（9s），超时停下给「继续试」按钮；
+   *   · 频道失败一轮只记一次（同台试 6 条死线不把频道记 6 次坏）；
+   *   · 跳台计数与试线计数分开，自动跳台优先跳过已知坏台。
    */
   const cur = current.value
-  if (cur) markLiveFail(cur.name)
-  // 这条线路刚判失败：给来源扣分
+  if (!cur) return
+  const srcName = currentLineSrc()
+  lineAttempted.add(myUrl)
+  lineTryCount++
+  // 这条线路刚判失败：给来源扣分（频道名/线路级健康同样记在下面）
   bumpSrcScore(currentLineSrc(), -1)
-  if (cur && cur.urls.length > 1 && lineTryCount < cur.urls.length - 1) {
-    lineTryCount++
-    const nextLine = (currentUrlIndex.value + 1) % cur.urls.length
-    flashZap(`换线路 ${nextLine + 1}/${cur.urls.length} · ${cur.name}`)
-    switchUrl(cur.urls[nextLine].url)
-    armBadChannelWatchdog()
+  noteLiveLineFail(cur.name, srcName, myUrl)
+
+  // 频道级失败：同一轮只记一次（避免一条台多线路重复计）
+  if (!channelFailCycle) {
+    channelFailCycle = true
+    markLiveFail(cur.name)
+  }
+
+  // 旧顺序条件 lineTryCount < cur.urls.length - 1 被“未尝试集合 + 总预算”替代
+  const candidate = nextUntriedLine(cur, myUrl)
+  if (candidate) {
+    const nextLine = cur.urls.findIndex((u) => u.url === candidate.url)
+    const elapsed = Date.now() - (lineTrialStartedAt || Date.now())
+    if (elapsed < LINE_TRIAL_BUDGET_MS) {
+      flashZap(`换线路 ${nextLine + 1}/${cur.urls.length} · ${cur.name}`)
+      switchUrl(cur.urls[nextLine].url)
+      armBadChannelWatchdog()
+      return
+    }
+    // 预算用完：停在这里，不无限串行拖住用户；错误浮层给按钮继续
+    error.value = `当前频道自动试线超过 ${Math.round(LINE_TRIAL_BUDGET_MS / 1000)} 秒，已停止自动尝试。可继续试剩余线路或换下一个台。`
+    recoveryAction.value = 'continue-lines'
     return
   }
+
+  // 同台线路已全部试完：重置试线计数，进入换台
   lineTryCount = 0
+  lineAttempted.clear()
+  lineTrialStartedAt = 0
   if (autoSkipCount >= MAX_AUTO_SKIP) {
     error.value = `连续 ${MAX_AUTO_SKIP} 个频道都放不出来，先停在这里。可能是网络或播放列表过期了。`
+    recoveryAction.value = 'next-channel'
     autoSkipCount = 0
     return
   }
@@ -2925,14 +3247,81 @@ function markBadAndAdvance(myUrl: string) {
   const list = channels.value
   if (list.length < 2) {
     error.value = '这个频道放不出来'
+    recoveryAction.value = 'retry-channel'
     return
   }
-  const i = channelIndex.value
-  const next = i < 0 ? 0 : (i + 1) % list.length
+  const next = nextHealthyChannelIndex(list, channelIndex.value)
   const ch = list[next]
-  if (!ch) return
+  if (!ch || next < 0) {
+    error.value = '这个频道放不出来'
+    recoveryAction.value = 'retry-channel'
+    return
+  }
   flashZap(`跳过坏台 · ${ch.name || '未命名'} (${next + 1}/${list.length})`)
-  void playChannel(ch)
+  void playChannel(ch, { auto: true })
+}
+
+/** 复位当前台的自动试线状态（换台 / 手动选线 / 成功后）。 */
+function resetChannelTrial() {
+  lineTryCount = 0
+  channelFailCycle = false
+  lineAttempted.clear()
+  lineTrialStartedAt = 0
+  recoveryAction.value = ''
+}
+
+/** 按线路健康度排序后，找当前台一条还没试过的线。 */
+function nextUntriedLine(cur: NonNullable<typeof current.value>, failedUrl: string) {
+  const ordered = sortLiveLines(
+    cur.name,
+    cur.urls.map((u) => ({ ...u })),
+  )
+  return ordered.find((l) => l.url !== failedUrl && !lineAttempted.has(l.url)) || null
+}
+
+/** 下一个不是已知坏台的频道（跳过坏台时优先，全坏才回退顺序下一个）。 */
+function nextHealthyChannelIndex(list: ChannelItem[], from: number): number {
+  if (!list.length) return -1
+  const base = from < 0 ? 0 : from
+  for (let step = 1; step < list.length; step++) {
+    const j = (base + step) % list.length
+    if (j === base) continue
+    if (!isLiveBad(list[j].name)) return j
+  }
+  return list.length > 1 ? (base + 1) % list.length : -1
+}
+
+/** 错误浮层上的恢复按钮：继续试剩余线路 / 继续看下一个台 / 重试当前台。 */
+function continueAfterLimit() {
+  const action = recoveryAction.value
+  recoveryAction.value = ''
+  error.value = ''
+  const cur = current.value
+  if (action === 'continue-lines' && cur) {
+    const nextLine = nextUntriedLine(cur, activeUrl.value)
+    if (nextLine) {
+      lineTrialStartedAt = Date.now()
+      const idx = cur.urls.findIndex((u) => u.url === nextLine.url)
+      switchUrl(nextLine.url)
+      armBadChannelWatchdog()
+      flashZap(`换线路 ${idx + 1}/${cur.urls.length} · ${cur.name}`)
+      return
+    }
+  }
+  if (action === 'next-channel') {
+    autoSkipCount = 0
+    const list = channels.value
+    if (list.length) {
+      const j = nextHealthyChannelIndex(list, channelIndex.value)
+      if (j >= 0) {
+        flashZap(`跳过坏台 · ${list[j].name || '未命名'} (${j + 1}/${list.length})`)
+        void playChannel(list[j], { auto: true })
+        return
+      }
+    }
+  }
+  resetChannelTrial()
+  replayCurrent()
 }
 
 /**
@@ -2944,7 +3333,10 @@ function markBadAndAdvance(myUrl: string) {
  * 只清这一条，别的错误（流加载失败等）由各自的路径负责。
  */
 function clearSkipError() {
-  if (error.value.startsWith('连续 ')) error.value = ''
+  if (error.value.startsWith('连续 ') || error.value.startsWith('当前频道自动试线')) {
+    error.value = ''
+    recoveryAction.value = ''
+  }
 }
 
 function destroyHls() {
@@ -3190,11 +3582,11 @@ onBeforeUnmount(() => {
       </svg>
     </button>
 
-    <!-- 加载态：转圈 + 已等待秒数（/api/live 要 10-12 秒，只有转圈用户分不清在干活还是卡死） -->
+    <!-- 加载态：只等毫秒级的源表接口；m3u 解析在列表里逐源显示进度 -->
     <div v-if="loading" class="absolute inset-0 grid place-items-center">
       <div class="text-center">
         <div class="mx-auto h-9 w-9 animate-spin rounded-full border-2 border-white/20 border-t-accent" />
-        <p class="mt-3 text-xs text-ink-3">正在聚合直播源，约需 10 秒…</p>
+        <p class="mt-3 text-xs text-ink-3">正在加载直播源…</p>
         <p class="mt-1 text-[11px] text-ink-3">已等待 {{ loadingSeconds }} 秒</p>
       </div>
     </div>
@@ -3207,8 +3599,8 @@ onBeforeUnmount(() => {
       <div class="m-auto max-w-2xl py-8">
         还没有可用的直播源。
       <p class="mt-2 text-xs leading-relaxed">
-        spider jar 里没有一个类实现
-        <code class="rounded bg-field px-1">liveContent</code>，所以直播只能靠 IPTV 播放列表。<br />
+        直播频道来自 IPTV 播放列表（m3u / txt）；spider jar 若实现
+        <code class="rounded bg-field px-1">liveContent</code> 也会在后台聚合尝试。<br />
         填一个 m3u / txt 地址就能看，保存后会一直留在这里（设置页里也能管理）。
       </p>
       <!-- 输入框就放在空态上：用户走到这里发现是空的，让他再去设置页找是绕路 -->
@@ -3258,9 +3650,9 @@ onBeforeUnmount(() => {
     <div v-else-if="!groups.length" class="absolute inset-0 overflow-y-auto px-6">
       <div class="flex min-h-full">
       <div class="m-auto w-full max-w-md py-8 text-center">
-        <template v-if="playlistBusy">
+        <template v-if="playlistBusy || mergeBusy">
           <div class="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-white/20 border-t-accent" />
-          <p class="mt-3 text-xs text-ink-3">源站没有返回频道，正在打开播放列表…</p>
+          <p class="mt-3 text-xs text-ink-3">正在打开播放列表…</p>
         </template>
         <template v-else>
           <p class="text-sm text-ink-2">配置里的直播源打不开</p>
@@ -3282,9 +3674,9 @@ onBeforeUnmount(() => {
           <p v-if="error" class="mt-2 text-xs leading-relaxed text-warn">{{ error }}</p>
           <p class="mt-2 text-xs leading-relaxed text-ink-3">
             到设置页「直播源」里换一个地址，或者删掉这条重加。
-            spider jar 里没有任何类实现
-            <code class="rounded bg-field px-1">liveContent</code>，
-            直播只能靠 IPTV 列表，所以这个地址必须是能打开的 m3u / txt。
+            当前可用的 IPTV 列表未返回频道；spider 的
+            <code class="rounded bg-field px-1">liveContent</code>
+            会在后台聚合尝试，列表地址本身必须是能打开的 m3u / txt。
           </p>
           <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
             <button
@@ -3418,12 +3810,26 @@ onBeforeUnmount(() => {
             :style="{ opacity: cssDim }"
           />
 
-          <!-- 错误提示 -->
+          <!-- 错误提示（自动试线预算/连跳上限时给一个明确的恢复按钮，不把用户困在黑屏） -->
           <div
             v-if="error"
-            class="pointer-events-none absolute left-1/2 top-[30%] z-20 -translate-x-1/2 rounded-lg bg-hot/85 px-4 py-2 text-sm text-on-hot shadow-xl"
+            class="absolute left-1/2 top-[30%] z-20 -translate-x-1/2 rounded-lg bg-hot/85 px-4 py-2 text-center text-sm text-on-hot shadow-xl"
+            :class="recoveryAction ? 'pointer-events-auto' : 'pointer-events-none'"
           >
-            {{ error }}
+            <div>{{ error }}</div>
+            <button
+              v-if="recoveryAction"
+              class="mt-2 rounded-md bg-white/20 px-3 py-1 text-xs font-medium text-white transition hover:bg-white/30"
+              @click.stop="continueAfterLimit"
+            >
+              {{
+                recoveryAction === 'continue-lines'
+                  ? '继续试剩余线路'
+                  : recoveryAction === 'next-channel'
+                    ? '继续看下一个台'
+                    : '重试当前台'
+              }}
+            </button>
           </div>
 
           <!--
@@ -3808,7 +4214,15 @@ onBeforeUnmount(() => {
                 @click="openPlaylist(p)"
               >
                 <span class="truncate">{{ p.name }}</span>
-                <span class="shrink-0 opacity-60">{{ playlistBusy === p.url ? '…' : '换源' }}</span>
+                <span class="ml-1 flex shrink-0 items-center gap-1">
+                  <span
+                    v-if="sourceStatusText(p.url)"
+                    class="rounded px-1 text-[9px] leading-4"
+                    :class="sourceStatusClass(p.url)"
+                    :title="sourceStatusTitle(p.url) || sourceStatusText(p.url)"
+                  >{{ sourceStatusText(p.url) }}</span>
+                  <span class="opacity-60">{{ playlistBusy === p.url ? '…' : '换源' }}</span>
+                </span>
               </div>
               <!-- 换源失败要在面板里看得到：面板一关，页面级错误只会在没台可播时才显示 -->
               <p v-if="error" class="mx-2 mt-1 rounded bg-warn/15 px-2 py-1 text-[10px] leading-snug text-warn">

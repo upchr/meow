@@ -1,7 +1,9 @@
+use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
 use axum::{
     body::Body,
+    extract::ConnectInfo,
     http::{header, HeaderName, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -32,9 +34,12 @@ pub struct AppState {
 /// 前缀路由剥掉后再交给同一套应用路由（assets 正常命中）；裸路径照旧
 /// （`/api`、`/assets` 直连仍可用，不破坏已有脚本与探针）。
 pub fn build_router(state: AppState) -> Router {
-    // TCP（30010）入口不接受客户端自带 X-Forwarded-Prefix：该头只能由 fnOS 网关
-    // 入口中间件写入，否则直连请求可以伪造前缀污染 Java 生成的 302 / 绝对 URL。
-    let inner = app_routes(state).layer(middleware::from_fn(strip_forwarded_prefix));
+    // TCP（30010）入口不接受客户端自带 X-Forwarded-Prefix / X-Meow-Client-IP：
+    // 前缀只由网关入口写入；客户端 IP 只信 TCP peering 地址（ConnectInfo），
+    // 否则伪造 IP 就能绕过按 IP 的限流桶。
+    let inner = app_routes(state)
+        .layer(middleware::from_fn(inject_client_ip))
+        .layer(middleware::from_fn(strip_forwarded_prefix));
     let prefix = gateway_prefix();
     let nested = format!("{prefix}/");
     Router::new()
@@ -212,6 +217,9 @@ async fn gateway_redirect(req: Request<Body>) -> Response {
 ///   头不存在时写入，客户端带 `/evil` 就能让 /config.json、302 Location 等全部串到
 ///   错误前缀。网关入口的真实前缀只由 gateway_prefix() 决定。
 async fn set_forwarded_prefix(mut req: Request<Body>, next: Next) -> Response {
+    // 网关入口（unix socket）拿不到真实 TCP 客户端地址，且请求里可能带外部伪造头：
+    // 清掉后交给 Java，clientIp 会回退到原有信任策略（loopback / trustProxy）。
+    req.headers_mut().remove("x-meow-client-ip");
     req.headers_mut().insert(
         HeaderName::from_static("x-forwarded-prefix"),
         HeaderValue::from_str(gateway_prefix()).expect("gateway prefix is a valid header value"),
@@ -222,6 +230,23 @@ async fn set_forwarded_prefix(mut req: Request<Body>, next: Next) -> Response {
 /// TCP 直连入口：清掉客户端自带的 X-Forwarded-Prefix（路径前缀仅网关入口使用）。
 async fn strip_forwarded_prefix(mut req: Request<Body>, next: Next) -> Response {
     req.headers_mut().remove("x-forwarded-prefix");
+    next.run(req).await
+}
+
+/// TCP 直连入口：从连接信息写可信的 X-Meow-Client-IP（同机多设备限流分桶用）。
+/// 先无条件移除客户端自带值，拿不到 ConnectInfo 时保持无此头（Java 回退旧逻辑）。
+async fn inject_client_ip(mut req: Request<Body>, next: Next) -> Response {
+    let ip = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string());
+    req.headers_mut().remove("x-meow-client-ip");
+    if let Some(ip) = ip {
+        if let Ok(v) = HeaderValue::from_str(&ip) {
+            req.headers_mut()
+                .insert(HeaderName::from_static("x-meow-client-ip"), v);
+        }
+    }
     next.run(req).await
 }
 
@@ -416,5 +441,68 @@ mod tests {
             .unwrap();
         let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
         assert!(bytes.is_empty(), "TCP 入口应清掉外部 X-Forwarded-Prefix");
+    }
+
+    async fn echo_client_ip(req: Request<Body>) -> String {
+        req.headers()
+            .get("x-meow-client-ip")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn tcp_injects_peer_ip_and_strips_spoofed_header() {
+        let app = Router::new()
+            .route("/echo-ip", get(echo_client_ip))
+            .layer(middleware::from_fn(inject_client_ip));
+        let mut req = Request::builder()
+            .uri("/echo-ip")
+            .header("x-meow-client-ip", "10.9.9.9")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 77], 12345))));
+        let res = app.oneshot(req).await.unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(bytes.as_ref(), b"192.168.1.77", "TCP 入口应写真实 peer IP，且不采信伪造头");
+    }
+
+    #[tokio::test]
+    async fn tcp_without_connect_info_drops_spoofed_ip() {
+        let app = Router::new()
+            .route("/echo-ip", get(echo_client_ip))
+            .layer(middleware::from_fn(inject_client_ip));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/echo-ip")
+                    .header("x-meow-client-ip", "10.9.9.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        assert!(bytes.is_empty(), "拿不到 ConnectInfo 时不能采信客户端自带的 IP 头");
+    }
+
+    #[tokio::test]
+    async fn gateway_drops_spoofed_client_ip() {
+        let app = Router::new()
+            .route("/echo-ip", get(echo_client_ip))
+            .layer(middleware::from_fn(set_forwarded_prefix));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/echo-ip")
+                    .header("x-meow-client-ip", "10.9.9.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        assert!(bytes.is_empty(), "网关入口必须清掉外部伪造的 X-Meow-Client-IP");
     }
 }

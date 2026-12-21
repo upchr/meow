@@ -121,3 +121,144 @@ export function clearLiveHealth(): void {
     /* 忽略 */
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * 线路级健康（#4）
+ *
+ * 频道名级只告诉用户"这个台上次不可播"，但同一个台合并后有 4~9 条线路：
+ * 第一条死、第三条活是常态（全量核查：63 个台默认首线死但有可播线）。
+ * 只记频道名会导致：
+ *   1) 坏线永远排第一，每次打开都先踩一遍坑；
+ *   2) 一台一轮换完所有线后频道被记坏，其实其中一条能播；
+ *   3) 今天可用的线明天 URL token 变了，按整 URL 记又对不上。
+ * 所以线路键 = 频道名 | 来源名 | 去 query/hash 的规范 URL，TTL 7 天。
+ * ------------------------------------------------------------------ */
+const LINE_KEY = 'meow.live.lineHealth.v1'
+const LINE_TTL_MS = 7 * 24 * 3600 * 1000
+const LINE_MAX = 6000
+
+export interface LiveLineEntry {
+  fails: number
+  lastFailAt: number
+  lastOkAt: number
+}
+
+type LineAll = Record<string, LiveLineEntry>
+
+/** 去掉 query/hash（很多 IPTV 源每天换 token），只留稳定的协议+主机+路径。 */
+export function normLiveLineUrl(url: string): string {
+  return String(url || '')
+    .trim()
+    .split(/[?#]/)[0]
+    .replace(/\/+$/, '')
+}
+
+export function liveLineKey(name: string, src: string, url: string): string {
+  return `${(name || '').trim()}|${(src || '').trim()}|${normLiveLineUrl(url)}`
+}
+
+function readLines(): LineAll {
+  try {
+    const raw = localStorage.getItem(LINE_KEY)
+    if (!raw) return {}
+    const o = JSON.parse(raw)
+    if (!o || typeof o !== 'object') return {}
+    const out: LineAll = {}
+    const now = Date.now()
+    for (const [k, v] of Object.entries(o as Record<string, unknown>)) {
+      if (!k || !v || typeof v !== 'object') continue
+      const e = v as Partial<LiveLineEntry>
+      const last = Math.max(Number(e.lastFailAt) || 0, Number(e.lastOkAt) || 0)
+      if (!last || now - last > LINE_TTL_MS) continue
+      out[k] = {
+        fails: Math.max(0, Number(e.fails) || 0),
+        lastFailAt: Number(e.lastFailAt) || 0,
+        lastOkAt: Number(e.lastOkAt) || 0,
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writeLines(all: LineAll): void {
+  const keys = Object.keys(all)
+  if (keys.length > LINE_MAX) {
+    keys
+      .sort((a, b) => Math.max(all[a].lastFailAt, all[a].lastOkAt) - Math.max(all[b].lastFailAt, all[b].lastOkAt))
+      .slice(0, keys.length - LINE_MAX)
+      .forEach((k) => delete all[k])
+  }
+  try {
+    localStorage.setItem(LINE_KEY, JSON.stringify(all))
+  } catch {
+    /* 配额满：不是关键数据 */
+  }
+}
+
+export function liveLineOf(name: string, src: string, url: string): LiveLineEntry | null {
+  if (!name || !url) return null
+  return readLines()[liveLineKey(name, src, url)] || null
+}
+
+/** 最近一次判定是失败（哪怕只失败过一次）：自动换线时优先避开。 */
+export function isLiveLineSuspect(name: string, src: string, url: string): boolean {
+  const e = liveLineOf(name, src, url)
+  if (!e) return false
+  return e.fails > 0 && e.lastFailAt >= e.lastOkAt
+}
+
+export function isLiveLineBad(name: string, src: string, url: string): boolean {
+  const e = liveLineOf(name, src, url)
+  if (!e) return false
+  return e.fails >= BAD_FAILS && e.lastFailAt >= e.lastOkAt
+}
+
+export function noteLiveLineFail(name: string, src: string, url: string): void {
+  if (!name || !url) return
+  const all = readLines()
+  const k = liveLineKey(name, src, url)
+  const cur = all[k] || { fails: 0, lastFailAt: 0, lastOkAt: 0 }
+  all[k] = { fails: cur.fails + 1, lastFailAt: Date.now(), lastOkAt: cur.lastOkAt }
+  writeLines(all)
+}
+
+export function noteLiveLineOk(name: string, src: string, url: string): void {
+  if (!name || !url) return
+  const all = readLines()
+  const k = liveLineKey(name, src, url)
+  const cur = all[k] || { fails: 0, lastFailAt: 0, lastOkAt: 0 }
+  all[k] = { fails: 0, lastFailAt: cur.lastFailAt, lastOkAt: Date.now() }
+  writeLines(all)
+}
+
+/**
+ * 线路排序：上次成功过的排最前；有失败记录但还不到"坏"的次之；坏线最后。
+ * 稳定排序，未知线路保持 m3u 原顺序。
+ */
+export function sortLiveLines<T extends { url: string; src?: string }>(name: string, lines: T[]): T[] {
+  if (lines.length < 2) return lines
+  const all = readLines()
+  const rank = (l: T): number => {
+    const e = all[liveLineKey(name, l.src || '', l.url)]
+    if (!e) return 1
+    if (e.lastOkAt > 0 && e.lastOkAt >= e.lastFailAt) return 0
+    if (e.fails >= BAD_FAILS && e.lastFailAt >= e.lastOkAt) return 3
+    if (e.fails > 0 && e.lastFailAt >= e.lastOkAt) return 2
+    return 1
+  }
+  return [...lines]
+    .map((l, i) => ({ l, i, r: rank(l) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.l)
+}
+
+/** 只用于测试/清空线路健康。 */
+export function clearLiveLineHealth(): void {
+  try {
+    localStorage.removeItem(LINE_KEY)
+  } catch {
+    /* 忽略 */
+  }
+}

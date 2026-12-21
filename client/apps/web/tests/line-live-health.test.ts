@@ -10,11 +10,19 @@ import {
 } from '../src/stores/lineHealth'
 import {
   clearLiveHealth,
+  clearLiveLineHealth,
   isLiveBad,
+  isLiveLineBad,
+  isLiveLineSuspect,
   liveHealthOf,
+  liveLineKey,
   noteLiveFail,
+  noteLiveLineFail,
+  noteLiveLineOk,
   noteLiveOk,
+  normLiveLineUrl,
   sortLiveByHealth,
+  sortLiveLines,
 } from '../src/stores/liveHealth'
 
 describe('线路健康（#16）：失败记忆/短看门狗/排序', () => {
@@ -108,5 +116,56 @@ describe('直播频道健康（#1）：单次不判死、24h TTL、坏台排后'
     noteLiveFail('B')
     const list = [{ name: 'A' }, { name: 'B' }, { name: 'C' }]
     expect(sortLiveByHealth(list).map((x) => x.name)).toEqual(['A', 'C', 'B'])
+  })
+})
+
+describe('直播线路健康（#4）：按线路记失败、上次成功优先、token 变化兼容', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    clearLiveLineHealth()
+  })
+
+  const u1 = 'http://a.example/live/1.m3u8?token=old'
+  const u2 = 'http://b.example/live/2.m3u8'
+  const u3 = 'http://c.example/live/3.m3u8'
+
+  it('URL 规范化去掉 query/hash，兼容每天换 token', () => {
+    expect(normLiveLineUrl('http://a.example/x.m3u8?token=1#t')).toBe('http://a.example/x.m3u8')
+    expect(liveLineKey('CCTV-1', '源A', u1)).toBe(liveLineKey('CCTV-1', '源A', u1.replace('old', 'new')))
+  })
+
+  it('单次失败标 suspect 但不判坏；成功清零并优先排序', () => {
+    noteLiveLineFail('CCTV-1', '源A', u1)
+    expect(isLiveLineSuspect('CCTV-1', '源A', u1)).toBe(true)
+    expect(isLiveLineBad('CCTV-1', '源A', u1)).toBe(false)
+    noteLiveLineOk('CCTV-1', '源A', u2)
+    const lines = [
+      { url: u1, src: '源A' },
+      { url: u3, src: '源A' },
+      { url: u2, src: '源A' },
+    ]
+    // 成功过的线排最前，失败过的排最后，未知居中且保持原顺序
+    expect(sortLiveLines('CCTV-1', lines).map((x) => x.url)).toEqual([u2, u3, u1])
+  })
+
+  it('失败两次判坏并排到未知之后；成功一次恢复', () => {
+    noteLiveLineFail('CCTV-1', '源A', u1)
+    noteLiveLineFail('CCTV-1', '源A', u1)
+    expect(isLiveLineBad('CCTV-1', '源A', u1)).toBe(true)
+    const lines = [
+      { url: u1, src: '源A' },
+      { url: u2, src: '源A' },
+    ]
+    expect(sortLiveLines('CCTV-1', lines)[0].url).toBe(u2)
+    noteLiveLineOk('CCTV-1', '源A', u1)
+    expect(isLiveLineBad('CCTV-1', '源A', u1)).toBe(false)
+    expect(sortLiveLines('CCTV-1', lines)[0].url).toBe(u1)
+  })
+
+  it('按频道 + 来源隔离：同名线路在不同台/源互不影响', () => {
+    noteLiveLineFail('CCTV-1', '源A', u1)
+    expect(isLiveLineSuspect('CCTV-1', '源A', u1)).toBe(true)
+    expect(isLiveLineSuspect('CCTV-2', '源A', u1)).toBe(false)
+    expect(isLiveLineSuspect('CCTV-1', '源B', u1)).toBe(false)
   })
 })

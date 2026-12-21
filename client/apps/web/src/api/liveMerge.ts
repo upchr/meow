@@ -147,12 +147,100 @@ const GROUP_ZH: Record<string, string> = {
   comedy: '喜剧',
   series: '剧集',
   animation: '动画',
+  shop: '购物',
+  classic: '影视',
+  legislative: '综合',
 }
 
+/** 中文分组常见别名（去 emoji/符号后再查）。 */
+const GROUP_CN: Record<string, string> = {
+  央视频道: '央视频道',
+  央视: '央视频道',
+  '央视IPV4': '央视频道',
+  央视付费频道: '央视付费频道',
+  央视付费: '央视付费频道',
+  卫视频道: '卫视频道',
+  卫视: '卫视频道',
+  '卫视IPV4': '卫视频道',
+  地方频道: '地方频道',
+  地方台: '地方频道',
+  地方: '地方频道',
+  公共频道: '地方频道',
+  港澳台: '港澳台',
+  港澳台频道: '港澳台',
+  '港·澳·台': '港澳台',
+  港台: '港澳台',
+  电影频道: '电影',
+  电影: '电影',
+  影视: '影视',
+  影视剧场: '影视',
+  电视剧: '剧集',
+  剧集: '剧集',
+  连续剧: '剧集',
+  纪录片: '纪录',
+  纪录频道: '纪录',
+  纪录: '纪录',
+  音乐频道: '音乐',
+  音乐: '音乐',
+  少儿频道: '少儿',
+  儿童频道: '少儿',
+  少儿: '少儿',
+  儿童: '少儿',
+  体育频道: '体育',
+  体育: '体育',
+  新闻频道: '新闻',
+  新闻: '新闻',
+  财经频道: '财经',
+  财经: '财经',
+  科教频道: '科教',
+  科教: '科教',
+  综合频道: '综合',
+  综合: '综合',
+  娱乐频道: '娱乐',
+  娱乐: '娱乐',
+  生活频道: '生活',
+  生活: '生活',
+  旅游频道: '旅游',
+  旅游: '旅游',
+  美食频道: '美食',
+  美食: '美食',
+  戏曲频道: '戏曲',
+  戏曲: '戏曲',
+  农业频道: '农业',
+  农业: '农业',
+  春晚频道: '春晚',
+  春晚: '春晚',
+  历年春晚: '春晚',
+  经典剧场: '剧集',
+  数字频道: '数字',
+  解说频道: '解说',
+}
+
+const KNOWN_CN_GROUPS = new Set(Object.keys(GROUP_CN))
+
 export function zhGroupName(raw: string): string {
-  const k = String(raw || '').trim()
+  let k = String(raw || '')
+    .replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+|[^\u4e00-\u9fa5A-Za-z0-9]+$/g, '')
+    .trim()
   if (!k) return '未分类'
-  return GROUP_ZH[k.toLowerCase()] || k
+  // iptv-org 有 "Culture;Documentary;Travel" 这类复合分类：取第一个能映射的段，
+  // 否则每种组合都会多出一个只有 1 个台的分类（全量核查里这类碎组很多）
+  if (k.includes(';')) {
+    for (const part of k.split(';')) {
+      const p = part.trim()
+      const mapped = GROUP_ZH[p.toLowerCase()] || GROUP_CN[p]
+      if (mapped) return mapped
+    }
+    k = k.split(';')[0].trim()
+  }
+  const lower = k.toLowerCase()
+  if (GROUP_ZH[lower]) return GROUP_ZH[lower]
+  if (GROUP_CN[k]) return GROUP_CN[k]
+  // 省级地方频道（☘️广东频道 / 浙江频道…）统一并入「地方频道」，避免 30 个省份分组把列表撑爆
+  if (/^[\u4e00-\u9fa5]{2,5}频道$/.test(k) && !KNOWN_CN_GROUPS.has(k)) {
+    return '地方频道'
+  }
+  return k
 }
 
 /**

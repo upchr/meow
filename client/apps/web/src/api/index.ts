@@ -1208,7 +1208,7 @@ export interface LiveResult {
   tried?: number
   failed?: number
   /** config.lives 里的直连 IPTV 播放列表（spider 型直播之外的另一种来源） */
-  playlists?: Array<{ name: string; url: string }>
+  playlists?: LiveSource[]
 }
 
 export interface LivePlaylistResult {
@@ -1222,15 +1222,30 @@ export interface LivePlaylistResult {
    * 而名字还叫"每日更新"，界面上不标出来用户没法判断该不该换源。
    */
   updated?: string
+  /** 本次数据来自服务端缓存（10 分钟内） */
+  cached?: boolean
+  /** 源站失败，展示的是上次成功缓存（stale-if-error） */
+  stale?: boolean
+  /** 本次实际命中的镜像/加速候选（与请求 URL 不同时为 true） */
+  fallback?: boolean
+  sourceUrl?: string
+  ms?: number
 }
 
 /** 解析一条 IPTV 播放列表（m3u 的 group-title / txt 的 #genre# 都支持） */
-export async function fetchLivePlaylist(url: string): Promise<LivePlaylistResult> {
+export async function fetchLivePlaylist(
+  url: string,
+  opts?: { ua?: string; timeout?: number; force?: boolean },
+): Promise<LivePlaylistResult> {
   try {
+    const body: Record<string, unknown> = { url, proxies: configProxies() }
+    if (opts?.ua) body.ua = opts.ua
+    if (opts?.timeout) body.timeout = opts.timeout
+    if (opts?.force) body.force = true
     return await request<LivePlaylistResult>('/api/live/playlist', {
       method: 'POST',
-      body: { url },
-      timeout: 30_000,
+      body,
+      timeout: Math.max(30_000, (opts?.timeout || 15) * 1000 * 3),
     })
   } catch (e: any) {
     return { ok: false, msg: e?.message || '播放列表获取失败' }
@@ -2815,10 +2830,17 @@ export async function checkSourceUpdate(): Promise<SourceUpdateResult> {
 
 // ---------------------------------------------------------------- 直播源（config.lives）
 
-/** config.lives 里的一条直播源。 */
+/** config.lives 里的一条直播源（除 name/url 外对齐 Fongmi 的可选元数据）。 */
 export interface LiveSource {
   name: string
   url: string
+  /** 1=普通 m3u/txt（CatVod/Fongmi live 配置）；缺省=普通 */
+  type?: number
+  ua?: string
+  /** 请求超时（秒） */
+  timeout?: number
+  playerType?: number
+  epg?: string
 }
 
 /**
@@ -2872,6 +2894,12 @@ export async function addLiveSource(input: {
   url: string
   /** true = 先真拉一遍解析，不出频道就不保存 */
   verify?: boolean
+  /** 对齐 Fongmi live 元数据（可选）；verify 时一并透传给后端拉取 */
+  type?: number
+  ua?: string
+  timeout?: number
+  playerType?: number
+  epg?: string
 }): Promise<{
   ok?: boolean
   lives?: LiveSource[]
@@ -2880,7 +2908,11 @@ export async function addLiveSource(input: {
   verified?: boolean
   channels?: number
 }> {
-  return request('/api/lives', { method: 'POST', body: input, timeout: 45_000 })
+  return request('/api/lives', {
+    method: 'POST',
+    body: { ...input, proxies: configProxies() },
+    timeout: 45_000,
+  })
 }
 
 export async function removeLiveSource(url: string): Promise<{
