@@ -92,9 +92,14 @@
              */
             var mv = document.querySelector('meta[name="viewport"]')
             if (mv) {
+              /*
+               * viewport-fit=cover：安卓手机装 TV 壳时（UA 仍带 MeowTV）顶栏要
+               * 铺进挖孔区，再由 CSS `--meow-safe-top` 把内容推开；不带这条
+               * WebView 会把布局视口缩在安全区内，顶部露出一块黑色窗口底。
+               */
               mv.setAttribute(
                 'content',
-                'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no',
+                'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover',
               )
             }
           }

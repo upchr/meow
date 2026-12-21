@@ -1177,13 +1177,21 @@ html[data-tv='1'] .tv-unstick {
  * 直接压这些类名最可靠 —— 它们就是模板里真实写的，不依赖元素层级
  * （按 `> a` / `> div > button` 选会漏掉「设置」这种嵌在多层的项）。
  */
-html[data-tv='1'] .app-header {
-  height: 4.5rem;
-  font-size: 1rem;
-}
-/* 顶栏变高，占满剩余视口的页面要跟着减 */
-html[data-tv='1'] {
-  --header-h: 4.5rem;
+/*
+ * ★ TV 顶栏加高只在横屏生效（2026-12-21 用户口径：竖屏 TV 顶栏高度与
+ *   Web/iOS 统一）。TV APK 装在安卓手机竖屏时，强行 4.5rem 会比手机端
+ *   的 3.5rem 高一条；竖屏回落到 Web 的响应式顶栏高度（≤639px 用
+ *   3.5rem + 安全区，更宽用 h-16=4rem），横屏电视/投影仪完全不变。
+ */
+@media (orientation: landscape) {
+  html[data-tv='1'] .app-header {
+    height: 4.5rem;
+    font-size: 1rem;
+  }
+  /* 顶栏变高，占满剩余视口的页面要跟着减 */
+  html[data-tv='1'] {
+    --header-h: 4.5rem;
+  }
 }
 
 /*
@@ -1194,7 +1202,7 @@ html[data-tv='1'] {
  *   · 卡片年份行隐藏（-20）
  * 省出来的 56px 刚好够片名（标题 20 + 上边距 8）。
  */
-@media (max-height: 600px) {
+@media (orientation: landscape) and (max-height: 600px) {
   html[data-tv='1'] .app-header {
     height: 3.5rem;
   }
@@ -3139,6 +3147,47 @@ html[data-legacy-css='1'] .hero-bg {
 html[data-tv='1'] .surface-1,
 html[data-legacy-css='1'] .surface-1 {
   box-shadow: none;
+}
+
+/*
+ * 竖屏 TV 的 hero 卡与 Web/iOS 完全对齐（2026-12-21 用户点单）：
+ *   · 卡片阴影恢复（TV 全局 .surface-1 去阴影是横屏低端 GPU 的性能规则）
+ *   · 胶囊字号回到 11px（TV 全局 text-[11px] 抬到 14px 的规则会撑高卡片）
+ * 仅 portrait 生效；横屏电视/投影仪原样保留 TV 档。
+ */
+@media (orientation: portrait) {
+  html[data-tv='1'] .hero-card {
+    box-shadow: var(--shadow-1);
+  }
+  html[data-tv='1'] .hero-chip {
+    font-size: 0.6875rem; /* 11px，与 Web/iOS 的 text-[11px] 一致 */
+  }
+}
+
+/*
+ * 竖屏 TV 手机的安全区（2026-12-21）：安卓壳把窗口铺进挖孔后，由原生把
+ * cutout 高度转成 CSS px 写到 `--meow-safe-top`（WebView 老内核不认
+ * env(safe-area-inset-top)，不能只靠它）。顶栏高度 = 3.5rem + 安全区，
+ * 背景铺满到屏幕顶边，和 iOS 的 `env(safe-area-inset-top)` 同一效果。
+ * 横屏 TV/投影仪没有 cutout，--meow-safe-top 恒为 0，且不命中本媒体查询。
+ */
+@media (orientation: portrait) {
+  html[data-tv='1'] {
+    --header-h: calc(4rem + var(--meow-safe-top, 0px));
+  }
+  html[data-tv='1'] .app-header {
+    height: calc(4rem + var(--meow-safe-top, 0px));
+    padding-top: var(--meow-safe-top, 0px);
+  }
+}
+@media (orientation: portrait) and (max-width: 639px) {
+  html[data-tv='1'] {
+    --header-h: calc(3.5rem + var(--meow-safe-top, 0px));
+  }
+  html[data-tv='1'] .app-header {
+    height: calc(3.5rem + var(--meow-safe-top, 0px));
+    padding-top: var(--meow-safe-top, 0px);
+  }
 }
 
 /*

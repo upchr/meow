@@ -16,10 +16,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.view.WindowManager;
 import android.webkit.ValueCallback;
@@ -122,6 +124,17 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 0x4D11;
 
     private WebView web;
+    /**
+     * 顶部挖孔/刘海安全区（CSS px），由原生写到 `--meow-safe-top`。
+     *
+     * <p>TV APK 装在安卓手机竖屏时（小米 15 Pro 等），默认
+     * layoutInDisplayCutoutMode 会把窗口放在挖孔下方，顶部露出窗口底色
+     * 一条黑色（用户 2026-12-21 截图）；iOS WKWebView 整屏铺满 + env
+     * 安全区没有这条。现在允许窗口铺进挖孔，并把安全区高度注入给页面。
+     * 不直接依赖 env(safe-area-inset-top)：Android WebView 只有 M136+
+     * 的全屏 WebView 才转发，老内核会是 0。
+     */
+    private int safeTopCssPx = -1;
     /**
      * 系统音量监听（2026-12-08）。
      *
@@ -424,6 +437,7 @@ public class MainActivity extends Activity {
                 //   且 reload 完成后因 onPageFinished 已跑过而永不复检 → 用户
                 //   看到"打不开这个地址"，点重试又走同一条路，形成死循环。
                 if (applyApiBaseIfNeeded()) return;
+                injectSafeTop();
                 injectNav();
                 importPendingConfig();
                 auditStyleApplied(view);
@@ -445,6 +459,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageCommitVisible(WebView view, String url) {
                 cancelLoadWatchdog();
+                injectSafeTop();
             }
 
             /** 注意：进度回调在 WebChromeClient 上（见下面那个匿名类），不在这里 */
@@ -754,6 +769,76 @@ public class MainActivity extends Activity {
         });
     }
 
+    /**
+     * 允许窗口铺进顶部挖孔/刘海，并把安全区高度记下来。
+     *
+     * <p>默认的 layoutInDisplayCutoutMode 在安卓手机竖屏会把整个窗口放到挖孔
+     * 下方，顶部由系统留一条黑边（深色主题下就是用户截图里的黑块）；全屏时
+     * 这条黑边比状态栏还显眼。改成铺进挖孔后，页面自己用安全区 padding 把
+     * 顶栏内容推开，背景（顶栏玻璃层）铺满到屏幕顶边，效果就和 iOS 一致。
+     * 横屏电视/投影仪没有 cutout，值恒为 0，不受影响。
+     */
+    private void installDisplayCutoutSupport() {
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            try {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.layoutInDisplayCutoutMode = android.os.Build.VERSION.SDK_INT >= 30
+                        ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                getWindow().setAttributes(lp);
+            } catch (Throwable ignored) {
+            }
+            try {
+                View decor = getWindow().getDecorView();
+                decor.setOnApplyWindowInsetsListener((v, insets) -> {
+                    int px = 0;
+                    DisplayCutout dc = insets.getDisplayCutout();
+                    if (dc != null) px = Math.max(0, dc.getSafeInsetTop());
+                    setSafeTopCssPx(px);
+                    return v.onApplyWindowInsets(insets);
+                });
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** 从当前根窗口 insets 读挖孔安全区（旋转/首次布局后补一次）。 */
+    private void refreshSafeTopInset() {
+        int px = 0;
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            try {
+                View decor = getWindow().getDecorView();
+                WindowInsets wi = decor.getRootWindowInsets();
+                DisplayCutout dc = wi == null ? null : wi.getDisplayCutout();
+                if (dc != null) px = Math.max(0, dc.getSafeInsetTop());
+            } catch (Throwable ignored) {
+            }
+        }
+        setSafeTopCssPx(px);
+    }
+
+    private void setSafeTopCssPx(int physicalPx) {
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0f) density = 1f;
+        int css = Math.max(0, Math.round(physicalPx / density));
+        if (css == safeTopCssPx) return;
+        safeTopCssPx = css;
+        injectSafeTop();
+    }
+
+    private void injectSafeTop() {
+        WebView w = web;
+        if (w == null) return;
+        final int px = Math.max(0, safeTopCssPx);
+        final String js = "(function(){try{var d=document.documentElement;"
+                + "if(d)d.style.setProperty('--meow-safe-top','" + px + "px')"
+                + "}catch(e){}})()";
+        try {
+            w.evaluateJavascript(js, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -766,10 +851,27 @@ public class MainActivity extends Activity {
         }
         registerVolumeObserver();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        /*
+         * 全屏沉浸 + 铺进挖孔/状态栏区域。
+         *
+         * 只写 FULLSCREEN/HIDE_NAVIGATION 在安卓手机（Android 15 + 挖孔）上
+         * 不够：窗口 frame 虽满屏，系统仍按 mAppBounds 把 WebView 放到挖孔
+         * 下方（1440×2560 屏实测 screenY=136），顶部露出窗口底色一条黑。
+         * LAYOUT_FULLSCREEN / LAYOUT_HIDE_NAVIGATION 让内容区也铺满；API 30+
+         * 再关掉 decor 自动 fitInsets。横屏电视无挖孔，视觉与原来一致。
+         */
         getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        }
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        installDisplayCutoutSupport();
         /*
          * 没有触摸屏的设备（电视/盒子/投影）永远是横屏。
          *
@@ -1150,6 +1252,8 @@ public class MainActivity extends Activity {
          */
         installPointerAutoHide();
         setContentView(web);
+        getWindow().getDecorView().requestApplyInsets();
+        web.post(this::refreshSafeTopInset);
         // O12：内嵌原生播放层（懒挂也行，这里一次性挂上、GONE 待命）
         embed = new EmbedPlayerHost(this);
         addContentView(embed, new FrameLayout.LayoutParams(
@@ -2161,6 +2265,7 @@ public class MainActivity extends Activity {
             if (web == null) return;
             web.requestLayout();
             web.invalidate();
+            refreshSafeTopInset();
         });
     }
 
