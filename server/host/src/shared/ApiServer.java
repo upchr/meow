@@ -6497,16 +6497,80 @@ public class ApiServer {
         return safe;
     }
 
+    /** 直连 IPv6 字面量 + 原域名 SNI（仅在上面的正常连接超时/失败后兜底）。 */
+    private static HttpURLConnection openLiveIpv6(String url, String ua, int connectMs, int readMs) {
+        try {
+            URL u = new URL(url);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return null;
+            java.net.InetAddress[] addrs = java.net.InetAddress.getAllByName(u.getHost());
+            java.net.Inet6Address v6 = null;
+            for (java.net.InetAddress a : addrs) {
+                if (a instanceof java.net.Inet6Address && !a.isLoopbackAddress() && !a.isLinkLocalAddress()) {
+                    v6 = (java.net.Inet6Address) a;
+                    break;
+                }
+            }
+            if (v6 == null) return null;
+            String ip = v6.getHostAddress();
+            int pct = ip.indexOf('%');
+            if (pct >= 0) ip = ip.substring(0, pct);
+            final String hostName = u.getHost();
+            final int port = u.getPort() > 0 ? u.getPort() : 443;
+            String mapped = "https://[" + ip + "]" + (u.getPort() > 0 ? ":" + u.getPort() : "") + u.getFile();
+            javax.net.ssl.SSLSocketFactory base =
+                    (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+            javax.net.ssl.HttpsURLConnection c =
+                    (javax.net.ssl.HttpsURLConnection) new URL(mapped).openConnection();
+            c.setSSLSocketFactory(new SniSocketFactory(base, hostName, port));
+            c.setHostnameVerifier(verifierFor(hostName));
+            c.setRequestProperty("Host", hostName);
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
+            c.setRequestProperty("User-Agent", ua);
+            c.setRequestProperty("Accept", "*/*");
+            c.setRequestProperty("Accept-Encoding", "identity");
+            return c;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private static String fetchLivePlaylistOnce(String u, String ua, int timeoutSec) throws Exception {
         String current = u;
+        int readMs = timeoutSec * 1000;
+        int connectMs = Math.min(2_500, readMs);
         for (int hop = 0; hop < 5; hop++) {
-            HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
+            HttpURLConnection c = null;
             try {
-                c.setInstanceFollowRedirects(false);
-                c.setConnectTimeout(Math.min(8_000, timeoutSec * 1000));
-                c.setReadTimeout(timeoutSec * 1000);
-                c.setRequestProperty("User-Agent", ua);
-                int code = c.getResponseCode();
+                int code;
+                try {
+                    c = openStream(current, null, ua, false);
+                    c.setInstanceFollowRedirects(false);
+                    c.setConnectTimeout(connectMs);
+                    c.setReadTimeout(readMs);
+                    c.setRequestProperty("User-Agent", ua);
+                    c.setRequestProperty("Accept", "*/*");
+                    c.setRequestProperty("Accept-Encoding", "identity");
+                    code = c.getResponseCode();
+                } catch (java.io.IOException first) {
+                    /*
+                     * 2026-12-21 .34 实测：fastly.jsdelivr.net 的 A 记录（IPv4）从该网络
+                     * 连接超时，AAAA（IPv6）0.7s 就返回；JDK 默认优先 IPv4 并在第一个地址
+                     * 上耗尽 connect timeout，导致 vbskycn 冷拉全部候选失败。这里在正常
+                     * 连接失败后，对有 IPv6 的域名用字面量 + 原域名 SNI 再试一次。
+                     */
+                    if (c != null) {
+                        try {
+                            c.disconnect();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    HttpURLConnection fb = openLiveIpv6(current, ua, Math.min(4_000, readMs), readMs);
+                    if (fb == null) throw first;
+                    c = fb;
+                    c.setInstanceFollowRedirects(false);
+                    code = c.getResponseCode();
+                }
                 if (code >= 300 && code < 400) {
                     String loc = c.getHeaderField("Location");
                     if (loc == null || loc.trim().isEmpty()) throw new java.io.IOException("HTTP " + code + " without Location");
@@ -6521,11 +6585,21 @@ public class ApiServer {
                     throw new java.io.IOException("HTTP " + code);
                 }
                 String lm = c.getHeaderField("Last-Modified");
-                String text = read(c.getInputStream());
+                java.io.InputStream in = c.getInputStream();
+                String enc = c.getContentEncoding();
+                if (enc != null && enc.toLowerCase().contains("gzip")) {
+                    in = new java.util.zip.GZIPInputStream(in);
+                }
+                String text = read(in);
                 if (lm != null) LIVE_LAST_MODIFIED.set(lm);
                 return text;
             } finally {
-                c.disconnect();
+                if (c != null) {
+                    try {
+                        c.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
             }
         }
         throw new java.io.IOException("too many redirects");
