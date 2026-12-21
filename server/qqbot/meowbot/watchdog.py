@@ -36,6 +36,16 @@ def set_active(active: bool) -> None:
             _last_frame = time.monotonic()
 
 
+def snapshot() -> dict:
+    with _lock:
+        active = _active
+        last = _last_frame
+    return {
+        "active": bool(active),
+        "last_frame_age_sec": round(max(0.0, time.monotonic() - last), 1),
+    }
+
+
 def _stale(now: float, last: float, limit: float) -> bool:
     return now - last > limit
 

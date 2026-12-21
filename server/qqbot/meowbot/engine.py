@@ -902,11 +902,21 @@ class Engine:
                 )
                 break
             messages = self._fit_messages(messages, budget_chars)
+            remaining = deadline - time.monotonic()
+            if remaining <= 2.0:
+                log.info(
+                    "agent 模型调用预算耗尽 %.0fs，提前收束 group=%s steps=%s",
+                    timeout_sec, group_openid, step,
+                )
+                break
+            call_budget = min(30.0, remaining)
             msg = self._agent_chat(
                 messages,
                 tools=tools,
                 tool_choice="required" if (step == 0 and (require_first_tool or force_code)) else "auto",
                 task="image" if images else "chat",
+                timeout=max(1, int(min(30, remaining))),
+                total_timeout=call_budget,
             )
             if not msg:
                 break
@@ -1155,6 +1165,7 @@ class Engine:
                     messages, tools=None, tool_choice=None,
                     task="image" if images else "chat",
                     timeout=min(35, max(8, int(remaining))),
+                    total_timeout=min(35.0, max(5.0, remaining)),
                 )
                 reply = (msg or {}).get("content") or ""
             else:

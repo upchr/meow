@@ -39,12 +39,33 @@ def _has_json_object(text: str) -> bool:
     return any(True for _ in _iter_json_objects(text))
 
 
-def _post_chat(url: str, payload: dict, headers: dict, timeout: int, retries=RETRY_DELAYS) -> dict:
-    """POST /chat/completions，瞬时错误退避重试，其余异常原样抛出。"""
+def _post_chat(
+    url: str,
+    payload: dict,
+    headers: dict,
+    timeout: int | float,
+    retries=RETRY_DELAYS,
+    deadline: float | None = None,
+) -> dict:
+    """POST /chat/completions，瞬时错误退避重试，其余异常原样抛出。
+
+    deadline 是绝对 monotonic 截止时间；设置后总耗时不会超过这个预算。
+    """
     last: Exception | None = None
     for delay in (0.0,) + tuple(retries):
+        if deadline is not None and delay:
+            remaining = deadline - time.monotonic()
+            if remaining <= delay:
+                break
         if delay:
             time.sleep(delay)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            attempt_timeout = max(0.5, min(float(timeout), remaining))
+        else:
+            attempt_timeout = timeout
         req = urllib.request.Request(
             url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -52,7 +73,7 @@ def _post_chat(url: str, payload: dict, headers: dict, timeout: int, retries=RET
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=attempt_timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             if exc.code not in RETRY_CODES:
@@ -62,7 +83,7 @@ def _post_chat(url: str, payload: dict, headers: dict, timeout: int, retries=RET
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last = exc
             log.warning("LLM 连接失败，%ss 后重试：%s", delay or RETRY_DELAYS[0], exc)
-    raise last or RuntimeError("LLM 调用失败")
+    raise last or TimeoutError("LLM 调用超过总时间预算")
 
 SYSTEM_RULES = """你是 MeowBot，猫窝 Meow 群里的常驻技术伙伴和答疑助手，不是照本宣科的客服机器人。
 你像群里一个靠谱、懂技术的真人：先听懂对方到底卡在哪，再决定是直接答、查资料、追问，还是承认暂时不确定。
@@ -278,6 +299,7 @@ def chat(
     max_tokens: int | None = None,
     settings=None,
     timeout: int | None = None,
+    total_timeout: float | None = None,
     retry: bool = True,
     task: str | None = None,
     accept_reasoning: bool = False,
@@ -290,6 +312,10 @@ def chat(
     """
     task_name = task or "chat"
     started = time.monotonic()
+    deadline = (
+        started + max(1.0, float(total_timeout))
+        if total_timeout is not None else None
+    )
     chain = deployments(config, settings, model=model, task=task)
     if not chain:
         _notify_call(task_name, "", "", False, 0, False, "no_deployments")
@@ -304,7 +330,11 @@ def chat(
     if tool_choice is not None:
         base["tool_choice"] = tool_choice
     try:
+        expired = False
         for dep in chain:
+            if deadline is not None and time.monotonic() >= deadline:
+                expired = True
+                break
             last_provider = dep["provider"]
             last_model = dep["model"]
             headers = {
@@ -314,6 +344,10 @@ def chat(
             # 推理模型可能把 token 全花在 reasoning 上；content 为空时翻倍重试一次。
             candidate_failed = False
             for attempt in range(2):
+                if deadline is not None and time.monotonic() >= deadline:
+                    expired = True
+                    candidate_failed = True
+                    break
                 payload = dict(base)
                 payload["model"] = dep["model"]
                 payload["max_tokens"] = (max_tokens or dep["max_tokens"]) * (2 if attempt else 1)
@@ -325,6 +359,7 @@ def chat(
                         headers,
                         dep_timeout,
                         retries=RETRY_DELAYS if retry else (),
+                        deadline=deadline,
                     )
                 except urllib.error.HTTPError as exc:
                     body = exc.read().decode("utf-8", "ignore")[:300]
@@ -377,6 +412,10 @@ def chat(
                         )
                         return message
                 if attempt == 0:
+                    if deadline is not None and deadline - time.monotonic() <= REASONING_BACKOFF:
+                        expired = True
+                        candidate_failed = True
+                        break
                     log.warning(
                         "模型只返回 reasoning_content（%s），%.1fs 后翻倍 max_tokens 重试",
                         dep["model"],
@@ -394,6 +433,8 @@ def chat(
                     candidate_failed = True
             if candidate_failed:
                 failed_candidates += 1
+        if not last_error and expired:
+            last_error = "deadline"
         _notify_call(
             task_name, last_provider, last_model, False,
             int((time.monotonic() - started) * 1000),

@@ -244,6 +244,37 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ask_user", [x["reason"] for x in sent_items])
         self.assertIn("sent", [x["reason"] for x in sent_items])
 
+    async def test_pending_candidate_survives_restart(self):
+        engine = FakeEngine()
+        self.settings.set("auto_delay", 0.2, "g1")
+        auto = self.make(engine=engine)
+        auto.settings.set("auto_delay", 0.2, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        rows = self.decisions.load_pending(max_age=600)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["mid"], "m1")
+        # 模拟进程在延迟窗口内退出：内存任务取消，但落盘候选未消费。
+        pending = auto._pending.pop("g1")
+        pending.task.cancel()
+        await asyncio.sleep(0)
+
+        sent2 = []
+
+        async def sender2(raw, text, question, status):
+            sent2.append({"raw": raw, "text": text, "status": status})
+            return "image", {}
+
+        auto2 = AutoAnswerer(
+            self.cfg, self.settings, engine, self.decisions,
+            images_store=None, diagnosis=self.diagnosis,
+        )
+        auto2.sender = sender2
+        self.assertEqual(auto2.resume_pending(), 1)
+        await asyncio.sleep(0.35)
+        self.assertEqual(len(sent2), 1)
+        self.assertEqual(sent2[0]["raw"]["id"], "m1")
+        self.assertEqual(self.decisions.load_pending(max_age=600), [])
+
     async def test_shared_session_key_and_remember_after_send(self):
         engine = FakeEngine()
         auto = self.make(engine=engine)

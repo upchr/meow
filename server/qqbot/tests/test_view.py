@@ -244,6 +244,19 @@ class ViewPageTest(unittest.TestCase):
             self.assertIn(text, page)
         self.assertNotIn("g1群友的奇怪失败问题", page)
 
+    def test_gateway_down_observability(self):
+        self.status.gateway(False)
+        snap = self.status.snapshot()
+        self.assertFalse(snap["gateway_ready"])
+        self.assertIn("gateway_down_for_sec", snap)
+        self.assertIn("gateway_last_down_sec", snap)
+        self.assertIn("gateway_watchdog", snap)
+        self.status.gateway(True)
+        snap = self.status.snapshot()
+        self.assertTrue(snap["gateway_ready"])
+        self.assertEqual(snap["gateway_down_for_sec"], 0)
+        self.assertIsNotNone(snap["gateway_last_down_sec"])
+
     def test_html_is_escaped(self):
         self.status.interactions.record(
             group="g1", user="u9", question="<script>alert(1)</script>", status="llm",

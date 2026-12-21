@@ -355,29 +355,45 @@ class MeowClient(botpy.Client):
     async def on_ready(self):
         watchdog.mark()
         self.status.gateway(True)
+        try:
+            snap = self.status.snapshot()
+            last_down = float(snap.get("gateway_last_down_sec") or 0)
+            if last_down > 0:
+                log.info("网关已恢复，上次离线 %.0f 秒", last_down)
+        except Exception:
+            pass
         self.status.event("ready")
         log.info("已连接 QQ 网关，机器人 %s 就绪", self.config.appid)
-        if self.notifier and not self._notify_task:
+
+        def _need_task(task) -> bool:
+            return task is None or task.done()
+
+        if self.notifier and _need_task(self._notify_task):
             self._notify_task = asyncio.create_task(self.notifier.run(self._send_active))
-        if self.settings is not None and not self._brief_task:
+        if self.settings is not None and _need_task(self._brief_task):
             self._brief_task = asyncio.create_task(self._brief_loop())
-        if self.settings is not None and not self._maint_task:
+        if self.settings is not None and _need_task(self._maint_task):
             self._maint_task = asyncio.create_task(self._maintenance_loop())
-        if self.settings is not None and not self._alert_task:
+        if self.settings is not None and _need_task(self._alert_task):
             self._alert_task = asyncio.create_task(
                 AlertService(self.config, self.settings, self.status).run(self._send_active)
             )
-        if self.settings is not None and not self._proactive_task:
+        if self.settings is not None and _need_task(self._proactive_task):
             self._proactive_task = asyncio.create_task(
                 ProactiveService(self.config, self.settings, self.status).run(self._send_active)
             )
-        if self.outbox is not None and (
-            self._outbox_task is None or self._outbox_task.done()
-        ):
+        if self.outbox is not None and _need_task(self._outbox_task):
             self._outbox_task = asyncio.create_task(self._outbox_loop())
+        if self.auto is not None:
+            try:
+                resumed = self.auto.resume_pending()
+                if resumed:
+                    log.info("自动答恢复未完成候选：%s 条", resumed)
+            except Exception:
+                log.warning("自动答恢复未完成候选失败", exc_info=True)
 
     async def _outbox_loop(self) -> None:
-        """网关就绪后立即尝试补发断网期间没发出去的回答，之后按退避轮询。"""
+        """网关就绪后立即尝试补发断网期间没发出去的回答，之后按积压情况轮询。"""
         while True:
             try:
                 await self._deliver_outbox_once()
@@ -385,7 +401,11 @@ class MeowClient(botpy.Client):
                 raise
             except Exception:
                 log.exception("待补发队列处理异常")
-            await asyncio.sleep(10)
+            try:
+                pending = int(self.outbox.pending_count()) if self.outbox is not None else 0
+            except Exception:
+                pending = 0
+            await asyncio.sleep(3 if pending else 10)
 
     async def _deliver_outbox_once(self) -> int:
         if self.outbox is None:
@@ -1408,7 +1428,7 @@ class MeowClient(botpy.Client):
                     status=status,
                     prefer_image=prefer_image,
                     start_seq=start_seq,
-                    next_retry_ts=time.time() + 45.0,
+                    next_retry_ts=time.time() + 10.0,
                 )
             except Exception:
                 log.exception("写入待补发队列失败 group=%s", group)

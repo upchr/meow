@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -123,6 +124,39 @@ class LlmRetryTest(unittest.TestCase):
         with patch("meowbot.llm.chat", return_value=msg):
             result = llm.judge_answer(self.config, "问题", "回答", "资料")
         self.assertEqual(result, {"ok": True, "issues": [], "reason": "步骤一致"})
+
+    def test_total_timeout_passes_deadline_to_post(self):
+        seen = []
+
+        def fake_post(url, payload, headers, timeout, retries=(), deadline=None):
+            seen.append({"timeout": timeout, "deadline": deadline, "retries": retries})
+            raise TimeoutError("deadline")
+
+        with patch("meowbot.llm._post_chat", side_effect=fake_post), patch(
+            "meowbot.llm.time.sleep"
+        ):
+            msg = llm.chat(self.config, self.messages, total_timeout=3.0, retry=False)
+        self.assertIsNone(msg)
+        self.assertEqual(len(seen), 1)
+        self.assertIsNotNone(seen[0]["deadline"])
+
+    def test_total_timeout_stops_retries_before_deadline(self):
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(timeout)
+            raise TimeoutError("slow")
+
+        deadline = time.monotonic() + 0.01
+        with patch("meowbot.llm.urllib.request.urlopen", side_effect=fake_urlopen), patch(
+            "meowbot.llm.time.sleep"
+        ):
+            with self.assertRaises(TimeoutError):
+                llm._post_chat(
+                    "http://x/v1/chat/completions", {}, {}, timeout=1,
+                    retries=(1.0, 3.0), deadline=deadline,
+                )
+        self.assertEqual(len(calls), 1)
 
     def test_401_not_retried(self):
         calls = []

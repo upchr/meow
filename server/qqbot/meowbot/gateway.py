@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import time
 
@@ -20,7 +21,17 @@ log = logging.getLogger("meowbot.gateway")
 
 
 class GatewayController:
-    def __init__(self, factory, appid: str, secret: str, status):
+    def __init__(
+        self,
+        factory,
+        appid: str,
+        secret: str,
+        status,
+        *,
+        restart_on_failure: bool = True,
+        max_retries: int = 2,
+        retry_delays: tuple[float, ...] = (2.0, 5.0),
+    ):
         self._factory = factory
         self._appid = appid
         self._secret = secret
@@ -30,6 +41,10 @@ class GatewayController:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._client = None
         self._stopping = False
+        self._stop_event = threading.Event()
+        self._restart_on_failure = bool(restart_on_failure)
+        self._max_retries = max(0, int(max_retries))
+        self._retry_delays = tuple(float(x) for x in retry_delays)
 
     def running(self) -> bool:
         thread = self._thread
@@ -40,6 +55,7 @@ class GatewayController:
             if self._thread and self._thread.is_alive():
                 return False
             self._stopping = False
+            self._stop_event.clear()
             self._thread = threading.Thread(
                 target=self._run, name="gateway-client", daemon=True
             )
@@ -53,6 +69,7 @@ class GatewayController:
         with self._lock:
             thread = self._thread
             self._stopping = True
+            self._stop_event.set()
         # 刚启动时客户端可能还没建好事件循环；给它一点时间拿到 loop 再取消。
         loop = None
         for _ in range(20):
@@ -83,36 +100,75 @@ class GatewayController:
         return True
 
     def _run(self) -> None:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        client = None
-        try:
-            with self._lock:
-                self._loop = loop
-            client = self._factory()
-            with self._lock:
-                self._client = client
-            client.run(appid=self._appid, secret=self._secret)
-        except BaseException as exc:
-            if not self._stopping:
-                log.exception("网关线程异常退出")
-            else:
-                log.info("网关已停止（%s）", type(exc).__name__)
-        finally:
-            with self._lock:
-                self._client = None
-                self._loop = None
-                self._thread = None
-            self._status.gateway(False)
-            if client is not None:
-                recent = getattr(client, "recent", None)
-                if recent is not None:
-                    try:
-                        recent.close()
-                    except Exception:
-                        pass
+        attempts = 0
+        while True:
+            attempts += 1
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            client = None
+            failed = False
             try:
-                loop.close()
-            except Exception:
-                pass
+                with self._lock:
+                    self._loop = loop
+                client = self._factory()
+                with self._lock:
+                    self._client = client
+                client.run(appid=self._appid, secret=self._secret)
+                if not self._stopping:
+                    log.warning("网关客户端意外结束")
+                    failed = True
+            except BaseException as exc:
+                if not self._stopping:
+                    log.exception("网关线程异常退出")
+                    failed = True
+                else:
+                    log.info("网关已停止（%s）", type(exc).__name__)
+            finally:
+                with self._lock:
+                    self._client = None
+                    self._loop = None
+                self._status.gateway(False)
+                if client is not None:
+                    recent = getattr(client, "recent", None)
+                    if recent is not None:
+                        try:
+                            recent.close()
+                        except Exception:
+                            pass
+                try:
+                    loop.close()
+                except Exception:
+                    pass
+
+            if self._stopping:
+                with self._lock:
+                    self._thread = None
+                log.info("网关线程已退出")
+                return
+            if failed and attempts <= self._max_retries:
+                delay = (
+                    self._retry_delays[min(attempts - 1, len(self._retry_delays) - 1)]
+                    if self._retry_delays
+                    else 0.0
+                )
+                log.warning(
+                    "网关异常，%.1fs 后重试（第 %s/%s 次重试）",
+                    delay, attempts, self._max_retries,
+                )
+                if self._stop_event.wait(delay):
+                    with self._lock:
+                        self._thread = None
+                    log.info("网关线程已退出")
+                    return
+                continue
+
+            with self._lock:
+                self._thread = None
+            log.error(
+                "网关连续异常退出（尝试 %s 次），退出进程等待守护重启",
+                attempts,
+            )
+            if self._restart_on_failure:
+                os._exit(3)
             log.info("网关线程已退出")
+            return

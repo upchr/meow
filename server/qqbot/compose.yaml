@@ -21,7 +21,7 @@ services:
       # 不挂就用镜像内置文档；挂载目录缺失时启动会回退到 /app/site/docs，不会起不来。
       # - ../../site/docs:/docs:ro
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/healthz', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/readyz', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3

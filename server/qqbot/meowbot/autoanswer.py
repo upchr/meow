@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import re
@@ -272,6 +273,20 @@ class AutoDecisionStore:
             CREATE INDEX IF NOT EXISTS idx_auto_ts ON auto_decisions(ts);
             CREATE INDEX IF NOT EXISTS idx_auto_norm ON auto_decisions(group_openid, norm, ts);
             CREATE INDEX IF NOT EXISTS idx_auto_group ON auto_decisions(group_openid, ts);
+            CREATE TABLE IF NOT EXISTS auto_pending (
+                group_openid TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                user_openid TEXT NOT NULL,
+                content TEXT NOT NULL,
+                raw_json TEXT NOT NULL DEFAULT '{}',
+                admin INTEGER NOT NULL DEFAULT 0,
+                delay REAL NOT NULL DEFAULT 0,
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                created_ts REAL NOT NULL,
+                followup INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(group_openid, message_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_auto_pending_created ON auto_pending(created_ts);
             """
         )
         self._db.commit()
@@ -344,6 +359,96 @@ class AutoDecisionStore:
                 (count - self.MAX_ROWS,),
             )
         self._db.commit()
+
+    def save_pending(
+        self,
+        *,
+        group: str,
+        mid: str,
+        user: str,
+        content: str,
+        raw: dict,
+        admin: bool = False,
+        delay: float = 0.0,
+        attachments=(),
+        created: float = 0.0,
+        followup: bool = False,
+    ) -> None:
+        if not group or not mid or not user:
+            return
+        try:
+            raw_json = json.dumps(raw or {}, ensure_ascii=False)
+            attachments_json = json.dumps(list(attachments or ()), ensure_ascii=False)
+        except (TypeError, ValueError):
+            raw_json, attachments_json = "{}", "[]"
+        try:
+            with self._lock:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO auto_pending(group_openid, message_id, user_openid,"
+                    " content, raw_json, admin, delay, attachments_json, created_ts, followup)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        group, mid, user, (content or "")[:4000], raw_json,
+                        1 if admin else 0, float(delay or 0), attachments_json,
+                        float(created or time.time()), 1 if followup else 0,
+                    ),
+                )
+                self._db.commit()
+        except sqlite3.Error as exc:
+            log.warning("自动答待处理候选落盘失败：%s", exc)
+
+    def delete_pending(self, group: str, mid: str) -> None:
+        if not group or not mid:
+            return
+        try:
+            with self._lock:
+                self._db.execute(
+                    "DELETE FROM auto_pending WHERE group_openid=? AND message_id=?",
+                    (group, mid),
+                )
+                self._db.commit()
+        except sqlite3.Error:
+            pass
+
+    def load_pending(self, max_age: float = 600.0, now: float | None = None) -> list[dict]:
+        ts = time.time() if now is None else float(now)
+        cutoff = ts - max(30.0, float(max_age or 600.0))
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT group_openid, message_id, user_openid, content, raw_json,"
+                    " admin, delay, attachments_json, created_ts, followup"
+                    " FROM auto_pending WHERE created_ts>=? ORDER BY created_ts DESC",
+                    (cutoff,),
+                ).fetchall()
+                self._db.execute("DELETE FROM auto_pending WHERE created_ts<?", (cutoff,))
+                self._db.commit()
+        except sqlite3.Error:
+            return []
+        out: list[dict] = []
+        for row in rows:
+            try:
+                raw = json.loads(row[4] or "{}")
+                attachments = json.loads(row[7] or "[]")
+            except (TypeError, ValueError):
+                raw, attachments = {}, []
+            if not isinstance(raw, dict):
+                raw = {}
+            if not isinstance(attachments, list):
+                attachments = []
+            out.append({
+                "group": row[0],
+                "mid": row[1],
+                "user": row[2],
+                "content": row[3] or "",
+                "raw": raw,
+                "admin": bool(row[5]),
+                "delay": float(row[6] or 0),
+                "attachments": attachments,
+                "created": float(row[8] or 0),
+                "followup": bool(row[9]),
+            })
+        return out
 
     def has_recent(self, group: str, norm: str, since: float) -> bool:
         if not norm:
@@ -721,6 +826,89 @@ class AutoAnswerer:
             return
         self._local_followups.pop((group, user), None)
 
+    def _persist_pending(self, candidate: Candidate) -> None:
+        fn = getattr(self.decisions, "save_pending", None)
+        if not callable(fn):
+            return
+        try:
+            fn(
+                group=candidate.group,
+                mid=candidate.mid,
+                user=candidate.user,
+                content=candidate.content,
+                raw=candidate.raw,
+                admin=candidate.admin,
+                delay=candidate.delay,
+                attachments=candidate.attachments,
+                created=candidate.created,
+                followup=candidate.followup,
+            )
+        except Exception:
+            log.debug("自动答待处理候选落盘异常", exc_info=True)
+
+    def _drop_pending(self, candidate: Candidate) -> None:
+        fn = getattr(self.decisions, "delete_pending", None)
+        if not callable(fn):
+            return
+        try:
+            fn(candidate.group, candidate.mid)
+        except Exception:
+            log.debug("自动答待处理候选清理异常", exc_info=True)
+
+    def resume_pending(self, max_age: float = 600.0) -> int:
+        """网关重启后恢复未过期的延迟候选（限同一群最新一条）。"""
+        fn = getattr(self.decisions, "load_pending", None)
+        if not callable(fn):
+            return 0
+        try:
+            rows = fn(max_age=max_age)
+        except Exception:
+            log.debug("读取自动答待处理候选失败", exc_info=True)
+            return 0
+        if not rows:
+            return 0
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return 0
+        now = time.time()
+        restored = 0
+        for row in rows:
+            group = str(row.get("group") or "")
+            mid = str(row.get("mid") or "")
+            user = str(row.get("user") or "")
+            if not group or not mid or not user:
+                continue
+            with self._lock:
+                existing = self._pending.get(group)
+                if existing is not None:
+                    task = existing.task
+                    task_loop = task.get_loop() if task is not None else None
+                    # 旧网关事件循环关闭后残留的候选对象可覆盖；当前循环真正在跑的保留。
+                    if task is not None and task_loop is loop and not task.done():
+                        continue
+                    self._pending.pop(group, None)
+                created = float(row.get("created") or now)
+                remaining = max(0.0, float(row.get("delay") or 0) - (now - created))
+                candidate = Candidate(
+                    group=group,
+                    mid=mid,
+                    user=user,
+                    content=str(row.get("content") or ""),
+                    raw=dict(row.get("raw") or {}),
+                    admin=bool(row.get("admin")),
+                    delay=int(round(remaining)),
+                    attachments=list(row.get("attachments") or [])[:4],
+                    created=created,
+                    followup=bool(row.get("followup")),
+                )
+                self._pending[group] = candidate
+            # 已接管到内存，删除落盘行，避免并发 on_ready 重复恢复。
+            self._drop_pending(candidate)
+            candidate.task = loop.create_task(self._run(candidate))
+            restored += 1
+        return restored
+
     def _cancel(self, group: str, reason: str) -> None:
         with self._lock:
             candidate = self._pending.pop(group, None)
@@ -728,6 +916,7 @@ class AutoAnswerer:
             return
         if candidate.task:
             candidate.task.cancel()
+        self._drop_pending(candidate)
         self.decisions.record(
             group=candidate.group,
             user=candidate.user,
@@ -853,12 +1042,16 @@ class AutoAnswerer:
                 ):
                     merged = (followup_question + "\n用户补充：" + text).strip()[:1200]
                 pending_same.content = merged
+                self._drop_pending(pending_same)
+                pending_same.mid = mid
+                pending_same.created = time.time()
                 pending_same.raw = dict(data or {})
                 pending_same.attachments = (
                     list(pending_same.attachments) + attachments
                 )[:4]
                 if is_followup:
                     pending_same.followup = True
+                self._persist_pending(pending_same)
                 try:
                     loop = asyncio.get_running_loop()
                 except RuntimeError:
@@ -923,6 +1116,7 @@ class AutoAnswerer:
             return
         with self._lock:
             self._pending[group] = candidate
+        self._persist_pending(candidate)
         candidate.task = loop.create_task(self._run(candidate))
         # candidate 决策在延迟结束、语义门卫确认是问题后再落库，
         # 避免聊天消息被统计成“自动答候选”。
@@ -1097,6 +1291,7 @@ class AutoAnswerer:
             if self._pending.get(candidate.group) is not candidate:
                 return
             self._pending.pop(candidate.group, None)
+        self._drop_pending(candidate)
 
         group = candidate.group
         mode = str(self.settings.value("auto_answer", group))

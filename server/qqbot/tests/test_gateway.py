@@ -86,6 +86,29 @@ class GatewayControllerTest(unittest.TestCase):
         self.assertTrue(ctl.stop())
         self.assertEqual(len(made), 2)
 
+    def test_retries_after_startup_failure(self):
+        made = []
+
+        def factory():
+            made.append(1)
+            if len(made) < 3:
+                raise RuntimeError("access_token timeout")
+            return FakeClient()
+
+        status = FakeStatus()
+        ctl = GatewayController(
+            factory, "app", "secret", status,
+            restart_on_failure=False, max_retries=2, retry_delays=(0.01, 0.01),
+        )
+        self.assertTrue(ctl.start())
+        deadline = time.time() + 3
+        while len(made) < 3 and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(len(made), 3)
+        self.assertTrue(ctl.running())
+        self.assertTrue(ctl.stop())
+        self.assertFalse(ctl.running())
+
 
 if __name__ == "__main__":
     unittest.main()

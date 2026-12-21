@@ -92,6 +92,8 @@ class Status:
         self.notify_enabled = config.notify_enabled
         self.gateway_ready = False
         self.gateway_paused = False
+        self.gateway_down_since: float | None = None
+        self.gateway_last_down_sec: float = 0.0
         self.last_event_at: float | None = None
         self.last_event = ""
         self.last_poll_at: float | None = None
@@ -142,14 +144,24 @@ class Status:
             self.recent_tasks = self.recent_tasks[-30:]
 
     def gateway(self, ready: bool) -> None:
+        now = time.time()
         with self._lock:
-            self.gateway_ready = ready
+            if ready:
+                if self.gateway_down_since is not None:
+                    self.gateway_last_down_sec = round(now - self.gateway_down_since, 1)
+                self.gateway_down_since = None
+                self.gateway_ready = True
+            else:
+                if not self.gateway_paused and self.gateway_down_since is None:
+                    self.gateway_down_since = now
+                self.gateway_ready = False
 
     def gateway_pause(self, paused: bool) -> None:
         with self._lock:
             self.gateway_paused = bool(paused)
             if paused:
                 self.gateway_ready = False
+                self.gateway_down_since = None
 
     def event(self, name: str) -> None:
         with self._lock:
@@ -198,6 +210,11 @@ class Status:
                 "uptime_sec": int(now - self.started),
                 "gateway_ready": self.gateway_ready,
                 "gateway_paused": self.gateway_paused,
+                "gateway_down_for_sec": (
+                    int(now - self.gateway_down_since)
+                    if self.gateway_down_since is not None else 0
+                ),
+                "gateway_last_down_sec": self.gateway_last_down_sec,
                 "last_event": self.last_event,
                 "last_event_age_sec": int(now - self.last_event_at) if self.last_event_at else None,
                 "docs": self.docs,
@@ -210,6 +227,12 @@ class Status:
                 "last_error": self.last_error,
                 "quote": dict(self.quote),
             }
+        try:
+            from . import watchdog
+
+            snap["gateway_watchdog"] = watchdog.snapshot()
+        except Exception:
+            snap["gateway_watchdog"] = {}
         if self.interactions is not None:
             snap["today"] = self.interactions.today_stats()
         if self.miss_store is not None:
@@ -336,6 +359,21 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
             query = parse_qs(parsed.query)
             if parsed.path == "/healthz":
                 self._send(200, "ok", "text/plain; charset=utf-8")
+                return
+            if parsed.path == "/readyz":
+                snap = status.snapshot()
+                ready = bool(snap.get("gateway_ready") or snap.get("gateway_paused"))
+                self._json(
+                    200 if ready else 503,
+                    {
+                        "ok": ready,
+                        "gateway_ready": bool(snap.get("gateway_ready")),
+                        "gateway_paused": bool(snap.get("gateway_paused")),
+                        "gateway_down_for_sec": int(snap.get("gateway_down_for_sec") or 0),
+                        "gateway_last_down_sec": float(snap.get("gateway_last_down_sec") or 0),
+                        "gateway_watchdog": snap.get("gateway_watchdog") or {},
+                    },
+                )
                 return
             if parsed.path == "/login":
                 if self._authorized():
