@@ -108,6 +108,8 @@ public final class CacheRoutes {
                     // 配额与淘汰模式一起回给前端：离线页要显示"已用 5.2 / 8 GB"，
                     // 否则用户不知道为什么老片被删了。
                     .put("quotaBytes", core.VideoCache.quotaBytes())
+                    .put("quotaAuto", core.VideoCache.quotaAuto())
+                    .put("diskFreeBytes", core.VideoCache.diskFreeBytes())
                     .put("evictMode", core.VideoCache.evictMode())
                     /*
                      * 弹幕缓存另算：不占视频配额（不同目录、不同淘汰规则），

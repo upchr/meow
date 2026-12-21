@@ -8,6 +8,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { backendIsLocal, fetchPolicy, savePolicy } from '@/api'
 import {
   cacheExportUrl,
   controlCache,
@@ -47,10 +48,45 @@ withDefaults(defineProps<{ compact?: boolean }>(), { compact: false })
 const router = useRouter()
 const totalBytes = ref(0)
 const quotaBytes = ref(0)
+const quotaAuto = ref(false)
+const diskFreeBytes = ref(-1)
 const evictMode = ref('lru')
 const cacheDir = ref('')
+/** 存储详情（实际目录/剩余空间）默认折叠：普通用户不需要看私有路径 */
+const showStorageDetails = ref(false)
+/** 缓存页内联配额调整 */
+const quotaPanelOpen = ref(false)
+const quotaEditGb = ref(8)
+const quotaEditMode = ref<'lru' | 'off'>('lru')
+const quotaSaving = ref(false)
+const quotaMsg = ref('')
+const quotaPresets = [
+  { value: 4, label: '4GB' },
+  { value: 8, label: '8GB' },
+  { value: 16, label: '16GB' },
+  { value: 32, label: '32GB' },
+  { value: 0, label: '不限制' },
+]
 const loading = ref(true)
 const error = ref('')
+
+/** 后端是否就在当前设备：决定“断网能否看”的提示，不能只按 PC/Web 写死 */
+const backendLocal = computed(() => backendIsLocal())
+const cacheLocationHint = computed(() =>
+  backendLocal.value
+    ? '缓存保存在当前设备的数据目录，断网也能播放。'
+    : '缓存保存在后端服务器上，当前设备断网后访问不到——需要在同一局域网连接后端，或改用本机后端。',
+)
+const quotaLabel = computed(() => {
+  if (!quotaBytes.value) return '不限制'
+  return `${fmtSize(quotaBytes.value)}${quotaAuto.value ? '（自动）' : ''}`
+})
+const quotaPolicyHint = computed(() => {
+  if (quotaAuto.value) return '当前为自动配额（按平台与可用空间估算）；保存后固定为所选值。'
+  return quotaEditMode.value === 'lru'
+    ? '超过配额后会按最久未播放自动清理旧缓存。'
+    : '超过配额只提示，不自动删除。'
+})
 
 /**
  * 按剧聚合的缓存（一剧一张海报卡片）—— 2026-10-30 改版的主数据源。
@@ -185,6 +221,8 @@ async function refresh(quiet = false) {
     vods.value = g.items || []
     totalBytes.value = g.totalBytes || r.totalBytes || 0
     quotaBytes.value = r.quotaBytes || 0
+    quotaAuto.value = r.quotaAuto === true
+    diskFreeBytes.value = typeof r.diskFreeBytes === 'number' ? r.diskFreeBytes : -1
     evictMode.value = r.evictMode || 'lru'
     cacheDir.value = r.cacheDir || ''
     // 打开中的剧要跟着刷新（否则进度弹框里的数字不动）
@@ -223,6 +261,37 @@ async function refresh(quiet = false) {
  * （单集下载不走批次，播放页点的「下载到本机」就属于这种）。
  * 全部落定时停掉，避免页面开着就一直在打后端。
  */
+function toggleQuotaPanel() {
+  if (!quotaPanelOpen.value) {
+    quotaEditGb.value = quotaBytes.value > 0
+      ? Math.round((quotaBytes.value / 1024 ** 3) * 10) / 10
+      : 0
+    quotaEditMode.value = evictMode.value === 'off' ? 'off' : 'lru'
+    quotaMsg.value = ''
+  }
+  quotaPanelOpen.value = !quotaPanelOpen.value
+}
+
+async function saveQuotaConfig() {
+  if (quotaSaving.value) return
+  quotaSaving.value = true
+  quotaMsg.value = ''
+  try {
+    const cur = await fetchPolicy()
+    await savePolicy({
+      ...cur,
+      cacheQuotaGb: Number(quotaEditGb.value) || 0,
+      cacheEvictMode: quotaEditMode.value,
+    })
+    quotaMsg.value = '已保存'
+    await refresh(true)
+  } catch (e) {
+    quotaMsg.value = e instanceof Error ? e.message : '保存失败'
+  } finally {
+    quotaSaving.value = false
+  }
+}
+
 function schedulePoll() {
   clearTimeout(pollTimer)
   const live = liveBatches.value
@@ -694,7 +763,7 @@ async function saveToDevice(t: CacheTask) {
   const bridge = tvBridge()
   if (!bridge || typeof bridge.saveCache !== 'function') return
   if (!tvDir.value) {
-    saveMsg.value = '还没有授权保存目录，先点「设置U盘目录」'
+    saveMsg.value = '还没有选择导出目录，请先点「选择导出目录」'
     return
   }
   try {
@@ -874,7 +943,7 @@ onBeforeUnmount(() => {
           <p class="mt-3 text-[11px] leading-relaxed text-ink-3">
             来自源 <code class="rounded bg-field px-1">{{ openedVod.site }}</code> 的缓存，
             已下 {{ openedVod.doneEpisodes }}/{{ openedVod.episodes }} 集，
-            共 {{ fmtSize(openedVod.totalBytes) }}。断网也能播；没下完的集在下面继续下载。
+            共 {{ fmtSize(openedVod.totalBytes) }}。<template v-if="backendLocal">断网也能播；</template><template v-else>缓存存在后端，当前设备断网后访问不到；</template>没下完的集在下面继续下载。
           </p>
 
           <div class="mt-5 flex flex-wrap items-center gap-3">
@@ -915,6 +984,25 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="saveMsg" class="mt-2 text-[11px] text-ink-3">{{ saveMsg }}</p>
           <p v-if="resumeMsg" class="mt-2 text-[11px] text-ink-3">{{ resumeMsg }}</p>
+
+          <!-- TV 导出目录（SAF 授权，一次授权长期有效）：是「存到U盘」的导出
+               目的地，不是离线缓存存储位置；收在详情里避免在缓存页顶部误导用户。 -->
+          <div v-if="onTv" class="mt-3 rounded-lg bg-field px-3 py-2 text-[11px] leading-relaxed text-ink-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-medium text-ink-2">导出到 U盘/外接存储（可选）</span>
+              <span>目录：{{ tvDir || '未设置' }}</span>
+              <button
+                type="button"
+                class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover"
+                @click="pickTvDir"
+              >
+                {{ tvDir ? '更换目录' : '选择导出目录' }}
+              </button>
+            </div>
+            <p class="mt-1">
+              仅用于把已缓存剧集另存为单文件到 U盘/外接存储，不影响离线缓存本身（缓存仍保留在后端数据目录）。
+            </p>
+          </div>
 
           <!-- 正在下载的集：进度内联在信息区，不再弹「下载进度」框 -->
           <div v-if="activeEps(openedVod).length" class="mt-4 space-y-1.5">
@@ -1028,9 +1116,16 @@ onBeforeUnmount(() => {
     <template v-else>
     <div class="mb-4 flex flex-wrap items-center gap-3">
       <component :is="compact ? 'h2' : 'h1'" class="text-lg font-medium">{{ compact ? '我的缓存' : '离线缓存' }}</component>
-      <span v-if="totalBytes" class="text-xs text-ink-3">
-        共 {{ fmtSize(totalBytes) }}<template v-if="quotaBytes"> / {{ fmtSize(quotaBytes) }}</template>
+      <span class="text-xs text-ink-3">
+        共 {{ fmtSize(totalBytes) }}<template v-if="quotaBytes"> / {{ quotaLabel }}</template>
+        <template v-else> · 不限制</template>
       </span>
+      <button
+        class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover"
+        @click="toggleQuotaPanel"
+      >
+        {{ quotaPanelOpen ? '收起配额' : '调整配额' }}
+      </button>
       <!-- 有集在跑时给个总数：否则用户要一张张卡点进去才知道有没有在下 -->
       <span
         v-if="activeCount"
@@ -1049,9 +1144,15 @@ onBeforeUnmount(() => {
       <span
         v-if="quotaBytes && totalBytes > quotaBytes * 0.9"
         class="rounded-full bg-hot/15 px-2 py-0.5 text-[11px] text-hot"
-        :title="evictMode === 'lru' ? '超出后会删除最久没看的缓存' : '只提示，不自动删除'"
       >
-        接近上限
+        接近上限 · {{ evictMode === 'lru' ? '继续下载会清理最旧缓存' : '超出不会自动删除' }}
+      </span>
+      <span
+        v-else-if="diskFreeBytes >= 0 && diskFreeBytes < 128 * 1024 * 1024"
+        class="rounded-full bg-hot/15 px-2 py-0.5 text-[11px] text-hot"
+        title="磁盘剩余空间不足，继续下载可能失败"
+      >
+        剩余空间不足
       </span>
       <button
         class="ml-auto rounded-md bg-card px-3 py-1.5 text-xs transition hover:bg-card-hover"
@@ -1061,10 +1162,87 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
+    <!-- 配额调整：直接放在缓存页，避免用户找不到设置页里的入口 -->
+    <div
+      v-if="quotaPanelOpen"
+      class="mb-4 rounded-xl border border-line bg-field px-3 py-2.5 text-[11px] leading-relaxed text-ink-3"
+    >
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-medium text-ink-2">缓存配额</span>
+        <button
+          v-for="opt in quotaPresets"
+          :key="opt.value"
+          type="button"
+          class="rounded-full px-2.5 py-1 transition"
+          :class="
+            Number(quotaEditGb) === opt.value
+              ? 'bg-accent font-medium text-on-accent'
+              : 'bg-card text-ink-2 hover:bg-card-hover'
+          "
+          @click="quotaEditGb = opt.value"
+        >
+          {{ opt.label }}
+        </button>
+        <label class="ml-1 flex items-center gap-1">
+          自定义
+          <input
+            v-model.number="quotaEditGb"
+            type="number"
+            min="0"
+            step="1"
+            class="num-field w-14 rounded border border-line bg-card-sunken px-1.5 py-0.5 text-right text-ink outline-none focus:border-accent/60"
+            title="0 表示不限制"
+          />
+          GB
+        </label>
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <span class="font-medium text-ink-2">超限时</span>
+        <button
+          type="button"
+          class="rounded-full px-2.5 py-1 transition"
+          :class="quotaEditMode === 'lru' ? 'bg-accent text-on-accent' : 'bg-card text-ink-2 hover:bg-card-hover'"
+          @click="quotaEditMode = 'lru'"
+        >
+          自动清理最旧
+        </button>
+        <button
+          type="button"
+          class="rounded-full px-2.5 py-1 transition"
+          :class="quotaEditMode === 'off' ? 'bg-accent text-on-accent' : 'bg-card text-ink-2 hover:bg-card-hover'"
+          @click="quotaEditMode = 'off'"
+        >
+          只提示不删除
+        </button>
+        <button
+          type="button"
+          class="rounded-md bg-card px-3 py-1 text-xs text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+          :disabled="quotaSaving"
+          @click="saveQuotaConfig"
+        >
+          {{ quotaSaving ? '保存中…' : '保存' }}
+        </button>
+        <span v-if="quotaMsg" class="text-ok">{{ quotaMsg }}</span>
+      </div>
+      <p class="mt-1.5">
+        {{ quotaPolicyHint }}
+        <template v-if="diskFreeBytes >= 0"> 当前可用空间 {{ fmtSize(diskFreeBytes) }}。</template>
+        输入 0 = 不限制；即使不限制，磁盘剩余空间低于 128MB 时也会优先清理最久未播放的缓存。
+      </p>
+    </div>
+
     <p class="mb-4 text-[11px] leading-relaxed text-ink-3">
-      缓存在后端的数据目录里。PC 端后端就在本机，断网仍可播放；Web 部署时缓存落在服务器上，
-      手机断网后访问不到——要真离线请用 PC 端或把后端跑在本机。
-      <template v-if="cacheDir"><br />实际目录：<code class="text-ink-2">{{ cacheDir }}</code></template>
+      {{ cacheLocationHint }}
+      <button
+        class="ml-1 underline decoration-dotted underline-offset-2 transition hover:text-ink-2"
+        @click="showStorageDetails = !showStorageDetails"
+      >
+        {{ showStorageDetails ? '收起存储详情' : '存储详情' }}
+      </button>
+      <template v-if="showStorageDetails">
+        <template v-if="cacheDir"><br />实际目录：<code class="break-all text-ink-2">{{ cacheDir }}</code></template>
+        <template v-if="diskFreeBytes >= 0"><br />可用空间：{{ fmtSize(diskFreeBytes) }}</template>
+      </template>
     </p>
 
     <p v-if="loading" class="py-10 text-center text-sm text-ink-3">正在读取…</p>
@@ -1075,31 +1253,20 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else>
-      <!-- TV：U 盘目录（SAF 授权，一次授权长期有效） -->
-      <div v-if="onTv" class="mb-3 flex flex-wrap items-center gap-2">
-        <span class="text-[11px] text-ink-3">
-          U盘目录：{{ tvDir || '未授权' }}
-        </span>
-        <button
-          class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover"
-          @click="pickTvDir"
-        >
-          设置U盘目录
-        </button>
-      </div>
       <!--
-        「本机保存目录」输入区已删除（2026-10-30）：
-        PC 上后端本来就在本机，这个目录只是把文件从 cache 目录搬到另一个目录，
-        用户实测反馈"没什么用处"。真正需要"离开后端"的是 TV，走 U 盘那条路。
+        「本机保存目录」输入区已删除（2026-10-30）：PC 上后端本来就在本机，
+        这个目录只是把文件从 cache 目录搬到另一个目录，用户实测反馈"没什么
+        用处"。TV 的导出目录选择器已收进剧集详情（「存到U盘」同一处），
+        不再作为缓存页顶部常驻项误导用户。
       -->
       <p v-if="saveMsg" class="mb-3 rounded-md bg-field px-2.5 py-1.5 text-[11px] text-ink-2">
         {{ saveMsg }}
       </p>
 
-      <!-- TV：已保存到 U 盘的文件。放这里是因为片库页读的是后端列表，
-           看不到 U 盘上的文件；这份清单来自原生侧记录，点一下直接交给 ExoPlayer。 -->
+      <!-- TV：已导出到 U 盘/外接存储的文件。片库页读的是后端列表，看不到
+           这些文件；这份清单来自原生侧记录，点一下直接交给 ExoPlayer。 -->
       <div v-if="onTv && savedFiles.length" class="mb-5">
-        <div class="mb-2 text-xs text-ink-3">已保存到U盘（{{ savedFiles.length }}）</div>
+        <div class="mb-2 text-xs text-ink-3">已导出到 U盘/外接存储（{{ savedFiles.length }}）</div>
         <div class="space-y-1">
           <div
             v-for="f in savedFiles"

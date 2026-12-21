@@ -1497,6 +1497,10 @@ export interface CacheList {
   totalBytes: number
   /** 配额上限（字节），0 表示不限制 */
   quotaBytes?: number
+  /** 配额是否来自自动默认（policy 里没写 cacheQuotaGb） */
+  quotaAuto?: boolean
+  /** 缓存目录所在磁盘的可用空间（字节）；-1 表示读不到 */
+  diskFreeBytes?: number
   /** lru | off */
   evictMode?: string
   /** 弹幕缓存占用字节（与视频缓存分开算，不占配额） */
