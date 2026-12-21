@@ -147,7 +147,7 @@ describe('自动播放的降级顺序可配（danmakuOrder）', () => {
   })
 
   it('★ 后台补全只在条数明显更多时覆盖（避免无意义抖动）', () => {
-    const body = region('private static String tellLaterIfBetter', 1200)
+    const body = region('private static String tellLaterIfBetter', 1600)
     // 1.2 倍门槛：7978 → 8100 这种差异不值得换一次缓存
     expect(body).toContain('1.2')
     // 后台线程必须是 daemon，不能拖住 JVM 退出

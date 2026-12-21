@@ -331,25 +331,35 @@ public class ApiServer {
         });
         routes.CacheRoutes.bindPolicy(() -> loadPolicy().optString("cacheDir", ""));
         /*
+         * 缓存源地址闸门：
+         * - 前端把猫源相对地址（/api/cat/proxy?...）原样发来，后端补成回环绝对地址；
+         * - 当前默认源大量走「本机代理」（Guard 的 /proxy?...、内置红果的
+         *   /hongguo/stream?...），这些地址本身就是后端/运行时自己监听的 127.0.0.1，
+         *   不能按公网 SSRF 规则一刀切拒掉。只放行**精确的自家路径**：
+         *   当前 ApiServer 的 /proxy 与 /api/cat/proxy，以及运行时自己的 /hongguo/*；
+         *   其余回环/内网地址仍走 UrlSafety 拒绝。
+         */
+        routes.CacheRoutes.bindSourceGate(new routes.CacheRoutes.SourceGate() {
+            @Override
+            public String normalize(String raw) {
+                return normalizeCacheSourceUrl(raw);
+            }
+
+            @Override
+            public boolean allowInternal(String url) {
+                return isOwnCacheProxyUrl(url) || isRuntimeOwnUrl(url);
+            }
+        });
+        /*
          * 缓存一集时顺带把弹幕抓下来（见 VideoCache.prefetchDanmaku 的注释）。
          *
-         * 这里调的就是播放时那条 fetchDanmakuAuto —— 不能另写一份抓取逻辑：
-         * 磁盘缓存 key 是 `dm|<剧名>|<集>`，自己拼一遍极容易和播放路径错开
-         * （剧名 strip 规则、集数解析规则各差一点，缓存就永远命中不了）。
-         * 走同一个函数还能顺带吃到内存 TTL 缓存与负缓存。
+         * 先按缓存时记录的精确弹幕地址（B 站/红果）预取，和在线播放走同一个
+         * 直接缓存键 `dmu|md5(url)`；直取没有结果时再回退标题搜索链
+         * `dm|剧名|集[|上/下]`。两条都带年份/分段，保证离线播放时能命中
+         * 同一份磁盘缓存，而不是搜到同名别的剧或者只剩空弹幕。
          */
-        core.VideoCache.bindDanmakuPrefetcher((vodName, ep) -> {
-            String clean = cleanName(vodName);
-            int epNo;
-            try {
-                epNo = parseEpisodeNo(ep);
-            } catch (Exception e) {
-                epNo = 1;
-            }
-            String xml = fetchDanmakuAuto(clean, epNo);
-            System.out.println("[cache] 弹幕预取 " + clean + " 第" + epNo + "集 → "
-                    + countTags(xml) + " 条");
-        });
+        core.VideoCache.bindDanmakuPrefetcher((vodName, ep, directUrl, headerJson, year, playUrl) ->
+                resolveDanmakuForCache(vodName, ep, directUrl, headerJson, year, playUrl));
         loadHealth();
         // 缓存任务清单：重启后仍要能列出"上一轮没下完的"，否则用户在离线页
         // 找不到自己点过的整季下载，只能重新点一遍（然后重下已经有的分片）。
@@ -7447,6 +7457,41 @@ public class ApiServer {
         return false;
     }
 
+    /**
+     * 缓存入口的源地址归一：前端在播放页拿到的猫源地址是相对路径
+     * （/api/cat/proxy?...），缓存接口在后台线程里也要能访问它，所以补成
+     * 当前网关的回环绝对地址；其它地址原样交给安全校验。
+     */
+    private static String normalizeCacheSourceUrl(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        if (s.startsWith("/")) return "http://127.0.0.1:" + currentPort() + s;
+        return s;
+    }
+
+    /**
+     * 精确放行缓存器访问"自家网关代理"的回环地址：仅限当前端口上的 /proxy
+     * 与 /api/cat/proxy。它们只做源站取流，不接受任意目标，不能按普通内网
+     * 地址拦截，但也不能把回环整个放开。
+     */
+    private static boolean isOwnCacheProxyUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        try {
+            java.net.URI u = java.net.URI.create(url.trim());
+            String scheme = u.getScheme();
+            String host = u.getHost();
+            if (scheme == null || host == null || !"http".equalsIgnoreCase(scheme)) return false;
+            if (!"127.0.0.1".equals(host) && !"localhost".equalsIgnoreCase(host)) return false;
+            int port = u.getPort();
+            if (port != currentPort()) return false;
+            String path = u.normalize().getPath();
+            return "/proxy".equals(path) || "/api/cat/proxy".equals(path);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static String safeDrpyRuntimeAddr() {
         try {
             return drpyRuntimeAddr();
@@ -12537,6 +12582,15 @@ public class ApiServer {
     private static String loadDanmakuById(String id) {
         String[] parts = id.split(":");
         String src = parts.length > 0 ? parts[0] : "";
+        /*
+         * 缓存任务专属弹幕快照（离线优先，不依赖网络与全局弹幕 LRU）。
+         * id 形如 cache:<16位十六进制缓存id>，文件在 cache/video/<id>/danmaku.xml。
+         */
+        if ("cache".equals(src) && parts.length >= 2) {
+            String cid = parts[1].trim();
+            if (!cid.matches("[0-9a-fA-F]{8,64}")) return "";
+            return core.VideoCache.readDanmaku(cid);
+        }
         if ("iqiyi".equals(src) && parts.length >= 3) {
             String tvId = parts[1];
             int ep = parseIntSafe(parts[2], 1);
@@ -13080,7 +13134,7 @@ public class ApiServer {
                     try {
                         String r = fs.get(idx).get(30, java.util.concurrent.TimeUnit.SECONDS);
                         if (r == null || r.isEmpty()) continue;
-                        tellLaterIfBetter(clean, ep, names.get(idx), r, baseResult);
+                        tellLaterIfBetter(clean, ep, part, names.get(idx), r, baseResult);
                     } catch (Throwable ignored) {
                         // 单个源超时/异常不影响其它源
                     }
@@ -13108,11 +13162,14 @@ public class ApiServer {
      * @return 被采纳时返回新内容，否则 null
      */
     private static String tellLaterIfBetter(
-            String clean, int ep, String src, String candidate, String current) {
+            String clean, int ep, String part, String src, String candidate, String current) {
         int cn = countTags(candidate);
         int cur = countTags(current);
         boolean isAgg = "aggregator".equals(src);
-        String cacheKey = "dm|" + clean + "|" + ep;
+        // 分段必须进 key：同一集的上/下是两个不同弹幕集，漏了 part 会让
+        // 下集的背景补全覆盖掉上集缓存（在线切回上集就串弹幕）。
+        String cacheKey = "dm|" + clean + "|" + ep
+                + (part == null || part.isEmpty() ? "" : "|" + part);
         String curSrc = DANMAKU_SRC_CACHE.get(cacheKey);
         if (cur > 0) {
             if (isAgg) {
@@ -14842,6 +14899,259 @@ public class ApiServer {
             /* 上游结构变化/限流都走空结构，前端不显示这一块 */
         }
         sendJson(ex, 200, payload);
+    }
+
+    /**
+     * 从红果播放地址派生同集的精确弹幕地址。
+     * 前端已派生过一份，这里兜底 API/AI 工具等只传视频源地址的入口。
+     */
+    private static String deriveHongguoDanmakuUrl(String playUrl) {
+        if (playUrl == null) return "";
+        String s = playUrl.trim();
+        if (s.isEmpty()) return "";
+        int q = s.indexOf('?');
+        String base = q >= 0 ? s.substring(0, q) : s;
+        if (!base.endsWith("/hongguo/stream")) return "";
+        String pre = base.substring(0, base.length() - "/stream".length());
+        return pre + "/danmaku" + (q >= 0 ? s.substring(q) : "");
+    }
+
+    /** 标题搜索链缓存快照的最少条数：低于它的结果更像误匹配残缺集，宁可不缓存。 */
+    private static final int CACHE_DANMAKU_MIN_TAGS = 120;
+    /** 缓存时等所有标题源跑完的上限（在线首屏 10s；缓存可稍多等合并源）。 */
+    private static final long CACHE_DANMAKU_BEST_WAIT_MS = 15_000L;
+
+    /**
+     * 缓存一集时的弹幕解析：**复用在线点播同一套判定**，并额外做「取最优」。
+     *
+     * <ol>
+     *   <li>精确直取（spider 每集弹幕地址 / 红果派生）：直取返回合法 XML（含合法空
+     *       {@code <i></i>}）就以它为准，**不再回退标题搜索**——合法空说明源站明确
+     *       这一集没弹幕，此时回退最容易抓到同名别的剧；只有网络/解析失败（空串）
+     *       才回退。</li>
+     *   <li>标题搜索兜底：按 片名/集号/上中下分段/年份 并发跑所有配置源，等它们
+     *       收敛后按在线同样的「聚合合并优先、其余取最全」规则选一份，并要求至少
+     *       {@link #CACHE_DANMAKU_MIN_TAGS} 条，避免把只有几十条的误匹配缓存下来。</li>
+     * </ol>
+     */
+    private static core.VideoCache.DanmakuResult resolveDanmakuForCache(
+            String vodName, String epRaw, String directUrl, String headerJson, int year,
+            String playUrl) {
+        core.VideoCache.DanmakuResult out = new core.VideoCache.DanmakuResult();
+        String clean = cleanName(vodName == null ? "" : vodName);
+        int epNo;
+        try {
+            epNo = parseEpisodeNo(epRaw == null ? "" : epRaw);
+        } catch (Exception e) {
+            epNo = 1;
+        }
+        String part = parseEpisodePart(epRaw == null ? "" : epRaw);
+        String direct = directUrl == null ? "" : directUrl.trim();
+        boolean derived = false;
+        if (direct.isEmpty()) {
+            String hg = deriveHongguoDanmakuUrl(playUrl);
+            if (!hg.isEmpty()) {
+                direct = hg;
+                derived = true;
+            }
+        }
+        String referer = "";
+        String ua = "";
+        if (headerJson != null && !headerJson.trim().isEmpty()) {
+            try {
+                JSONObject h = new JSONObject(headerJson);
+                java.util.Iterator<String> it = h.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    String v = safeDmHeaderParam(h.optString(k, ""));
+                    if (v.isEmpty()) continue;
+                    if ("referer".equalsIgnoreCase(k)) referer = v;
+                    else if ("user-agent".equalsIgnoreCase(k) || "ua".equalsIgnoreCase(k)) ua = v;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        String baseParams = "q=" + urlEnc(clean) + "&ep=" + epNo
+                + "&part=" + urlEnc(part) + "&year=" + year;
+
+        if (!direct.isEmpty()) {
+            String self = extractSelfDanmakuId(direct);
+            if (self != null) {
+                String xml = loadDanmakuById(self);
+                if (xml != null && !xml.trim().isEmpty()) {
+                    out.xml = xml;
+                    out.count = countTags(xml);
+                    out.source = "cache".equals(self.split(":")[0]) ? "cache" : "spider";
+                    out.status = out.count > 0 ? "direct" : "empty";
+                    out.params = "via=spider&self=1";
+                    System.out.println("[cache] 弹幕快照（内置直取） " + clean + " ep" + epNo
+                            + " ← " + out.count + " 条");
+                    return out;
+                }
+            } else if (direct.startsWith("http://") || direct.startsWith("https://")) {
+                String viaTag = derived ? "hongguo" : "spider";
+                String[] src = new String[1];
+                DM_NO_NEGATIVE_CACHE.set(Boolean.TRUE);
+                String xml;
+                try {
+                    xml = fetchDanmakuDirectCached(direct, viaTag, false, referer, ua, src);
+                } finally {
+                    DM_NO_NEGATIVE_CACHE.remove();
+                }
+                if (xml != null && !xml.trim().isEmpty()) {
+                    out.xml = xml;
+                    out.count = countTags(xml);
+                    out.source = src[0] == null || src[0].isEmpty() ? viaTag : src[0];
+                    out.status = out.count > 0 ? "direct" : "empty";
+                    out.params = "via=" + viaTag + "&direct=1";
+                    System.out.println("[cache] 弹幕快照（精确直取） " + clean + " ep" + epNo
+                            + " ← " + out.count + " 条");
+                    return out;
+                }
+            }
+        }
+
+        if (clean.isEmpty()) {
+            out.params = baseParams;
+            out.status = "failed";
+            return out;
+        }
+        CacheDanmakuPick pick = fetchDanmakuBestForCache(clean, epNo, year, part);
+        if (pick == null || pick.xml == null || pick.xml.trim().isEmpty()) {
+            out.params = baseParams;
+            out.status = "failed";
+            System.out.println("[cache] 弹幕快照（标题搜索） " + clean + " ep" + epNo + " → 无结果");
+            return out;
+        }
+        int n = countTags(pick.xml);
+        out.count = n;
+        out.source = pick.source == null ? "" : pick.source;
+        out.params = baseParams + "&from=" + urlEnc(out.source);
+        if (n < CACHE_DANMAKU_MIN_TAGS) {
+            // 残缺/误匹配候选不进快照：离线宁可不显示，也不要给错剧的弹幕
+            out.status = "low_quality";
+            out.params += "&rejected=" + n;
+            System.out.println("[cache] 弹幕快照（标题搜索） " + clean + " ep" + epNo
+                    + " 仅 " + n + " 条（" + out.source + "）→ 丢弃");
+            return out;
+        }
+        out.xml = pick.xml;
+        out.status = "fallback";
+        System.out.println("[cache] 弹幕快照（标题搜索） " + clean + " ep" + epNo
+                + " ← " + n + " 条（" + out.source + "）");
+        return out;
+    }
+
+    private static final class CacheDanmakuPick {
+        String xml = "";
+        String source = "";
+    }
+
+    /**
+     * 缓存用标题搜索：并发跑所有源并等到收敛（或 15 秒上限），按在线补全同一套
+     * 偏好选最优结果：聚合源（多站合并）在条数不低于单源最大值的 50% 时优先；
+     * 否则取条数最多的单源。选中且达到质量门槛后同步写入全局弹幕缓存，在线播放
+     * 下一次也能命中同一份。
+     */
+    private static CacheDanmakuPick fetchDanmakuBestForCache(
+            String clean, int ep, int year, String part) {
+        String cacheKey = "dm|" + clean + "|" + ep
+                + (part == null || part.isEmpty() ? "" : "|" + part);
+        // 在线已经抓过/缓存过且质量足够：直接复用，不重复打上游
+        String cached = DANMAKU_CACHE.get(cacheKey);
+        if (cached == null || cached.isEmpty()) {
+            String onDisk = danmakuDiskGet(cacheKey);
+            if (onDisk != null && !onDisk.isEmpty()) {
+                DANMAKU_CACHE.put(cacheKey, onDisk, 30 * 60_000L);
+                cached = onDisk;
+            }
+        }
+        if (cached != null && !cached.isEmpty() && countTags(cached) >= CACHE_DANMAKU_MIN_TAGS) {
+            CacheDanmakuPick p = new CacheDanmakuPick();
+            p.xml = cached;
+            p.source = cachedSource(cacheKey);
+            if (p.source == null || p.source.isEmpty() || "disk".equals(p.source)) p.source = "cache";
+            return p;
+        }
+
+        String[] order = filterCoolingSources(danmakuOrder());
+        if (order.length == 0) order = danmakuOrder();
+        java.util.concurrent.ExecutorService pool = null;
+        Map<String, String> got = new java.util.LinkedHashMap<>();
+        try {
+            pool = java.util.concurrent.Executors.newFixedThreadPool(Math.max(1, order.length));
+            List<java.util.concurrent.Future<String>> fs = new ArrayList<>();
+            for (String src : order) {
+                fs.add(pool.submit(() -> runDanmakuSource(src, clean, ep, year, part)));
+            }
+            pool.shutdown();
+            List<Integer> pending = new ArrayList<>();
+            for (int i = 0; i < fs.size(); i++) pending.add(i);
+            long deadline = System.currentTimeMillis() + CACHE_DANMAKU_BEST_WAIT_MS;
+            while (!pending.isEmpty() && System.currentTimeMillis() < deadline) {
+                boolean any = false;
+                for (int k = pending.size() - 1; k >= 0; k--) {
+                    int idx = pending.get(k);
+                    if (!fs.get(idx).isDone()) continue;
+                    pending.remove(k);
+                    any = true;
+                    String r = null;
+                    try {
+                        r = fs.get(idx).get(0, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    } catch (Exception ignored) {
+                    }
+                    if (r != null && !r.isEmpty() && countTags(r) > 0) {
+                        got.put(order[idx], r);
+                    }
+                }
+                if (pending.isEmpty()) break;
+                if (!any) {
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        } finally {
+            if (pool != null) pool.shutdownNow();
+        }
+        if (got.isEmpty()) return null;
+
+        String agg = got.get("aggregator");
+        int aggN = countTags(agg);
+        String bestSingleSrc = "";
+        String bestSingleXml = "";
+        int bestSingleN = 0;
+        for (Map.Entry<String, String> e : got.entrySet()) {
+            if ("aggregator".equals(e.getKey())) continue;
+            int n = countTags(e.getValue());
+            if (n > bestSingleN) {
+                bestSingleN = n;
+                bestSingleSrc = e.getKey();
+                bestSingleXml = e.getValue();
+            }
+        }
+        String chosenSrc;
+        String chosenXml;
+        if (aggN > 0 && (bestSingleN == 0 || aggN >= (int) (bestSingleN * 0.5))) {
+            chosenSrc = "aggregator";
+            chosenXml = agg;
+        } else if (bestSingleN > 0) {
+            chosenSrc = bestSingleSrc;
+            chosenXml = bestSingleXml;
+        } else {
+            return null;
+        }
+        int cn = countTags(chosenXml);
+        if (cn >= CACHE_DANMAKU_MIN_TAGS) {
+            storeDanmaku(cacheKey, chosenXml, sourceTagOf(chosenSrc), null);
+        }
+        CacheDanmakuPick p = new CacheDanmakuPick();
+        p.xml = chosenXml;
+        p.source = sourceTagOf(chosenSrc);
+        return p;
     }
 
     private static void handleDanmaku(HttpExchange ex) throws IOException {

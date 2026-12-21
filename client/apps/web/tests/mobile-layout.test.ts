@@ -257,9 +257,11 @@ describe('移动端滚动（续）：搜索条吸顶 / 胶囊跟随 / AI 页高�
   const lib = read('views/LibraryView.vue')
   const libAdd = read('components/library/LibraryAddDialog.vue')
 
-  it('首页吸顶条必须满宽：容器手机内边距 12px + 胶囊 -mx-3 抵消', () => {
-    expect(home).toContain('px-6 py-6 max-sm:px-3 max-sm:py-4')
+  it('首页吸顶条必须满宽：容器手机内边距 12px + 胶囊 -mx-3 抵消；顶部留白收窄', () => {
+    expect(home).toContain('px-6 pb-6 pt-4 max-sm:px-3 max-sm:pb-4 max-sm:pt-2')
     expect(home).toContain('max-sm:-mx-3')
+    // 分类胶囊与顶栏之间只留 16px（原 24/26px），手机胶囊条内边距同步收到 8px
+    expect(home).toContain('max-sm:px-3 max-sm:py-2')
   })
 
   it('搜索页搜索框那一栏也吸顶（只在手机）', () => {
@@ -345,5 +347,72 @@ describe('移动端布局：设置页', () => {
 
   it('带输入框的配额磁贴在手机上单列（两列时标题必被截断）', () => {
     expect(settings).toContain('max-sm:grid-cols-1')
+  })
+})
+
+describe('移动端布局：TV 壳竖屏首页 hero 卡', () => {
+  const tokens = readFileSync(TOKENS, 'utf8')
+  const legacy = read('styles/legacy-css.css')
+
+  it('TV hero 的 18rem 右栏只在横屏生效，竖屏沿用 Web 响应式布局', () => {
+    /*
+     * 2026-12-21 小米 15 Pro 实拍：安卓手机装 TV 壳（UA 带 MeowTV → data-tv=1），
+     * 竖屏时 `html[data-tv='1'] .hero-side { display:flex; width:18rem }` 压过
+     * Tailwind 的 `hidden lg:flex`，左栏被挤成 0 宽，标题/按钮全变单字竖排。
+     * 竖屏必须退回 Web 的 <lg 隐藏右栏、w-20 海报档。
+     */
+    const start = tokens.indexOf('@media (orientation: landscape)', tokens.indexOf('TV / 投影仪：hero 让位'))
+    const end = tokens.indexOf('TV/老内核不给卡片阴影')
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const heroTv = tokens.slice(start, end)
+    expect(heroTv).toContain("html[data-tv='1'] .hero-side")
+    expect(heroTv).toContain('@media (orientation: landscape) {')
+    expect(heroTv).toContain('@media (orientation: landscape) and (max-height: 600px)')
+  })
+
+  it('老内层的 TV 海报高度档同样只在横屏生效（竖屏不能和 w-20 宽度错位）', () => {
+    expect(legacy).toMatch(
+      /@media \(orientation: landscape\) \{\s*html\[data-tv='1'\]\[data-legacy-css='1'\] \.hero-poster \{[^}]*height:\s*9rem/,
+    )
+    expect(legacy).toMatch(
+      /@media \(orientation: landscape\) and \(max-height: 600px\) \{\s*\/\*[\s\S]*?\*\/\s*html\[data-tv='1'\]\[data-legacy-css='1'\] \.hero-poster \{[^}]*height:\s*6\.75rem/,
+    )
+  })
+
+  it('竖屏 TV 顶栏高度与 Web/iOS 统一：4.5rem 与投影仪 3.5rem 都只在横屏生效', () => {
+    expect(tokens).toMatch(
+      /@media \(orientation: landscape\) \{\s*html\[data-tv='1'\] \.app-header \{\s*height: 4\.5rem;/,
+    )
+    expect(tokens).toMatch(
+      /@media \(orientation: landscape\) and \(max-height: 600px\) \{\s*html\[data-tv='1'\] \.app-header \{\s*height: 3\.5rem;/,
+    )
+  })
+
+  it('竖屏 TV hero 例外：胶囊字号恢复 11px、卡片恢复阴影', () => {
+    const at = tokens.indexOf('@media (orientation: portrait) {', tokens.indexOf("html[data-tv='1'] .surface-1"))
+    expect(at).toBeGreaterThan(0)
+    const block = tokens.slice(at, at + 700)
+    expect(block).toContain("html[data-tv='1'] .hero-card")
+    expect(block).toContain('box-shadow: var(--shadow-1)')
+    expect(block).toContain("html[data-tv='1'] .hero-chip")
+    expect(block).toContain('font-size: 0.6875rem')
+  })
+
+  it('竖屏 TV 手机顶栏用原生注入的 --meow-safe-top 让开挖孔', () => {
+    const at = tokens.indexOf('@media (orientation: portrait) and (max-width: 639px)')
+    expect(at).toBeGreaterThan(0)
+    const block = tokens.slice(at, at + 500)
+    expect(block).toContain('--header-h: calc(3.5rem + var(--meow-safe-top, 0px))')
+    expect(block).toContain('padding-top: var(--meow-safe-top, 0px)')
+  })
+
+  it('TV 壳首帧 viewport 带 viewport-fit=cover（否则 WebView 仍把顶栏缩在挖孔下）', () => {
+    const html = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
+    const tvBlock = html.slice(
+      html.indexOf('/MeowTV/i.test(navigator.userAgent)'),
+      html.indexOf('window.meowIos && window.meowIos.platform'),
+    )
+    expect(tvBlock).toContain('viewport-fit=cover')
   })
 })

@@ -1374,6 +1374,22 @@ export interface CacheTask {
   posterFile?: string
   /** 本地海报地址（后端端点），有 posterFile 才有 */
   posterUrl?: string
+  /** hls=分片清单；file=单文件直链（MP4 等） */
+  kind?: 'hls' | 'file'
+  /** kind=file 时的媒体文件名 / MIME */
+  mime?: string
+  /** 缓存源所需请求头（JSON） */
+  httpHeader?: string
+  /** 精确弹幕地址与请求头（离线复用预取缓存） */
+  danmakuUrl?: string
+  danmakuHeader?: string
+  /** 任务专属弹幕快照（随视频缓存保存/删除，离线优先用它） */
+  danmakuCached?: boolean
+  danmakuCacheUrl?: string
+  danmakuSource?: string
+  danmakuCount?: number
+  danmakuParams?: string
+  danmakuStatus?: string
 }
 
 /** 一集（按剧聚合后的 eps 元素）。 */
@@ -1386,6 +1402,10 @@ export interface CachedEpisode {
   playable: boolean
   state: string
   percent: number
+  /** 本集弹幕快照是否已落盘 / 条数 / 来源 */
+  danmakuCached?: boolean
+  danmakuCount?: number
+  danmakuSource?: string
 }
 
 /** 一部剧的缓存聚合体（「我的缓存」一剧一卡片）。 */
@@ -1516,6 +1536,11 @@ export async function cacheEpisode(input: {
   vodYear?: string
   vodArea?: string
   vodRemarks?: string
+  /** 播放页请求头（Referer/UA），源有防盗链时缓存请求要带上 */
+  httpHeader?: string
+  /** spider/红果给出的精确弹幕地址与请求头 */
+  danmakuUrl?: string
+  danmakuHeader?: string
 }): Promise<CacheTask> {
   const r = await fetch(`${apiBase()}/api/cache`, {
     method: 'POST',
@@ -1610,13 +1635,15 @@ export interface BatchItem {
   id: string
   ep: string
   name?: string
-  state: 'idle' | 'running' | 'done' | 'failed' | 'canceled'
+  state: 'idle' | 'running' | 'done' | 'failed' | 'canceled' | 'paused'
   percent?: number
   done?: number
   total?: number
   bytes?: number
   error?: string
   resumable?: boolean
+  /** hls=分片清单；file=单文件直链（不显示 x/y 片） */
+  kind?: 'hls' | 'file'
 }
 
 /** `GET /api/cache/status?batch=<id>` 的返回 */
@@ -1626,7 +1653,7 @@ export interface BatchStatus {
   site?: string
   vodId?: string
   /** running = 还有没跑完的；partial = 有失败也有成功；failed = 全失败 */
-  state: 'running' | 'done' | 'partial' | 'failed'
+  state: 'running' | 'done' | 'partial' | 'failed' | 'paused'
   total: number
   done: number
   failed: number
@@ -1663,7 +1690,28 @@ export interface BatchStartResult {
 export async function startBatchCache(input: {
   site: string
   vodId: string
-  items: Array<{ ep: string; name?: string; url: string }>
+  /** 与每集共用的展示/弹幕元数据（item 里的同名字段优先） */
+  poster?: string
+  vodName?: string
+  vodYear?: string
+  vodArea?: string
+  vodRemarks?: string
+  httpHeader?: string
+  danmakuUrl?: string
+  danmakuHeader?: string
+  items: Array<{
+    ep: string
+    name?: string
+    url: string
+    poster?: string
+    vodName?: string
+    vodYear?: string
+    vodArea?: string
+    vodRemarks?: string
+    httpHeader?: string
+    danmakuUrl?: string
+    danmakuHeader?: string
+  }>
 }): Promise<BatchStartResult> {
   return request<BatchStartResult>('/api/cache/batch', {
     method: 'POST',
@@ -2131,10 +2179,37 @@ function md5Hex(input: string): string {
     const out = [a, b, c, d]
     for (let i = 0; i < 4; i++) k[i] = (k[i] + out[i]) | 0
   }
+  /*
+   * 必须按 UTF-8 字节做 MD5：后端 Java 用 `getBytes(UTF_8)`，而中文集名
+   * （「第01集」「第1期 上」）是常态。旧实现直接 `charCodeAt(i) & 0xff`，
+   * 把每个汉字截成一个字节，导致前端算出的 id 与后端目录 id 永远不一致：
+   * 我的缓存里能看见、能播，但播放页「离线优先」查不到本地清单，断网直接
+   * 回退到在线取址并报源站错误（2026-12-21 TV 真机实测）。
+   */
+  const bytes: number[] = []
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i)
+    if (code < 0x80) {
+      bytes.push(code)
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < input.length) {
+      const next = input.charCodeAt(++i)
+      const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00)
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      )
+    } else {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+    }
+  }
   const words: number[] = []
-  const len = input.length
+  const len = bytes.length
   for (let i = 0; i < len; i++) {
-    words[i >> 2] = (words[i >> 2] || 0) | ((input.charCodeAt(i) & 0xff) << ((i % 4) * 8))
+    words[i >> 2] = (words[i >> 2] || 0) | ((bytes[i] & 0xff) << ((i % 4) * 8))
   }
   words[len >> 2] = (words[len >> 2] || 0) | (0x80 << ((len % 4) * 8))
   const n = ((len + 8) >> 6) + 1

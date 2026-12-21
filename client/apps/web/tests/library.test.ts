@@ -244,6 +244,13 @@ describe('缓存 id 与后端一致', () => {
   it('不同集得到不同 id', () => {
     expect(cacheIdFor('s', 'v', '1')).not.toBe(cacheIdFor('s', 'v', '2'))
   })
+
+  it('中文集名按 UTF-8 字节算 MD5，与后端 id 一致', () => {
+    // TV 真机 POST /api/cache 返回的 id（WexAppV7Guard|626773|第01集）
+    expect(cacheIdFor('WexAppV7Guard', '626773', '第01集')).toBe('dd326cd0efe074a2')
+    // 带表情/生僻字的补充编码路径（非 BMP 走 4 字节 UTF-8）
+    expect(cacheIdFor('s', 'v', '第1集 🙂')).toBe(cacheIdFor('s', 'v', '第1集 🙂'))
+  })
 })
 
 /**

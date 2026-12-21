@@ -9,6 +9,7 @@ import { listFavorites } from '@/stores/favorites'
 import { pendingUpdateCount } from '@/stores/favUpdates'
 import { getWebdav } from '@/stores/prefs'
 import { getSyncStatus, onSyncStatus, type SyncStatus } from '@/stores/sync'
+import { fetchCacheTasks } from '@/api/library'
 import { beginWindowDrag, toggleMaximizeOnDblClick } from '@/composables/useWindowDrag'
 import { isDesktopShell } from '@/compat/shell'
 import WindowControls from './WindowControls.vue'
@@ -143,6 +144,48 @@ function onFavUpdatesChanged() {
   favoriteUpdates.value = pendingUpdateCount()
 }
 
+// ---------------------------------------------------------------- 全局下载入口
+/**
+ * 顶栏下载状态：所有页面都能看到是否有集在下载/待续，点一下进「片库 → 我的缓存」。
+ * 真正下载队列在后端；这里只轻量轮询 /api/cache/tasks（本地接口），有进行中任务时
+ * 3 秒刷新，空闲 15 秒刷新，页面不可见时跳过请求。
+ */
+const dlRunning = ref(0)
+const dlPending = ref(0)
+let dlTimer: number | undefined
+async function refreshDownloadState() {
+  try {
+    if (!store.online || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+      return
+    }
+    const r = await fetchCacheTasks()
+    const items = r.items || []
+    dlRunning.value = items.filter((t) => t.state === 'running').length
+    dlPending.value = items.filter(
+      (t) => t.state === 'running' || t.state === 'paused' || t.state === 'idle' || t.state === 'failed',
+    ).length
+  } catch {
+    /* 后端不可达时保持上次状态，不影响顶栏其它功能 */
+  }
+}
+function scheduleDownloadPoll() {
+  window.clearTimeout(dlTimer)
+  dlTimer = window.setTimeout(async () => {
+    await refreshDownloadState()
+    scheduleDownloadPoll()
+  }, dlRunning.value > 0 ? 3000 : 15000)
+}
+function onCacheChanged() {
+  void refreshDownloadState().finally(scheduleDownloadPoll)
+}
+const downloadLabel = computed(() => {
+  if (dlRunning.value > 0) return `下载中 ${dlRunning.value}`
+  return dlPending.value > 0 ? `下载 ${dlPending.value}` : ''
+})
+function goDownloads() {
+  void router.push({ name: 'library', query: { tab: 'cache' } })
+}
+
 // ---------------------------------------------------------------- 同步状态
 
 const syncStatus = ref<SyncStatus>(getSyncStatus())
@@ -270,6 +313,9 @@ onMounted(() => {
   document.addEventListener('keydown', onDocKey)
   document.addEventListener('click', onDocClick)
   document.addEventListener('scroll', onDocScroll, { capture: true, passive: true })
+  window.addEventListener('meow:cache-changed', onCacheChanged)
+  document.addEventListener('visibilitychange', onCacheVisible)
+  void refreshDownloadState().finally(scheduleDownloadPoll)
 })
 onBeforeUnmount(() => {
   offSync?.()
@@ -279,7 +325,13 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onDocKey)
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('scroll', onDocScroll, { capture: true } as EventListenerOptions)
+  window.removeEventListener('meow:cache-changed', onCacheChanged)
+  document.removeEventListener('visibilitychange', onCacheVisible)
+  if (dlTimer !== undefined) window.clearTimeout(dlTimer)
 })
+function onCacheVisible() {
+  if (document.visibilityState === 'visible') onCacheChanged()
+}
 
 function onOpenSites() {
   showMore.value = false
@@ -553,6 +605,20 @@ function pickSite(key: string) {
     >
       <!-- 设置：md+ 显示（<768 由底部标签栏和「更多」菜单承担）。
            横屏触屏（<900）由 .nav-label 只留齿轮图标，给源下拉让宽度。 -->
+      <!-- 全局下载入口：有任何下载任务时出现在顶栏，点一下进「我的缓存」 -->
+      <button
+        v-if="downloadLabel"
+        type="button"
+        class="hidden shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-accent transition hover:bg-card-hover sm:flex"
+        :title="`下载任务：${dlRunning} 个进行中，共 ${dlPending} 个未完成`"
+        @click="goDownloads"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span class="nav-label">{{ downloadLabel }}</span>
+      </button>
+
       <RouterLink
         to="/settings"
         class="hidden shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink md:flex"

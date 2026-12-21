@@ -28,6 +28,7 @@ import {
 } from '@/api/library'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import { confirmDialog } from '@/composables/useConfirm'
+import { listHistory } from '@/stores/history'
 
 /** true 时作为片库页的内嵌分区渲染（标题降级） */
 withDefaults(defineProps<{ compact?: boolean }>(), { compact: false })
@@ -118,10 +119,13 @@ const pendingList = computed(() => {
  * 再逐集 submit 到固定 2 路池），对它调 resume 会新起线程直接开跑、绕过队列。
  * running 的提交上去也只会原样返回，没必要算进按钮的可用性。
  */
-const resumableCount = computed(() => pendingList.value.filter((t) => t.state === 'failed').length)
+const resumableCount = computed(
+  () => pendingList.value.filter((t) => t.state === 'failed' || t.state === 'paused').length,
+)
 
 function batchStateText(b: BatchStatus): string {
   if (b.state === 'running') return `下载中 ${b.done}/${b.total}`
+  if (b.state === 'paused') return `已暂停 ${b.done}/${b.total}`
   if (b.state === 'done') return `已完成 ${b.total} 集`
   if (b.state === 'partial') return `部分失败：成功 ${b.done} / 失败 ${b.failed}`
   return `失败 ${b.failed} 集`
@@ -129,13 +133,19 @@ function batchStateText(b: BatchStatus): string {
 
 function batchStateClass(b: BatchStatus): string {
   if (b.state === 'running') return 'bg-accent/15 text-accent'
+  if (b.state === 'paused') return 'bg-warn/15 text-warn'
   if (b.state === 'done') return 'bg-ok/15 text-ok'
   if (b.state === 'partial') return 'bg-warn/15 text-warn'
   return 'bg-hot/15 text-hot'
 }
 
+function batchResumableCount(b: BatchStatus): number {
+  return b.items.filter((it) => it.state === 'failed' || it.state === 'paused').length
+}
+
 function itemStateText(it: { state: string; percent?: number; error?: string }): string {
   if (it.state === 'done') return '已完成'
+  if (it.state === 'paused') return `已暂停 ${it.percent || 0}%`
   if (it.state === 'running') return `下载中 ${it.percent || 0}%`
   if (it.state === 'failed') return it.error ? `失败：${it.error}` : '失败'
   if (it.state === 'canceled') return '已取消'
@@ -145,6 +155,7 @@ function itemStateText(it: { state: string; percent?: number; error?: string }):
 function itemStateClass(it: { state: string }): string {
   if (it.state === 'done') return 'text-ok'
   if (it.state === 'running') return 'text-accent'
+  if (it.state === 'paused') return 'text-warn'
   if (it.state === 'failed') return 'text-hot'
   return 'text-ink-3'
 }
@@ -227,10 +238,23 @@ function schedulePoll() {
       for (const b of updated) if (b) byId.set(b.batch, b)
       batches.value = batches.value.map((b) => byId.get(b.batch) || b)
     }
-    // 批次推进时，可播列表与未完成任务都会变，顺手刷一次（失败不打断）
+    // 批次推进时，可播列表、正在打开的详情层与未完成任务都会变，顺手刷一次（失败不打断）。
+    // 原来只刷了 totalBytes：海报墙的集数角标、详情层的百分比/可播状态全停在旧值，
+    // 用户必须手动点「刷新」才能看到下载完。
     try {
-      const r = await listCache()
-      if (r.ok) totalBytes.value = r.totalBytes || 0
+      const [g, r] = await Promise.all([listCacheGrouped(), listCache()])
+      if (g.ok) {
+        vods.value = g.items || []
+        totalBytes.value = g.totalBytes || r.totalBytes || totalBytes.value
+        if (openedVod.value) {
+          const again = vods.value.find(
+            (v) => v.site === openedVod.value!.site && v.vodId === openedVod.value!.vodId,
+          )
+          openedVod.value = again || null
+        }
+      } else if (r.ok) {
+        totalBytes.value = r.totalBytes || totalBytes.value
+      }
     } catch {
       /* 同上 */
     }
@@ -269,16 +293,24 @@ function play(t: CacheTask) {
 function playEpisode(v: CachedVod, epId: string) {
   const ep = v.eps.find((e) => e.id === epId)
   if (!ep) return
+  // 离线选集/自动连播需要把「可播缓存集」列表一起带进播放页：
+  // 断网时 ensurePlaylist 调 fetchDetail 必然失败，播放页自己的 playlist 会是空的，
+  // 每换一集都得退回缓存详情手动点。url 用缓存任务 id，播放页按集名算缓存 id 命中。
+  const list = playableEps(v).map((e) => ({ name: e.ep || '', url: e.id }))
   void router.push({
     name: 'play',
     params: { site: v.site },
     query: {
-      // 缓存时 name 存的是"剧名 第N集"，播放页要用它算弹幕的剧名
-      name: ep.name || v.name,
+      // name 用聚合后的纯剧名，避免把"第N集"混进弹幕标题搜索
+      name: v.name || ep.name || '',
       ep: ep.ep || '',
       vod: v.vodId || '',
       flag: '',
-      id: '',
+      id: ep.id || '',
+      year: v.year || undefined,
+      area: v.area || undefined,
+      pic: v.posterLocal || v.poster || undefined,
+      list: list.length ? JSON.stringify(list) : undefined,
     },
   })
 }
@@ -300,7 +332,11 @@ function playFirst(v: CachedVod) {
     selEp.value = v.eps[0]?.id || ''
     return
   }
-  playEpisode(v, list[0].id)
+  // 「继续观看」应该接着上次看的那一集，而不是永远从第一集开始。
+  // 历史里记的是最近观看集名，能在缓存里找到就播它；找不到再退回第一集可播。
+  const hist = listHistory().find((h) => h.site === v.site && h.vod_id === v.vodId)
+  const recent = hist?.ep ? list.find((e) => e.ep === hist.ep) : undefined
+  playEpisode(v, (recent || list[0]).id)
 }
 
 /**
@@ -350,6 +386,18 @@ function runningEps(v: CachedVod) {
   return v.eps.filter((e) => e.state === 'running')
 }
 
+/**
+ * 还在下载链路里的集：正在下载 + 排队中。暂停必须一起停排队项，
+ * 否则当前集结束后池槽位会自动拉起后面的集，表现为"怎么都停不下来"。
+ */
+function pendingEps(v: CachedVod) {
+  return v.eps.filter((e) => e.state === 'running' || e.state === 'idle')
+}
+
+function pendingBatchItems(b: BatchStatus) {
+  return b.items.filter((it) => it.state === 'running' || it.state === 'idle')
+}
+
 function epStateText(e: CachedEpisode): string {
   if (e.state === 'running') return `下载中 ${e.percent || 0}%`
   if (e.state === 'paused') return `已暂停 ${e.percent || 0}%`
@@ -368,6 +416,13 @@ function epStateClass(e: CachedEpisode): string {
 
 function epTitle(e: CachedEpisode): string {
   return `第 ${e.ep || '?'} 集 · ${epStateText(e)}` + (e.playable ? ' · 点击播放' : '')
+}
+
+function epDanmakuText(e: CachedEpisode): string {
+  if (e.state !== 'done') return ''
+  if (!e.danmakuCached) return '弹幕未缓存'
+  if ((e.danmakuCount || 0) > 0) return `弹幕 ${e.danmakuCount} 条`
+  return '弹幕已缓存（暂无弹幕）'
 }
 
 /**
@@ -401,6 +456,7 @@ async function control(action: 'pause' | 'cancel' | 'delete', ids: string[], key
   ctrlBusy.value = { ...ctrlBusy.value, [key]: true }
   try {
     await controlCache(action, ids)
+    window.dispatchEvent(new Event('meow:cache-changed'))
     await refresh(true)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -423,19 +479,34 @@ async function deleteEp(e: CachedEpisode) {
   if (selEp.value === e.id) selEp.value = ''
 }
 
-/** 暂停这部剧里所有正在跑的集。 */
+/** 暂停这部剧里正在下载和排队中的集。 */
 async function pauseVod(v: CachedVod) {
-  const ids = runningEps(v).map((e) => e.id)
+  const ids = pendingEps(v).map((e) => e.id)
   if (!ids.length) return
   await control('pause', ids, 'vod:' + v.site + '|' + v.vodId)
+}
+
+/** 暂停全部正在下载和排队中的集（出门/登机前一键停流量）。 */
+async function pauseAllRunning() {
+  const ids = shownVods.value.flatMap((v) =>
+    pendingEps(v).map((e) => e.id),
+  )
+  if (!ids.length) return
+  await control('pause', ids, 'all')
+}
+
+/** 暂停一个整季批次里正在下载和排队中的集。 */
+async function pauseBatch(b: BatchStatus) {
+  const ids = pendingBatchItems(b).map((it) => it.id)
+  if (!ids.length) return
+  await control('pause', ids, 'batch:' + b.batch)
 }
 
 /**
  * 续传单集。
  *
- * ★ 走 resumeCacheTasks 而不是 control：失败任务要的是"从第一个缺失分片重跑"，
- *   那不是暂停/取消/删除三种控制语义之一。idle（批次排队占位）不能续传 ——
- *   会绕过整季 2 路队列直接开跑，所以按钮只在 failed 时出现。
+ * ★ 走 resumeCacheTasks：失败任务要的是"从第一个缺失分片重跑"，
+ *   排队暂停的任务由后端重新入批次并发池，不能绕过整季 2 路队列直接开跑。
  */
 async function resumeEp(e: CachedEpisode) {
   resuming.value = e.id
@@ -457,9 +528,9 @@ function activeEps(v: CachedVod) {
   return v.eps.filter((e) => e.state === 'running' || e.state === 'paused')
 }
 
-/** 有下载活动的剧数量（决定「下载中 N 集」角标）。 */
+/** 有下载活动的剧数量（正在下载 + 排队中，决定「下载中 N 集」角标和一键暂停）。 */
 const activeCount = computed(() =>
-  shownVods.value.reduce((n, v) => n + activeEps(v).length, 0),
+  shownVods.value.reduce((n, v) => n + pendingEps(v).length, 0),
 )
 
 /**
@@ -641,13 +712,13 @@ async function saveToDevice(t: CacheTask) {
  * 续传粒度是**分片**：后端在下载每个分片前检查文件存在且非空就跳过，
  * 所以这里不需要告诉它"从第几片开始"。
  *
- * ★ 只提交 state=failed 的：`idle` 是批次里"还没轮到"的排队占位，
- *   对它调 resume 会走 `VideoCache.start` 新建线程直接开跑，
- *   绕过整季固定 2 路队列（20 集会瞬间变成 20 条连接打同一源站）。
- *   running 的提交上去也是原样返回，没必要。
+ * ★ 只提交 failed/paused：running 提交上去原样返回；排队暂停的任务
+ *   后端会重新进批次固定并发池，失败任务则从第一个缺失分片重跑。
  */
 async function resumeAll() {
-  const ids = pendingList.value.filter((t) => t.state === 'failed').map((t) => t.id)
+  const ids = pendingList.value
+    .filter((t) => t.state === 'failed' || t.state === 'paused')
+    .map((t) => t.id)
   if (!ids.length) return
   resuming.value = '*'
   resumeMsg.value = ''
@@ -689,7 +760,9 @@ async function resumeOne(t: UnfinishedTask) {
  * 重试它们才是用户想要的；把整季重新入队等于白打一遍已经下好的集。
  */
 async function resumeBatchFailed(b: BatchStatus) {
-  const ids = b.items.filter((it) => it.state === 'failed').map((it) => it.id)
+  const ids = b.items
+    .filter((it) => it.state === 'failed' || it.state === 'paused')
+    .map((it) => it.id)
   if (!ids.length) return
   resuming.value = b.batch
   resumeMsg.value = ''
@@ -817,12 +890,12 @@ onBeforeUnmount(() => {
               继续观看
             </button>
             <button
-              v-if="runningEps(openedVod).length"
+              v-if="pendingEps(openedVod).length"
               class="rounded-lg bg-card px-4 py-2.5 text-sm text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
               :disabled="!!ctrlBusy['vod:' + openedVod.site + '|' + openedVod.vodId]"
               @click="pauseVod(openedVod)"
             >
-              暂停下载（{{ runningEps(openedVod).length }}）
+              暂停下载（{{ pendingEps(openedVod).length }}）
             </button>
             <!-- 存到 U 盘只在 TV 出现：那是脱离后端的唯一手段 -->
             <button
@@ -912,9 +985,10 @@ onBeforeUnmount(() => {
       >
         <span class="text-xs text-ink-2">第 {{ selEpObj.ep || '?' }} 集</span>
         <span class="text-[11px]" :class="epStateClass(selEpObj)">{{ epStateText(selEpObj) }}</span>
+        <span v-if="epDanmakuText(selEpObj)" class="text-[11px] text-ink-3">{{ epDanmakuText(selEpObj) }}</span>
         <span class="min-w-0 flex-1" />
         <button
-          v-if="selEpObj.state === 'failed'"
+          v-if="selEpObj.state === 'failed' || selEpObj.state === 'paused'"
           class="rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-accent/15 hover:text-accent disabled:opacity-40"
           :disabled="!!resuming"
           @click="resumeEp(selEpObj)"
@@ -922,7 +996,7 @@ onBeforeUnmount(() => {
           {{ resuming === selEpObj.id ? '提交中…' : '继续下载' }}
         </button>
         <button
-          v-if="selEpObj.state === 'running' || selEpObj.state === 'paused'"
+          v-if="selEpObj.state === 'running' || selEpObj.state === 'idle'"
           class="rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
           :disabled="!!ctrlBusy[selEpObj.id]"
           @click="control('pause', [selEpObj.id], selEpObj.id)"
@@ -930,7 +1004,7 @@ onBeforeUnmount(() => {
           暂停
         </button>
         <button
-          v-if="selEpObj.state === 'running' || selEpObj.state === 'paused'"
+          v-if="selEpObj.state === 'running' || selEpObj.state === 'paused' || selEpObj.state === 'idle'"
           class="rounded-md px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
           :disabled="!!ctrlBusy[selEpObj.id]"
           @click="control('cancel', [selEpObj.id], selEpObj.id)"
@@ -964,6 +1038,14 @@ onBeforeUnmount(() => {
       >
         下载中 {{ activeCount }} 集
       </span>
+      <button
+        v-if="activeCount"
+        class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+        :disabled="!!ctrlBusy['all']"
+        @click="pauseAllRunning"
+      >
+        {{ ctrlBusy['all'] ? '暂停中…' : '全部暂停' }}
+      </button>
       <span
         v-if="quotaBytes && totalBytes > quotaBytes * 0.9"
         class="rounded-full bg-hot/15 px-2 py-0.5 text-[11px] text-hot"
@@ -1060,14 +1142,22 @@ onBeforeUnmount(() => {
                 {{ batchStateText(b) }}
               </span>
               <span v-if="b.bytes" class="text-[11px] text-ink-3">{{ fmtSize(b.bytes) }}</span>
+              <button
+                v-if="pendingBatchItems(b).length"
+                class="shrink-0 rounded-md bg-card-hover px-2 py-0.5 text-[11px] transition hover:bg-card-hover hover:text-ink-2 disabled:opacity-40"
+                :disabled="!!resuming || !!ctrlBusy['batch:' + b.batch]"
+                @click="pauseBatch(b)"
+              >
+                暂停下载（{{ pendingBatchItems(b).length }}）
+              </button>
               <!-- 失败集单独给一个重试入口：整批重来会把已下好的集也重下一遍 -->
               <button
-                v-if="b.failed > 0"
+                v-if="batchResumableCount(b) > 0"
                 class="shrink-0 rounded-md bg-card-hover px-2 py-0.5 text-[11px] transition hover:bg-accent/20 hover:text-accent disabled:opacity-40"
                 :disabled="!!resuming"
                 @click="resumeBatchFailed(b)"
               >
-                {{ resuming === b.batch ? '提交中…' : `重试失败 ${b.failed} 集` }}
+                {{ resuming === b.batch ? '提交中…' : `继续下载 ${batchResumableCount(b)} 集` }}
               </button>
             </div>
             <div class="mt-2 h-1 overflow-hidden rounded-full bg-card-hover">
@@ -1084,7 +1174,7 @@ onBeforeUnmount(() => {
                   {{ itemStateText(it) }}
                 </span>
                 <span class="shrink-0 text-ink-3">
-                  <template v-if="it.total">{{ it.done }}/{{ it.total }} 片</template>
+                  <template v-if="(it.kind === 'hls' || !it.kind) && it.total">{{ it.done }}/{{ it.total }} 片</template>
                 </span>
                 <span v-if="it.bytes" class="shrink-0 text-ink-3">{{ fmtSize(it.bytes) }}</span>
               </li>
@@ -1101,7 +1191,7 @@ onBeforeUnmount(() => {
           <button
             class="ml-auto rounded-md bg-accent px-3 py-1 text-[11px] font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
             :disabled="!!resuming || !resumableCount"
-            :title="resumableCount ? '' : '没有失败的任务可续传；排队中的会自动轮到'"
+            :title="resumableCount ? '' : '没有失败或暂停的任务可续传；排队中的会自动轮到'"
             @click="resumeAll"
           >
             {{ resuming === '*' ? '提交中…' : `全部继续下载${resumableCount ? `（${resumableCount}）` : ''}` }}
@@ -1127,20 +1217,35 @@ onBeforeUnmount(() => {
                   ? t.error || '失败'
                   : t.state === 'idle'
                     ? '排队中'
-                    : `下载中 ${t.percent || 0}%`
+                    : t.state === 'paused'
+                      ? `已暂停 ${t.percent || 0}%`
+                      : `下载中 ${t.percent || 0}%`
               }}
             </span>
             <span v-if="t.hasSegments" class="shrink-0 text-[11px] text-ink-3">
               已有 {{ t.done || 0 }} 片可复用
             </span>
-            <!--
-              idle 是批次里"还没轮到"的排队占位，不能对它调 resume：
-              那会新建线程直接开跑、绕过整季 2 路队列。让它自己排到就行。
-            -->
+            <!-- 排队中也可以暂停/取消；后端恢复排队任务时会重新进批次并发池，不会绕过队列。 -->
             <button
-              v-if="t.state !== 'idle'"
+              v-if="t.state === 'running' || t.state === 'idle'"
+              class="shrink-0 rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+              :disabled="!!ctrlBusy[t.id]"
+              @click="control('pause', [t.id], t.id)"
+            >
+              暂停
+            </button>
+            <button
+              v-if="t.state === 'running' || t.state === 'paused' || t.state === 'idle'"
+              class="shrink-0 rounded-md px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+              :disabled="!!ctrlBusy[t.id]"
+              @click="control('cancel', [t.id], t.id)"
+            >
+              取消
+            </button>
+            <button
+              v-if="t.state === 'failed' || t.state === 'paused'"
               class="shrink-0 rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-accent/20 hover:text-accent disabled:opacity-40"
-              :disabled="!!resuming || t.state === 'running'"
+              :disabled="!!resuming"
               @click="resumeOne(t)"
             >
               {{ resuming === t.id ? '提交中…' : '继续下载' }}
@@ -1162,7 +1267,7 @@ onBeforeUnmount(() => {
         <p class="text-sm text-ink-2">还没有缓存任何片子。</p>
         <p class="mt-2 text-xs text-ink-3">
           在播放页点底栏「更多」→「缓存本集」，或在详情页点「缓存整季」，下完后会出现在这里。
-          缓存会把**视频分片、海报、剧名**一起存到后端数据目录，断网也能看。
+          缓存会把视频、海报、剧名和这一集的弹幕一起存到后端数据目录，断网也能看。
         </p>
       </div>
 

@@ -346,11 +346,14 @@ html[data-legacy-css='1'] .skeleton.aspect-\[2\/3\] {
     height: 10.5rem !important; /* sm:w-28 = 7rem × 3/2 */
   }
 }
-/* TV 档覆盖 sm 档：tokens.css 把海报宽度改成 6rem（§「TV/投影仪压缩档」） */
-html[data-tv='1'][data-legacy-css='1'] .hero-poster {
-  height: 9rem !important; /* 6rem × 3/2 */
+/* TV 档覆盖 sm 档：tokens.css 把海报宽度改成 6rem（§「TV/投影仪压缩档」）.
+   仅横屏生效：竖屏 TV 壳沿用上面 Web 的 w-20 / sm:w-28 档，否则高度和宽度错位。 */
+@media (orientation: landscape) {
+  html[data-tv='1'][data-legacy-css='1'] .hero-poster {
+    height: 9rem !important; /* 6rem × 3/2 */
+  }
 }
-@media (max-height: 600px) {
+@media (orientation: landscape) and (max-height: 600px) {
   /* 投影仪档：tokens.css 把宽度压到 4.5rem */
   html[data-tv='1'][data-legacy-css='1'] .hero-poster {
     height: 6.75rem !important;

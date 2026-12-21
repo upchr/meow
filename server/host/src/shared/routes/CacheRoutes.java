@@ -143,12 +143,15 @@ public final class CacheRoutes {
         String body = Api.read(ex.getRequestBody());
         JSONObject in = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
 
-        // 批量下载：{"items":[{site,vodId,ep,name,url}, ...]}
-        // 一次请求起整季，避免前端循环发 N 次（每集一个 HTTP 往返，还要自己排队）。
+        // 批量下载（旧兼容分支）：{"items":[{site,vodId,ep,name,url}, ...]}
+        // 保留旧响应结构，但任务必须归到批次固定并发池：过去这里直接 start，
+        // 整季 20 集 = 20 条任务同时开跑（每集再 4 路分片），会绕过 /api/cache/batch
+        // 的全局 2 路队列并触发源站 429/断流。
         JSONArray batch = in.optJSONArray("items");
         if (batch != null) {
             JSONArray started = new JSONArray();
             JSONArray skipped = new JSONArray();
+            Map<String, JSONObject> groups = new java.util.LinkedHashMap<>();
             for (int i = 0; i < batch.length(); i++) {
                 JSONObject it = batch.optJSONObject(i);
                 if (it == null) continue;
@@ -161,17 +164,47 @@ public final class CacheRoutes {
                     skipped.put(new JSONObject().put("ep", e).put("reason", "缺少 site/vodId/url"));
                     continue;
                 }
-                if (!core.UrlSafety.isSafeMediaUrl(u)
-                        && !Boolean.getBoolean("meow.test.allowLoopbackCache")) {
+                if (!isAllowedSource(u)) {
                     skipped.put(new JSONObject().put("ep", e).put("reason", "地址不被允许"));
                     continue;
                 }
+                JSONObject item = new JSONObject();
+                item.put("ep", e);
+                item.put("name", n);
+                item.put("url", normalizeSource(u));
+                JSONObject mm = core.VideoCache.metaOf(it);
+                java.util.Iterator<String> mk = mm.keys();
+                while (mk.hasNext()) {
+                    String k = mk.next();
+                    item.put(k, mm.optString(k, ""));
+                }
+                String key = s + "\u0001" + v;
+                JSONObject g = groups.get(key);
+                if (g == null) {
+                    g = new JSONObject();
+                    g.put("site", s);
+                    g.put("vodId", v);
+                    g.put("items", new JSONArray());
+                    groups.put(key, g);
+                }
+                g.getJSONArray("items").put(item);
+            }
+            for (JSONObject g : groups.values()) {
                 try {
-                    core.VideoCache.Task t = core.VideoCache.start(s, v, e, n, u);
-                    started.put(cacheJson(t));
+                    List<JSONObject> list = new ArrayList<>();
+                    JSONArray arr = g.getJSONArray("items");
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        if (o != null) list.add(o);
+                    }
+                    core.VideoCache.Batch b = core.VideoCache.startBatch(
+                            g.optString("site", ""), g.optString("vodId", ""), list);
+                    for (String tid : b.ids) {
+                        core.VideoCache.Task t = core.VideoCache.status(tid);
+                        if (t != null) started.put(cacheJson(t));
+                    }
                 } catch (Exception be) {
-                    skipped.put(new JSONObject().put("ep", e)
-                            .put("reason", String.valueOf(be.getMessage())));
+                    skipped.put(new JSONObject().put("reason", String.valueOf(be.getMessage())));
                 }
             }
             Api.sendJson(ex, 200, new JSONObject().put("ok", true)
@@ -194,20 +227,12 @@ public final class CacheRoutes {
         // 缓存源可以是任意在线地址，与 /api/proxy/stream 同样必须挡内网。
         // 例外只有测试：本机假 HLS 服务在 127.0.0.1 上，用系统属性显式放开，
         // 默认关闭且不读 policy（用户配置里改不到，避免变成"一键关掉 SSRF"）。
-        if (!core.UrlSafety.isSafeMediaUrl(url)
-                && !Boolean.getBoolean("meow.test.allowLoopbackCache")) {
+        if (!isAllowedSource(url)) {
             Api.sendJson(ex, 403, "{\"code\":-1,\"msg\":\"url not allowed\"}");
             return;
         }
-        /*
-         * 展示元数据随缓存请求一起带过来（前端从详情页取，那时一定联网）。
-         * 只挑这几个键，不要把整个详情 JSON 塞进任务表。
-         */
-        JSONObject meta = new JSONObject();
-        for (String k : new String[]{"poster", "vodName", "vodYear", "vodArea", "vodRemarks"}) {
-            String v = Api.trimToEmpty(in.optString(k, ""));
-            if (!v.isEmpty()) meta.put(k, v);
-        }
+        url = normalizeSource(url);
+        JSONObject meta = core.VideoCache.metaOf(in);
         core.VideoCache.Task t = core.VideoCache.start(site, vodId, ep, name, url, "", meta);
         Api.sendJson(ex, 200, cacheJson(t).toString());
     }
@@ -218,10 +243,10 @@ public final class CacheRoutes {
      * <br>返回：{@code {"ok":true,"batch":"b...","ids":[...],"count":n,
      * "skipped":[{ep,reason}],"items":[{id,ep,state}]}}
      *
-     * <p><b>为什么用 /api/cache/batch 而不是复用 /api/cache 的 items 分支</b>：
-     * 旧分支是一次性把所有集同时 start（每集再 4 路分片），整季 20 集就是
-     * 80 条并发连接打同一个源站，实测会拿到 429 与断流；新端点走全局 2 路
-     * 队列，一集下完再起下一集。旧分支保留是为了不破坏已发布的前端。
+     * <p><b>为什么单独端点</b>：旧 `POST /api/cache` 的 items 分支过去会一次性
+     * 把所有集同时 start（每集再 4 路分片），整季 20 集就是 80 条并发连接打
+     * 同一个源站，实测会拿到 429 与断流；新端点走全局 2 路队列，一集下完再起
+     * 下一集。旧分支保留响应结构兼容老前端，但内部已统一转到批次并发池。
      *
      * <p>每个 item 的校验失败（缺 url、地址不安全）都进 {@code skipped}，
      * 不中断整批——整季里有一集地址是广告位是常态。
@@ -252,15 +277,26 @@ public final class CacheRoutes {
                 continue;
             }
             // 与单集下载同一道 SSRF 校验：批量不能成为绕过它的口子
-            if (!core.UrlSafety.isSafeMediaUrl(url)
-                    && !Boolean.getBoolean("meow.test.allowLoopbackCache")) {
+            if (!isAllowedSource(url)) {
                 skipped.put(new JSONObject().put("ep", ep).put("reason", "地址不被允许"));
                 continue;
+            }
+            JSONObject shared = core.VideoCache.metaOf(in);
+            JSONObject mm = core.VideoCache.metaOf(it);
+            java.util.Iterator<String> sk = shared.keys();
+            while (sk.hasNext()) {
+                String k = sk.next();
+                if (mm.optString(k, "").isEmpty()) mm.put(k, shared.optString(k, ""));
             }
             JSONObject ok = new JSONObject();
             ok.put("ep", ep);
             ok.put("name", Api.trimToEmpty(it.optString("name", "")));
-            ok.put("url", url);
+            ok.put("url", normalizeSource(url));
+            java.util.Iterator<String> mk = mm.keys();
+            while (mk.hasNext()) {
+                String k = mk.next();
+                ok.put(k, mm.optString(k, ""));
+            }
             accepted.add(ok);
         }
         if (accepted.isEmpty()) {
@@ -408,6 +444,45 @@ public final class CacheRoutes {
             Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"缺少 id\"}");
             return;
         }
+        // 单文件直链缓存（MP4 等）：原样流出，无需 ffmpeg 合并
+        java.nio.file.Path media = core.VideoCache.mediaFileOf(id);
+        if (media != null) {
+            String blockedM = exportBlockReason(id);
+            if (blockedM != null) {
+                Api.sendJson(ex, 409, new JSONObject().put("code", -1).put("msg", blockedM).toString());
+                return;
+            }
+            String mime = "video/mp4";
+            JSONObject meta = core.VideoCache.meta(id);
+            if (meta != null && !meta.optString("mime", "").isEmpty()) {
+                mime = meta.optString("mime", "video/mp4");
+            }
+            String ext = media.getFileName().toString();
+            int dot = ext.lastIndexOf('.');
+            ext = dot >= 0 ? ext.substring(dot) : ".mp4";
+            long len = java.nio.file.Files.size(media);
+            Headers hf = ex.getResponseHeaders();
+            Api.cors(ex);
+            hf.set("X-Meow-Export-Format", ext.startsWith(".") ? ext.substring(1) : ext);
+            hf.set("Content-Disposition", contentDisposition(exportFileName(id) + ext));
+            hf.set("Content-Type", mime);
+            hf.set("Content-Length", String.valueOf(len));
+            ex.sendResponseHeaders(200, len);
+            try (OutputStream os = ex.getResponseBody();
+                 InputStream in = java.nio.file.Files.newInputStream(media)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+            }
+            ex.close();
+            return;
+        }
+        VideoCache.Task dashSt = core.VideoCache.status(id);
+        if (dashSt != null && "dash".equals(dashSt.kind)) {
+            Api.sendJson(ex, 409, new JSONObject().put("code", -1)
+                    .put("msg", "DASH 缓存暂不支持导出为单个文件，可直接离线播放").toString());
+            return;
+        }
         java.util.List<java.nio.file.Path> segs = core.VideoCache.segments(id);
         if (segs.isEmpty()) {
             Api.sendJson(ex, 404, "{\"code\":-1,\"msg\":\"这一集还没有缓存分片；先下载完成再导出\"}");
@@ -508,6 +583,42 @@ public final class CacheRoutes {
             Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"缺少 id 或 dir\"}");
             return;
         }
+        // 单文件直链缓存（MP4 等）：直接复制到目标目录，不走 ffmpeg 合并
+        java.nio.file.Path mediaTo = core.VideoCache.mediaFileOf(id);
+        if (mediaTo != null) {
+            String blockedM = exportBlockReason(id);
+            if (blockedM != null) {
+                Api.sendJson(ex, 409, new JSONObject().put("code", -1).put("msg", blockedM).toString());
+                return;
+            }
+            java.nio.file.Path td = java.nio.file.Paths.get(dir);
+            try {
+                java.nio.file.Files.createDirectories(td);
+            } catch (Exception e) {
+                Api.sendJson(ex, 400, new JSONObject().put("code", -1)
+                        .put("msg", "目标目录不可用：" + e.getMessage()).toString());
+                return;
+            }
+            String rawM = Api.trimToEmpty(b.optString("name", ""));
+            String baseM = rawM.isEmpty() ? exportFileName(id) : rawM;
+            String fname = mediaTo.getFileName().toString();
+            int dotM = fname.lastIndexOf('.');
+            String extM = dotM >= 0 ? fname.substring(dotM) : ".mp4";
+            java.nio.file.Path targetM = uniqueTarget(td, baseM, extM);
+            java.nio.file.Files.copy(mediaTo, targetM,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Api.sendJson(ex, 200, new JSONObject().put("ok", true)
+                    .put("path", targetM.toString())
+                    .put("format", extM.startsWith(".") ? extM.substring(1) : extM)
+                    .put("bytes", java.nio.file.Files.size(targetM)).toString());
+            return;
+        }
+        VideoCache.Task dashStTo = core.VideoCache.status(id);
+        if (dashStTo != null && "dash".equals(dashStTo.kind)) {
+            Api.sendJson(ex, 409, new JSONObject().put("code", -1)
+                    .put("msg", "DASH 缓存暂不支持导出为单个文件，可直接离线播放").toString());
+            return;
+        }
         java.util.List<java.nio.file.Path> segs = core.VideoCache.segments(id);
         if (segs.isEmpty()) {
             Api.sendJson(ex, 404, "{\"code\":-1,\"msg\":\"这一集还没有缓存分片；先下载完成再导出\"}");
@@ -579,9 +690,10 @@ public final class CacheRoutes {
             MERGING.remove(id, startedAt);
         }
         core.VideoCache.Task t = core.VideoCache.status(id);
-        if (t != null && "running".equals(t.state)) {
+        if (t != null && ("running".equals(t.state) || "paused".equals(t.state)
+                || "idle".equals(t.state))) {
             // 半集分片也能合成文件，但内容不完整——比直接报错更糟的是"看起来导出成功"
-            return "这一集还在下载中（" + t.done + "/" + t.total + " 片），下完再导出";
+            return "这一集还在下载中，下完再导出";
         }
         return null;
     }
@@ -757,45 +869,102 @@ public final class CacheRoutes {
             Api.sendJson(ex, 404, "{\"code\":-1,\"msg\":\"not cached\"}");
             return;
         }
-        // 只在取清单时刷新访问时间：一集有几十上百个分片，每个都写一次 meta
-        // 会把磁盘打满，而"这一集在被用"这个信息取清单就够表达了。
-        if (file.endsWith(".m3u8")) {
+        // 只在取清单/单文件本体时刷新访问时间：一集有几十上百个分片，每个都写一次
+        // meta 会把磁盘打满，而"这一集在被用"这个信息取清单就够表达了。
+        if (file.endsWith(".m3u8") || file.startsWith("media.")) {
             core.VideoCache.touch(id);
         }
-        byte[] data = java.nio.file.Files.readAllBytes(p);
+        String mime;
+        if (file.endsWith(".m3u8")) mime = "application/vnd.apple.mpegurl";
+        else if (file.endsWith(".ts")) mime = "video/mp2t";
+        else if (file.endsWith(".mp4") || file.endsWith(".m4v")) mime = "video/mp4";
+        else if (file.endsWith(".mpd")) mime = "application/dash+xml";
+        else if (file.endsWith(".webm")) mime = "video/webm";
+        else if (file.endsWith(".mkv")) mime = "video/x-matroska";
+        else if (file.endsWith(".mov")) mime = "video/quicktime";
+        else if (file.endsWith(".m4s")) mime = "video/iso.segment";
+        else if (file.endsWith(".key")) mime = "application/octet-stream";
+        else {
+            String mm = "";
+            JSONObject meta = core.VideoCache.meta(id);
+            if (meta != null && file.equals(meta.optString("file", ""))) {
+                mm = meta.optString("mime", "");
+            }
+            mime = mm.isEmpty() ? "application/octet-stream" : mm;
+        }
+        long total = java.nio.file.Files.size(p);
         Headers out = ex.getResponseHeaders();
         Api.cors(ex);
-        out.set("Content-Type", file.endsWith(".m3u8")
-                ? "application/vnd.apple.mpegurl" : "video/mp2t");
+        out.set("Content-Type", mime);
         out.set("Accept-Ranges", "bytes");
         out.set("Cache-Control", "public, max-age=31536000, immutable");
-        // 本地文件也支持 Range：断网时进度条同样要能拖
+        // 本地文件也支持 Range：断网时进度条同样要能拖；大 MP4 必须流式，
+        // 不能 readAllBytes 把整部片塞进堆里（移动端会直接 OOM）。
+        long start = 0;
+        long end = total - 1;
+        boolean partial = false;
         String range = ex.getRequestHeaders().getFirst("Range");
-        if (range != null && range.startsWith("bytes=")) {
-            String spec = range.substring(6);
+        if (range != null && range.startsWith("bytes=") && total > 0) {
+            String spec = range.substring(6).trim();
+            int comma = spec.indexOf(',');
+            if (comma >= 0) spec = spec.substring(0, comma).trim();
             int dash = spec.indexOf('-');
-            if (dash > 0) {
-                try {
-                    long start = Long.parseLong(spec.substring(0, dash).trim());
-                    long end = dash + 1 < spec.length()
-                            ? Long.parseLong(spec.substring(dash + 1).trim())
-                            : data.length - 1;
-                    if (start >= 0 && start < data.length) {
-                        if (end >= data.length) end = data.length - 1;
-                        int len = (int) (end - start + 1);
-                        out.set("Content-Range", "bytes " + start + "-" + end + "/" + data.length);
-                        ex.sendResponseHeaders(206, len);
-                        ex.getResponseBody().write(data, (int) start, len);
-                        ex.close();
-                        return;
+            try {
+                if (dash == 0 && spec.length() > 1) {
+                    long suffix = Long.parseLong(spec.substring(1).trim());
+                    if (suffix > 0) {
+                        start = Math.max(0, total - suffix);
+                        end = total - 1;
+                        partial = true;
                     }
-                } catch (NumberFormatException ignored) {
-                    /* 落到整份返回 */
+                } else if (dash > 0) {
+                    long s = Long.parseLong(spec.substring(0, dash).trim());
+                    String er = spec.substring(dash + 1).trim();
+                    long e = er.isEmpty() ? total - 1 : Long.parseLong(er);
+                    if (s >= 0 && s < total) {
+                        if (e >= total) e = total - 1;
+                        if (e >= s) {
+                            start = s;
+                            end = e;
+                            partial = true;
+                        }
+                    }
                 }
+            } catch (NumberFormatException ignored) {
+                partial = false;
             }
         }
-        ex.sendResponseHeaders(200, data.length);
-        ex.getResponseBody().write(data);
+        long len = partial ? (end - start + 1) : total;
+        if (partial) {
+            out.set("Content-Range", "bytes " + start + "-" + end + "/" + total);
+            ex.sendResponseHeaders(206, len);
+        } else {
+            ex.sendResponseHeaders(200, total);
+        }
+        if ("HEAD".equalsIgnoreCase(ex.getRequestMethod())) {
+            ex.close();
+            return;
+        }
+        try (InputStream in = java.nio.file.Files.newInputStream(p);
+             OutputStream os = ex.getResponseBody()) {
+            long skip = start;
+            while (skip > 0) {
+                long s = in.skip(skip);
+                if (s <= 0) break;
+                skip -= s;
+            }
+            byte[] buf = new byte[64 * 1024];
+            long remain = len;
+            int n;
+            while (remain > 0
+                    && (n = in.read(buf, 0, (int) Math.min(buf.length, remain))) != -1) {
+                os.write(buf, 0, n);
+                remain -= n;
+            }
+            os.flush();
+        } catch (Exception ignored) {
+            /* 客户端中途断开（切集/拖进度）很常见，不当作服务端错误 */
+        }
         ex.close();
     }
 
@@ -826,7 +995,25 @@ public final class CacheRoutes {
         o.put("error", t.error);
         if (!t.batchId.isEmpty()) o.put("batchId", t.batchId);
         if (t.resumable) o.put("resumable", true);
-        if ("done".equals(t.state)) o.put("playlist", "/api/cache/" + t.id + "/playlist.m3u8");
+        if ("done".equals(t.state)) {
+            String mf = t.mediaFile == null ? "" : t.mediaFile;
+            o.put("playlist", "/api/cache/" + t.id + "/" + (mf.isEmpty() ? "playlist.m3u8" : mf));
+        }
+        o.put("kind", t.kind == null || t.kind.isEmpty() ? "hls" : t.kind);
+        o.put("mime", t.mime == null ? "" : t.mime);
+        o.put("httpHeader", t.httpHeader == null ? "" : t.httpHeader);
+        o.put("danmakuUrl", t.danmakuUrl == null ? "" : t.danmakuUrl);
+        o.put("danmakuHeader", t.danmakuHeader == null ? "" : t.danmakuHeader);
+        boolean dmSnap = t.danmakuCached || core.VideoCache.hasDanmaku(t.id);
+        o.put("danmakuCached", dmSnap);
+        o.put("danmakuSource", t.danmakuSource == null ? "" : t.danmakuSource);
+        o.put("danmakuCount", t.danmakuCount);
+        o.put("danmakuParams", t.danmakuParams == null ? "" : t.danmakuParams);
+        o.put("danmakuStatus", t.danmakuStatus == null ? "" : t.danmakuStatus);
+        if (dmSnap) {
+            // 离线优先用任务专属快照（随视频缓存删除，不受全局弹幕 TTL/LRU 影响）
+            o.put("danmakuCacheUrl", "/api/proxy/danmaku/xml?id=cache:" + t.id);
+        }
         // 展示元数据（「我的缓存」一剧一卡片要用；离线时是唯一的图/名来源）
         o.put("posterFile", t.posterFile == null ? "" : t.posterFile);
         o.put("vodName", t.vodName == null ? "" : t.vodName);
@@ -958,6 +1145,40 @@ public final class CacheRoutes {
 
     public static void bindPolicy(PolicySource s) {
         policySource = s;
+    }
+
+    /**
+     * 源地址闸门：归一化（相对路径 → 当前网关回环地址）与精确内部放行。
+     * 由 ApiServer 注入：只有它知道当前监听端口与自家运行时地址。
+     */
+    public interface SourceGate {
+        String normalize(String raw);
+
+        boolean allowInternal(String url);
+    }
+
+    private static volatile SourceGate sourceGate;
+
+    public static void bindSourceGate(SourceGate g) {
+        sourceGate = g;
+    }
+
+    private static String normalizeSource(String raw) {
+        SourceGate g = sourceGate;
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (g != null) s = g.normalize(s);
+        return s == null ? "" : s.trim();
+    }
+
+    private static boolean isAllowedSource(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return false;
+        String s = normalizeSource(raw);
+        if (s.isEmpty()) return false;
+        if (core.UrlSafety.isSafeMediaUrl(s)) return true;
+        SourceGate g = sourceGate;
+        if (g != null && g.allowInternal(s)) return true;
+        return Boolean.getBoolean("meow.test.allowLoopbackCache");
     }
 
     private static String policyCacheDir() {
