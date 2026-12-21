@@ -2463,6 +2463,7 @@ def main():
         feedback=feedback,
         status=status,
         images_store=image_store,
+        diagnosis=diagnosis,
     )
     status.auto = auto
     status.announce = announce

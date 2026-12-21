@@ -764,7 +764,6 @@ class Engine:
         initial_contexts=None, anchors=(), hint: str = "", intent=None, threshold=None,
         case_record=None, quick_answer: str = "", source_report: str = "",
         session_question: str = "", quick_strict: bool = False,
-        allow_ask_user: bool = True,
     ):
         session_q = (session_question or question or "").strip() or question
         is_admin = self.toolbox.is_admin(member_openid)
@@ -829,12 +828,6 @@ class Engine:
                     "按钮、报错文字和状态来判断，不要要求用户把图里的文字复述一遍；"
                     "只有确实看不清时才追问，并把看到的报错作为检索依据。"
                 )
-        if not allow_ask_user:
-            system += (
-                "\n\n【当前是群聊自动答疑】不能调用 ask_user 反问用户或等待补充；"
-                "请直接根据已有资料给出各端通用答案和可执行的自查步骤，"
-                "需要分端说明时把各端要点都讲清楚。"
-            )
         history_keep = max(4, int(self._sv(
             "context_history_keep", group_openid,
             getattr(self.config, "history_keep", 40),
@@ -986,32 +979,18 @@ class Engine:
                     continue
 
                 if name == "ask_user":
-                    if quick_answer.strip() or not allow_ask_user:
-                        # 高频手册/固定事实已经足够回答，或当前是群聊自动答（无法继续接收
-                        # 用户补充），都不允许模型用“先追问设备”截断；把提示作为工具结果
-                        # 还给模型，让它基于已有资料直接给出完整答案/各端自查步骤。
-                        if quick_answer.strip():
-                            blocked_prompt = (
-                                "系统提示：这个问题已由上面的高频手册直答/固定事实完整覆盖，"
-                                "不需要追问设备或平台。请直接结合卡片内容回答用户，"
-                                "需要分端说明时把各端要点都讲清楚。"
-                            )
-                            blocked_note = "blocked_quick_card"
-                            blocked_by = "quick card"
-                        else:
-                            blocked_prompt = (
-                                "系统提示：当前是群聊自动答疑，不能反问用户，也不能等待用户回复。"
-                                "请直接根据已查资料给出各端通用答案和可执行的自查步骤；"
-                                "如果确实缺少信息，也先给出当前能做的检查和下一步建议，"
-                                "需要分端说明时把各端要点都讲清楚。"
-                            )
-                            blocked_note = "blocked_auto_mode"
-                            blocked_by = "auto mode"
+                    if quick_answer.strip():
+                        # 高频手册/固定事实已经足够回答：不允许模型用“先追问设备”截断，
+                        # 把提示作为工具结果还给模型，让它基于卡片直接给完整答案。
                         messages.append(
                             {
                                 "role": "tool",
                                 "tool_call_id": call.get("id") or f"call_{calls_total}",
-                                "content": blocked_prompt,
+                                "content": (
+                                    "系统提示：这个问题已由上面的高频手册直答/固定事实完整覆盖，"
+                                    "不需要追问设备或平台。请直接结合卡片内容回答用户，"
+                                    "需要分端说明时把各端要点都讲清楚。"
+                                ),
                             }
                         )
                         trace.append(
@@ -1022,12 +1001,11 @@ class Engine:
                                 "ms": int((time.monotonic() - tool_started) * 1000),
                                 "ok": 0,
                                 "sources": [],
-                                "note": blocked_note,
                             }
                         )
                         log.info(
-                            "agent ask_user blocked by %s group=%s q=%s",
-                            blocked_by, group_openid, question[:80],
+                            "agent ask_user blocked by quick card group=%s q=%s",
+                            group_openid, question[:80],
                         )
                         continue
                     ask_q = ""
@@ -1417,7 +1395,6 @@ class Engine:
         count_quota: bool = True,
         allow_agent: bool = True,
         allow_source_check: bool = True,
-        allow_ask_user: bool = True,
         session_key: str | None = None,
         remember: bool = True,
         min_score: float | None = None,
@@ -1733,7 +1710,6 @@ class Engine:
                     group_openid, member_openid, question, images, history, key, meta,
                     max_chars,
                     force_code=True, remember=remember, session_question=focus_question,
-                    allow_ask_user=allow_ask_user,
                 )
                 if code_answer:
                     meta["total_ms"] = int((time.monotonic() - started) * 1000)
@@ -1788,7 +1764,6 @@ class Engine:
                 hint=hint, intent=intent, threshold=threshold, case_record=case_record,
                 quick_answer=quick_answer, source_report=source_report,
                 session_question=focus_question, quick_strict=quick_from_fixed,
-                allow_ask_user=allow_ask_user,
             )
             if answer:
                 meta["total_ms"] = int((time.monotonic() - started) * 1000)
@@ -1899,7 +1874,6 @@ class Engine:
             code_answer = self._answer_agent(
                 group_openid, member_openid, question, images, history, key, meta, max_chars,
                 force_code=True, remember=remember, session_question=focus_question,
-                allow_ask_user=allow_ask_user,
             )
             if code_answer:
                 meta["total_ms"] = int((time.monotonic() - started) * 1000)

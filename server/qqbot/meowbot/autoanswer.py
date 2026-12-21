@@ -207,6 +207,19 @@ def _limit(text: str, limit: int) -> str:
     return text[:limit].rstrip() + "…"
 
 
+_NEW_QUESTION_RE = re.compile(
+    r"(怎么|如何|为什么|为啥|能不能|可不可以|是否|有没有|在哪|哪个|报错|失败|打不开|播不了)"
+)
+
+
+def _pending_is_new_question(text: str) -> bool:
+    """短回复（tv/飞牛/地址/报错片段）算补充；够长且像完整问句才算新问题。"""
+    t = (text or "").strip()
+    if len(t) < 60:
+        return False
+    return bool(_NEW_QUESTION_RE.search(t))
+
+
 @dataclass
 class Candidate:
     group: str
@@ -219,6 +232,7 @@ class Candidate:
     attachments: list = field(default_factory=list)
     created: float = field(default_factory=time.time)
     task: asyncio.Task | None = None
+    followup: bool = False
 
 
 class AutoDecisionStore:
@@ -338,7 +352,8 @@ class AutoDecisionStore:
             with self._lock:
                 row = self._db.execute(
                     "SELECT 1 FROM auto_decisions WHERE group_openid=? AND norm=?"
-                    " AND action IN ('sent','shadow') AND ts>=? LIMIT 1",
+                    " AND action IN ('sent','shadow') AND reason!='ask_user'"
+                    " AND ts>=? LIMIT 1",
                     (group, norm, since),
                 ).fetchone()
             return bool(row)
@@ -386,7 +401,11 @@ class AutoDecisionStore:
             return 0.0
 
     def count_sent(self, group: str = "", user: str = "", since: float = 0.0) -> int:
-        sql = "SELECT COUNT(*) FROM auto_decisions WHERE action='sent' AND ts>=?"
+        # 自动答追问（ask_user）不算一次完整回答：不占日限/冷却，避免用户刚补充就被限流。
+        sql = (
+            "SELECT COUNT(*) FROM auto_decisions"
+            " WHERE action='sent' AND reason!='ask_user' AND ts>=?"
+        )
         args: list = [since]
         if group:
             sql += " AND group_openid=?"
@@ -402,7 +421,10 @@ class AutoDecisionStore:
             return 0
 
     def last_sent(self, group: str = "", user: str = "") -> float:
-        sql = "SELECT MAX(ts) FROM auto_decisions WHERE action='sent'"
+        sql = (
+            "SELECT MAX(ts) FROM auto_decisions"
+            " WHERE action='sent' AND reason!='ask_user'"
+        )
         args: list = []
         if group:
             sql += " AND group_openid=?"
@@ -575,6 +597,7 @@ class AutoAnswerer:
         feedback=None,
         status=None,
         images_store=None,
+        diagnosis=None,
     ):
         self.config = config
         self.settings = settings
@@ -584,6 +607,9 @@ class AutoAnswerer:
         self.feedback = feedback
         self.status = status
         self.images_store = images_store
+        # 与 @ 路径共用 DiagnosisStore：bot 主动追问后，下一条非 @ 补充也能接回原问题。
+        self.diagnosis = diagnosis
+        self._local_followups: dict[tuple[str, str], dict] = {}
         # 由 MeowClient 注入：async (raw, text, question, status) -> delivery
         self.sender = None
         # 由 MeowClient 注入：读取最近群消息上下文，供语义门卫判断陈述式报障
@@ -620,7 +646,7 @@ class AutoAnswerer:
             if isinstance(item, dict) and item.get("is_you") and author == candidate.user:
                 self._cancel(group, "bot_mentioned")
                 return
-        if len(text) >= 15:
+        if len(text) >= 15 and not (candidate.followup and author == candidate.user):
             self._cancel(group, "someone_replied")
 
     def _session_key(self, group: str, user: str) -> str:
@@ -632,6 +658,68 @@ class AutoAnswerer:
             except Exception:
                 pass
         return f"{group}:{user}"
+
+    def _followup_ttl(self, group: str) -> int:
+        try:
+            value = int(
+                self.settings.value("followup_ttl", group)
+                or getattr(self.config, "followup_ttl", 600)
+            )
+            return max(30, value)
+        except Exception:
+            return 600
+
+    def _pending_followup(self, group: str, user: str) -> dict | None:
+        if not group or not user:
+            return None
+        ttl = self._followup_ttl(group)
+        if self.diagnosis is not None:
+            try:
+                self.diagnosis.ttl = ttl
+                return self.diagnosis.get(group, user)
+            except Exception:
+                log.debug("读取待补充失败", exc_info=True)
+                return None
+        now = time.time()
+        item = self._local_followups.get((group, user))
+        if not item:
+            return None
+        if now - float(item.get("updated_ts") or 0) > ttl:
+            self._local_followups.pop((group, user), None)
+            return None
+        return item
+
+    def _set_followup(
+        self, group: str, user: str, topic: str, question: str, missing: str = ""
+    ) -> None:
+        if not group or not user:
+            return
+        if self.diagnosis is not None:
+            try:
+                self.diagnosis.ttl = self._followup_ttl(group)
+                self.diagnosis.set(group, user, topic or "", question or "", missing or "")
+            except Exception:
+                log.warning("写入待补充失败", exc_info=True)
+            return
+        now = time.time()
+        self._local_followups[(group, user)] = {
+            "topic": topic or "",
+            "question": question or "",
+            "missing": missing or "",
+            "created_ts": now,
+            "updated_ts": now,
+        }
+
+    def _clear_followup(self, group: str, user: str) -> None:
+        if not group or not user:
+            return
+        if self.diagnosis is not None:
+            try:
+                self.diagnosis.clear(group, user)
+            except Exception:
+                log.debug("清除待补充失败", exc_info=True)
+            return
+        self._local_followups.pop((group, user), None)
 
     def _cancel(self, group: str, reason: str) -> None:
         with self._lock:
@@ -690,29 +778,46 @@ class AutoAnswerer:
             return
         if not text and not has_image:
             return
+
+        # 上一轮 bot 追问后，同一群友的下一条非 @ 消息就是补充材料。
+        # 短回复（TV / 飞牛 / 地址 / 截图）本身不是完整问句，不能送去语义门卫判“是不是问题”。
+        members = mentioned_members(data)
+        pending_followup = None
+        if not members:
+            pending_followup = self._pending_followup(group, author)
+            if pending_followup and _pending_is_new_question(text):
+                self._clear_followup(group, author)
+                pending_followup = None
+        is_followup = bool(pending_followup)
+        followup_question = str((pending_followup or {}).get("question") or "").strip()
+
         if not text and has_image:
-            # 图片单独到达：如果同一用户已有等待中的候选（先文字后补图），挂到候选上；
-            # 否则字节已由 MeowClient 写入群级 ImageStore，等用户补文字或下一条 @ 提问。
-            with self._lock:
-                pending = self._pending.get(group)
-            if pending and pending.user == author and time.time() - pending.created <= 180:
-                pending.attachments = (list(pending.attachments) + attachments)[:4]
+            if not is_followup:
+                # 图片单独到达：如果同一用户已有等待中的候选（先文字后补图），挂到候选上；
+                # 否则字节已由 MeowClient 写入群级 ImageStore，等用户补文字或下一条 @ 提问。
+                with self._lock:
+                    pending = self._pending.get(group)
+                if pending and pending.user == author and time.time() - pending.created <= 180:
+                    pending.attachments = (list(pending.attachments) + attachments)[:4]
+                    self.decisions.record(
+                        group=group, user=author, question="[图片]", action="candidate",
+                        reason="image_attached", delay=pending.delay, admin=pending.admin,
+                    )
+                    return
                 self.decisions.record(
-                    group=group, user=author, question="[图片]", action="candidate",
-                    reason="image_attached", delay=pending.delay, admin=pending.admin,
+                    group=group, user=author, question="[图片]", action="filtered",
+                    reason="image_cached",
                 )
                 return
-            self.decisions.record(
-                group=group, user=author, question="[图片]", action="filtered",
-                reason="image_cached",
-            )
-            return
-        if self.settings.is_privileged(group, author) and bool(
-            self.settings.value("auto_skip_admins", group)
+            text = "见附图"
+
+        if (
+            not is_followup
+            and self.settings.is_privileged(group, author)
+            and bool(self.settings.value("auto_skip_admins", group))
         ):
             return  # 管理员/群主自己在说话，别插嘴（测试时可关）
 
-        members = mentioned_members(data)
         privileged = self.settings.privileged_openids(group)
         admin_mentioned = bool(members & privileged)
         if members and not admin_mentioned:
@@ -724,7 +829,7 @@ class AutoAnswerer:
         from .payload import reference
 
         ref_id, ref_idx = reference(data)
-        if ref_id or ref_idx:
+        if (ref_id or ref_idx) and not is_followup:
             return  # 引用别人的消息先不自动接（引用 bot 的走反馈）
 
         # 连续消息合并：同一个人短时间连发（“怎么安装”+“PC端”+截图），
@@ -741,11 +846,19 @@ class AutoAnswerer:
             follow_up_like = len(text) <= 40 and not intents.is_question_self_contained(text)
             if follow_up_like:
                 merged = (pending_same.content + "\n" + text).strip()[:1200]
+                if (
+                    is_followup
+                    and followup_question
+                    and followup_question not in pending_same.content
+                ):
+                    merged = (followup_question + "\n用户补充：" + text).strip()[:1200]
                 pending_same.content = merged
                 pending_same.raw = dict(data or {})
                 pending_same.attachments = (
                     list(pending_same.attachments) + attachments
                 )[:4]
+                if is_followup:
+                    pending_same.followup = True
                 try:
                     loop = asyncio.get_running_loop()
                 except RuntimeError:
@@ -769,9 +882,10 @@ class AutoAnswerer:
             )
             return
 
-        norm = _norm(text)
-        if self.decisions.has_recent(group, norm, time.time() - 86400):
-            return
+        if not is_followup:
+            norm = _norm(text)
+            if self.decisions.has_recent(group, norm, time.time() - 86400):
+                return
         with self._lock:
             if self._pending.get(group):
                 return  # 一个群同时只排一个，避免连续插话
@@ -788,15 +902,19 @@ class AutoAnswerer:
                 # 多张图无法判断时不猜，也不因此阻断普通文字问答。
                 cached = []
             images_raw = [item["attachment"] for item in cached]
+        content = text
+        if is_followup and followup_question:
+            content = f"{followup_question}\n用户补充：{text}".strip()[:1200]
         candidate = Candidate(
             group=group,
             mid=mid,
             user=author,
-            content=text,
+            content=content,
             raw=dict(data or {}),
             admin=admin_mentioned,
             delay=max(0, delay),
             attachments=images_raw[:4],
+            followup=is_followup,
         )
         try:
             loop = asyncio.get_running_loop()
@@ -989,7 +1107,18 @@ class AutoAnswerer:
         if in_quiet(str(self.settings.value("auto_quiet", group) or "")):
             self._skip(candidate, "quiet_hours")
             return
-        gate = await asyncio.to_thread(self._gate_question, candidate)
+        if candidate.followup:
+            # 旧待补充已消费；若本轮模型再次追问，_send_ask_user 会写入新的 pending。
+            self._clear_followup(group, candidate.user)
+        if candidate.followup:
+            gate = {
+                "answer": True,
+                "reason": "followup",
+                "note": "接续上一条自动答追问",
+                "model": "",
+            }
+        else:
+            gate = await asyncio.to_thread(self._gate_question, candidate)
         if not gate.get("answer"):
             if gate.get("clarify"):
                 await self._send_clarify(candidate, mode, gate)
@@ -1023,7 +1152,7 @@ class AutoAnswerer:
             note=(str(gate.get("note") or ""))[:600],
             top=str(gate.get("model") or ""),
         )
-        if mode == "on":
+        if mode == "on" and not candidate.followup:
             reason = self._cap_reason(group, candidate.user)
             if reason:
                 self.decisions.record(
@@ -1054,7 +1183,8 @@ class AutoAnswerer:
                 count_quota=False,
                 allow_agent=bool(getattr(self.config, "agent_enabled", True)),
                 allow_source_check=False,
-                allow_ask_user=False,
+                # 模型可按需调用 ask_user 追问缺失信息；
+                # 下一条同人群友的非 @ 回复会经 DiagnosisStore 接回原问题。
                 session_key=self._session_key(group, candidate.user),
                 remember=False,
                 min_score=min_score,
@@ -1072,7 +1202,10 @@ class AutoAnswerer:
         hits = int(meta.get("hits") or 0)
         top = str(meta.get("top") or "")
         min_docs = int(self.settings.value("auto_min_docs", group))
-        if status in ("no_hit", "blocked", "agent_ask") or (
+        if status == "agent_ask":
+            await self._send_ask_user(candidate, mode, answer, meta)
+            return
+        if status in ("no_hit", "blocked") or (
             not images
             and status not in ("fixed", "intent", "agent")
             and (score < min_score or docs < min_docs)
@@ -1145,6 +1278,62 @@ class AutoAnswerer:
         log.info(
             "自动答已发 group=%s admin=%s score=%.1f docs=%s delivery=%s",
             group, candidate.admin, score, docs, delivery,
+        )
+
+    async def _send_ask_user(self, candidate: Candidate, mode: str, answer, meta: dict) -> None:
+        """模型主动追问：把追问发出去并记下待补充，等同一个人下一条非 @ 回复。"""
+        group = candidate.group
+        top = str(meta.get("top") or "")
+        score = float(meta.get("top_score") or 0)
+        docs = int(meta.get("docs") or 0)
+        hits = int(meta.get("hits") or 0)
+        followup = meta.get("followup") if isinstance(meta.get("followup"), dict) else {}
+        body = getattr(answer, "text", "") or "能补充一下具体平台、版本和完整报错吗？"
+        text = _limit(body, int(self.settings.value("auto_max_chars", group)))
+        base_question = str(
+            followup.get("question") or candidate.content or ""
+        ).strip()
+        topic = str(followup.get("topic") or "agent")
+        missing = str(followup.get("missing") or "")
+        if mode == "shadow":
+            self.decisions.record(
+                group=group, user=candidate.user, question=candidate.content,
+                action="shadow", reason="would_ask_user", top=top, score=score,
+                hits=hits, docs=docs, delay=candidate.delay, admin=candidate.admin,
+                answer=text, note=f"missing={missing}",
+            )
+            return
+        delivery, sent_meta = await self._deliver(
+            candidate.raw, text, candidate.content, "auto"
+        )
+        ok = delivery not in ("failed", "")
+        reply_id = str(sent_meta.get("reply_id") or "")
+        card_path = str(sent_meta.get("card_path") or "")
+        interaction_id = 0
+        if ok:
+            self._set_followup(group, candidate.user, topic, base_question, missing)
+            if self.interactions:
+                interaction_id = self.interactions.record(
+                    group=group, user=candidate.user, question=candidate.content,
+                    status="auto", tools=str(meta.get("tools") or ""), hits=hits, top=top,
+                    llm_ms=int(meta.get("llm_ms") or 0),
+                    total_ms=int(meta.get("total_ms") or 0),
+                    reply_len=len(text), delivery=delivery, note="ask_user",
+                    answer=text, reply_id=reply_id, card_path=card_path,
+                    top_score=score, docs=docs, reason="ask_user",
+                )
+        self.decisions.record(
+            group=group, user=candidate.user, question=candidate.content,
+            action="sent" if ok else "skipped",
+            reason="ask_user" if ok else "send_failed",
+            top=top, score=score, hits=hits, docs=docs, delay=candidate.delay,
+            admin=candidate.admin, note=f"delivery={delivery}; missing={missing}",
+            answer=text, reply_id=reply_id, delivery=delivery, card_path=card_path,
+            interaction_id=interaction_id or 0,
+        )
+        log.info(
+            "自动答追问 group=%s missing=%s delivery=%s",
+            group, missing, delivery,
         )
 
     async def _deliver(self, raw, text: str, question: str, status: str) -> tuple[str, dict]:

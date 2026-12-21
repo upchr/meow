@@ -17,6 +17,7 @@ from meowbot.autoanswer import (  # noqa: E402
     in_quiet,
     is_question,
 )
+from meowbot.diagnosis import DiagnosisStore  # noqa: E402
 from meowbot.engine import Answer  # noqa: E402
 from meowbot.settings import SettingsStore  # noqa: E402
 
@@ -64,11 +65,14 @@ class Cfg:
 
 
 class FakeEngine:
-    def __init__(self, status="llm", text="按文档这样操作", score=20.0, docs=2):
+    def __init__(
+        self, status="llm", text="按文档这样操作", score=20.0, docs=2, followup=None
+    ):
         self.status = status
         self.text = text
         self.score = score
         self.docs = docs
+        self.followup = followup
         self.calls = []
         self.remembered = []
 
@@ -79,18 +83,18 @@ class FakeEngine:
         self.calls.append(
             {"group": group, "user": user, "question": question, "images": images, **kwargs}
         )
-        return Answer(
-            self.text,
-            {
-                "status": self.status,
-                "top": "guide/x.md",
-                "top_score": self.score,
-                "docs": self.docs,
-                "hits": 3,
-                "llm_ms": 5,
-                "total_ms": 10,
-            },
-        )
+        meta = {
+            "status": self.status,
+            "top": "guide/x.md",
+            "top_score": self.score,
+            "docs": self.docs,
+            "hits": 3,
+            "llm_ms": 5,
+            "total_ms": 10,
+        }
+        if self.followup:
+            meta["followup"] = dict(self.followup)
+        return Answer(self.text, meta)
 
 
 def msg(mid, text, user="u1", mentions=None, reference=None):
@@ -160,8 +164,10 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.cfg = Cfg()
         self.settings = SettingsStore(root / "settings.sqlite3", self.cfg)
         self.decisions = AutoDecisionStore(root / "auto.sqlite3")
+        self.diagnosis = DiagnosisStore(root / "diagnosis.sqlite3", ttl=600)
         self.addCleanup(self.settings.close)
         self.addCleanup(self.decisions.close)
+        self.addCleanup(self.diagnosis.close)
         self.sent = []
 
     def make(self, engine=None, mode="on", images_store=None):
@@ -170,7 +176,7 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.settings.set("auto_admin_delay", 0, "g1")
         auto = AutoAnswerer(
             self.cfg, self.settings, engine or FakeEngine(), self.decisions,
-            images_store=images_store,
+            images_store=images_store, diagnosis=self.diagnosis,
         )
 
         async def sender(raw, text, question, status):
@@ -198,14 +204,45 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         actions = [item["action"] for item in self.decisions.recent(10)]
         self.assertIn("sent", actions)
 
-    async def test_auto_answer_disallows_ask_user(self):
-        # 自动答是单轮被动回复，不能让模型反问后结束本轮；须要求直接给通用答案。
-        engine = FakeEngine()
+    async def test_auto_answer_ask_user_then_short_followup_answers(self):
+        engine = FakeEngine(
+            status="agent_ask",
+            text="你是在哪个端导入的（TV / PC / iOS / 飞牛 / Docker）？",
+            score=21.31,
+            docs=3,
+            followup={
+                "topic": "agent",
+                "question": "猫源怎么配置",
+                "missing": "platform",
+            },
+        )
         auto = self.make(engine=engine)
-        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        auto.consider("g1", msg("m1", "猫源怎么配置"))
         await asyncio.sleep(0.05)
         self.assertEqual(len(self.sent), 1)
-        self.assertIs(engine.calls[-1]["allow_ask_user"], False)
+        self.assertIn("哪个端", self.sent[0]["text"])
+        pending = self.diagnosis.get("g1", "u1")
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending["missing"], "platform")
+        # 追问不算完整回答，不占日限/冷却。
+        self.assertEqual(self.decisions.count_sent(group="g1", user="u1"), 0)
+
+        engine.status = "llm"
+        engine.text = "TV 端在设置 → 搜索与源填 .js.md5 地址，并装 Node 模块。"
+        engine.followup = None
+        auto.consider("g1", msg("m2", "TV"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 2)
+        call = engine.calls[-1]
+        self.assertIn("猫源怎么配置", call["question"])
+        self.assertIn("TV", call["question"])
+        self.assertIn("搜索与源", self.sent[-1]["text"])
+        self.assertIsNone(self.diagnosis.get("g1", "u1"))
+        sent_items = [
+            x for x in self.decisions.recent(10) if x["action"] == "sent"
+        ]
+        self.assertIn("ask_user", [x["reason"] for x in sent_items])
+        self.assertIn("sent", [x["reason"] for x in sent_items])
 
     async def test_shared_session_key_and_remember_after_send(self):
         engine = FakeEngine()
@@ -215,7 +252,6 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         call = engine.calls[-1]
         self.assertEqual(call["session_key"], "g1:u1")
         self.assertFalse(call["remember"])
-        self.assertIs(call["allow_ask_user"], False)
         self.assertEqual(len(engine.remembered), 1)
 
     async def test_image_only_is_buffered(self):

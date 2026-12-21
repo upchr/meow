@@ -112,38 +112,6 @@ class UnifiedAgentTest(unittest.TestCase):
         self.assertIn("平台", answer.text)
         self.assertEqual(chat.call_count, 1)
 
-    def test_auto_mode_blocks_ask_user_and_requires_direct_answer(self):
-        ask = {
-            "content": "",
-            "tool_calls": [
-                self._call(
-                    "ask_user",
-                    '{"question":"你是在哪个端导入的（TV / PC / iOS / 飞牛 / Docker）？","missing":"platform"}',
-                )
-            ],
-        }
-        final = {
-            "content": "先按当前已查到的资料处理：检查配置、网络和对应端运行时；"
-            "如果仍失败，请把完整报错发出来。"
-        }
-        captured = []
-
-        def fake_chat(config, messages, **kwargs):
-            captured.append(messages)
-            return ask if len(captured) == 1 else final
-
-        with patch("meowbot.engine.llm.chat", side_effect=fake_chat) as chat:
-            answer = self.engine.answer(
-                "g", "u", "这个报错怎么处理", allow_ask_user=False, allow_source_check=False
-            )
-        self.assertEqual(answer.meta["status"], "agent")
-        self.assertEqual(chat.call_count, 2)
-        self.assertNotIn("你是在哪个端导入的", answer.text)
-        self.assertIn("当前已查到的资料", answer.text)
-        self.assertIn("群聊自动答疑", captured[0][0]["content"])
-        self.assertIn("不能反问", captured[1][-1]["content"])
-        self.assertEqual(answer.meta["tool_trace"][0]["note"], "blocked_auto_mode")
-
     def test_invalid_citation_retries_once_and_fixes(self):
         bad = {"content": "优先直连播放。\n依据：guide/ghost.md", "tool_calls": []}
         fixed = {"content": "优先直连播放。\n依据：guide/library.md", "tool_calls": []}
