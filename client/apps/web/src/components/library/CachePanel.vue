@@ -1206,7 +1206,7 @@ onBeforeUnmount(() => {
               那会新建线程直接开跑、绕过整季 2 路队列。让它自己排到就行。
             -->
             <button
-              v-if="t.state === 'running' || t.state === 'paused'"
+              v-if="t.state === 'running'"
               class="shrink-0 rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
               :disabled="!!ctrlBusy[t.id]"
               @click="control('pause', [t.id], t.id)"
