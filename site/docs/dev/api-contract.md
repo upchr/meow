@@ -74,8 +74,11 @@ X-Meow-Token: <token>               （可选；写操作）
   缺失/不匹配 → `401 {"code":-1,"msg":"unauthorized: X-Meow-Token required"}`。
 - **跨源写**：默认 `MEOW_CORS` 未设或为 `*` 时不拦；只有配了 CORS 白名单，来源不在名单里
   的写请求才 403（`cross-origin write blocked`）。curl / 本机脚本不带 Origin，放行。
-- 固定窗口限流（默认 10s）：`/api/parse` 30 次/窗口，`/api/proxy/*` 240 次/窗口；
-  `policy.rateLimit` 可调，设 0 关闭。超限 → `429 {"code":-1,"msg":"too many requests"}`。
+- 固定窗口限流（默认 10s）：`/api/parse` 30 次/窗口；`/api/proxy/*` 按用途拆桶：
+  `proxy_stream` 1200、`proxy_image` 600（本地海报缓存命中不计数）、`proxy_danmaku` 300、
+  其余 `proxy` 默认 240；`policy.rateLimit` 可调，设 0 关闭（旧键 `proxy` 仍作为代理桶的兼容默认值）。
+  超限 → `429 {"code":-1,"msg":"too many requests"}`。meowd TCP 入口会注入可信
+  `X-Meow-Client-IP`，Java 仅在回环来源时采信，避免同 NAS 多设备共用一个限流桶。
 
 ### 1.3 响应头
 
@@ -189,7 +192,7 @@ Cache-Control: no-store, no-cache, must-revalidate
 
 - `GET` 返回 policy 全量但**摘掉 `authToken`**、补 `authRequired`；`POST` 浅合并
   （只覆盖传入的键），返回完整 policy（**含 `authToken`**）。坏 JSON → 400。
-常用键：`authToken`、`corsOrigins`、`rateLimit{parse,proxy,windowSec}`、`filterAds`、
+常用键：`authToken`、`corsOrigins`、`rateLimit{parse,proxy_stream,proxy_image,proxy_danmaku,proxy,windowSec}`、`filterAds`、
 `safeDns`、`dnsProvider`、`jsRuntime`、`pyRuntimeAddr`、`danmakuApi`、`trustProxy`、`cacheQuotaGb`、
 `cacheEvictMode`、`cacheDir`、`jarStrictMd5`、`llmRelay.enabled`、
 `proxy{url,connectTimeoutMs}`、`playViaProxy`。

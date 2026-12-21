@@ -1546,8 +1546,17 @@ public class ApiServer {
         try {
             JSONObject rl = loadPolicy().optJSONObject("rateLimit");
             if (rl == null) return rateLimitDefault(bucket);
-            int v = rl.optInt(bucket, rateLimitDefault(bucket));
-            return v;
+            // 显式配置了细分桶键（proxy_stream / proxy_image / proxy_danmaku）优先
+            if (rl.has(bucket)) return rl.optInt(bucket, rateLimitDefault(bucket));
+            /*
+             * 兼容旧配置：以前 policy.rateLimit.proxy 管整个 /api/proxy/*。
+             * 新版本拆桶后如果用户显式配过旧键（尤其设 0 关闭限流），仍让其
+             * 对派生的代理桶生效，避免"设置不生效"的回归。
+             */
+            if (bucket != null && bucket.startsWith("proxy") && rl.has("proxy")) {
+                return rl.optInt("proxy", rateLimitDefault(bucket));
+            }
+            return rateLimitDefault(bucket);
         } catch (Throwable t) {
             return rateLimitDefault(bucket);
         }

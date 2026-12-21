@@ -573,7 +573,7 @@ Fongmi 读 `position`（毫秒）作为起播点，读 `subs` 挂字幕轨，读
 | S3 | **CORS** | **默认 `*`，不拦截**（用户明确要求）。`MEOW_CORS` 设为逗号分隔白名单才收紧；`none` 只放行本机与各端壳 |
 | S4 | **CSRF / 跨源写** | 非 GET/HEAD/OPTIONS 校验 Origin；**但默认 `MEOW_CORS=*` 时 `originAllowed()` 直接放行**（`ApiServer.java:1139-1140`），即默认不生效，收紧 CORS 后才起作用 |
 | S5 | **路径遍历** | 片库只访问配置声明的根，路径由服务端拼接、只接受相对路径；`normalize + toRealPath` 白名单 |
-| S6 | **限流** | 固定窗口。`/api/parse` 默认 30 次/窗口，`/api/proxy/*` 默认 240 次，窗口默认 10s；`policy.rateLimit` 可调/可关 |
+| S6 | **限流** | 固定窗口。`/api/parse` 默认 30 次/窗口；`/api/proxy/*` 拆桶：stream 1200 / image 600（缓存命中不计数）/ danmaku 300 / 其他 240，窗口默认 10s；`policy.rateLimit` 可调/可关（旧 `proxy` 键兼容） |
 | S7 | **DNS rebinding** | 部分：连接前校验，校验与 connect 之间仍有窗口（刻意取舍，见下） |
 
 **CORS 与鉴权的分工**：CORS 只防「浏览器里的第三方页面」；能直连端口的人本来就能用 curl 写，

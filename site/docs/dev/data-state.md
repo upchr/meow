@@ -53,7 +53,7 @@
 | 弹幕 | `danmakuApi`、`danmakuTencent`、`danmakuOrder`、`danmakuPrefetch`、`danmakuPrefetchLead` |
 | DNS / 源 / 搜索 | `safeDns`、`dnsProvider`、`jsRuntime`、`pyRuntimeAddr`、`filterAds`、`searchNoise`、`searchNoiseMode` |
 | 缓存 | `cacheDir`、`cacheQuotaGb`、`cacheEvictMode`、`danmakuCacheQuotaMb`、`danmakuCacheEvictMode`、`ffmpegPath` |
-| 安全 / 网络 | `authToken`、`corsOrigins`、`rateLimit`（`parse`/`proxy`/`windowSec`）、`trustProxy` |
+| 安全 / 网络 | `authToken`、`corsOrigins`、`rateLimit`（`parse`/`proxy_stream`/`proxy_image`/`proxy_danmaku`/`proxy`/`windowSec`）、`trustProxy` |
 | 出站代理 | `proxy{url,connectTimeoutMs}`、`playViaProxy` |
 | 模型转发 | `llmRelay.enabled`（`LlmRelay.java:67-70`） |
 
