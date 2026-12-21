@@ -270,8 +270,14 @@ public final class VideoCache {
 
     private static final String POLICY_KEY_QUOTA = "cacheQuotaGb";
     private static final String POLICY_KEY_MODE = "cacheEvictMode";
-    /** 默认配额。8GB 约 20 集 1080p，再多用户该自己清了。 */
-    private static final long DEFAULT_QUOTA_GB = 8;
+    private static final long GB_BYTES = 1024L * 1024L * 1024L;
+    /** 自动默认上限：安卓/TV 内部存储普遍偏小，封顶 8GB；桌面默认 32GB。 */
+    private static final long DEFAULT_ANDROID_QUOTA_GB = 8;
+    private static final long DEFAULT_DESKTOP_QUOTA_GB = 32;
+    /** 自动默认至少给 128MB（再小就没意义了，可用空间不足时会继续被压半）。 */
+    private static final long MIN_AUTO_QUOTA_BYTES = 128L * 1024L * 1024L;
+    /** 磁盘安全垫：可用空间低于 128MB 时依次清理最久未播放的完成缓存，避免写满设备。 */
+    private static final long DISK_RESERVE_BYTES = 128L * 1024L * 1024L;
 
     private static JSONObject policy() {
         try {
@@ -282,10 +288,62 @@ public final class VideoCache {
         }
     }
 
-    /** 配额（字节）。<=0 表示不限制。 */
+    private static boolean isAndroidRuntime() {
+        try {
+            String vm = System.getProperty("java.vm.name", "");
+            String low = vm == null ? "" : vm.toLowerCase(java.util.Locale.ROOT);
+            return low.contains("dalvik") || low.contains("art");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 缓存目录所在磁盘的可用字节；路径尚未创建或系统读不到时返回 -1。 */
+    public static long diskFreeBytes() {
+        try {
+            java.io.File f = cacheRoot().toFile();
+            // cacheRoot 可能尚未落盘（首次请求时）：沿父目录找到最近存在的目录再查，
+            // 否则 Windows/部分文件系统对不存在路径的 getUsableSpace() 返回 0。
+            while (f != null && !f.exists()) f = f.getParentFile();
+            if (f == null) return -1;
+            long free = f.getUsableSpace();
+            return free > 0 ? free : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** 没有写 cacheQuotaGb 时使用「自动默认」（按平台 + 可用空间），写入后才是固定配额。 */
+    public static boolean quotaAuto() {
+        try {
+            JSONObject p = policy();
+            return !p.has(POLICY_KEY_QUOTA) || p.isNull(POLICY_KEY_QUOTA);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /**
+     * 配额（字节）。0 表示显式不限制（或自动默认被压到 0 的极端情况）。
+     *
+     * <p>2026-12-21 之前所有端硬编码 8GB：安卓 TV 内部存储可能还没 8GB 可用，
+     * PC/NAS 则太大反被小配额限制。现在没配置时按平台给默认上限，再用可用
+     * 空间的一半封顶（至少 128MB），避免默认值比磁盘还大；用户显式保存后仍按
+     * policy 里的 GB 固定执行。
+     */
     public static long quotaBytes() {
-        long gb = policy().optLong(POLICY_KEY_QUOTA, DEFAULT_QUOTA_GB);
-        return gb <= 0 ? 0 : gb * 1024L * 1024L * 1024L;
+        JSONObject p = policy();
+        if (p.has(POLICY_KEY_QUOTA) && !p.isNull(POLICY_KEY_QUOTA)) {
+            long gb = p.optLong(POLICY_KEY_QUOTA, 0);
+            return gb <= 0 ? 0 : gb * GB_BYTES;
+        }
+        long base = (isAndroidRuntime() ? DEFAULT_ANDROID_QUOTA_GB : DEFAULT_DESKTOP_QUOTA_GB) * GB_BYTES;
+        long free = diskFreeBytes();
+        if (free >= 0) {
+            long bySpace = Math.max(MIN_AUTO_QUOTA_BYTES, free / 2);
+            if (base > bySpace) base = bySpace;
+        }
+        return base;
     }
 
     /** 淘汰模式：lru（默认）或 off（只告警不删）。 */
@@ -304,11 +362,24 @@ public final class VideoCache {
      */
     public static synchronized void enforceQuota() {
         long quota = quotaBytes();
-        if (quota <= 0) return;
         long total = totalBytes();
-        if (total <= quota) return;
+        long target = quota > 0 ? quota : Long.MAX_VALUE;
+        /*
+         * 除了配置配额，还兜一层磁盘安全垫：可用空间低于 128MB 时，即使配额
+         * 是“不限制”或比剩余空间大，也要继续清理最久未播放的完成缓存。
+         * 不能只靠 quotaBytes 的自动默认：用户显式填了 8GB 但设备只剩 2GB
+         * 时，仍要按实际磁盘剩余空间保护。
+         */
+        long free = diskFreeBytes();
+        boolean lowDisk = free >= 0 && free < DISK_RESERVE_BYTES;
+        if (lowDisk) {
+            long needFree = DISK_RESERVE_BYTES - free;
+            long roomTarget = Math.max(0, total - needFree);
+            if (target > roomTarget) target = roomTarget;
+        }
+        if (total <= target || target == Long.MAX_VALUE) return;
         if ("off".equals(evictMode())) {
-            System.out.println("[cache] 超配额 " + total + " > " + quota + "，evictMode=off 不删除");
+            System.out.println("[cache] 超过配额或磁盘紧张 total=" + total + " target=" + target + "，evictMode=off 不删除");
             return;
         }
         List<JSONObject> items = new ArrayList<>();
@@ -325,13 +396,13 @@ public final class VideoCache {
         }
         items.sort((a, b) -> Long.compare(a.optLong("at", 0), b.optLong("at", 0)));
         for (JSONObject o : items) {
-            if (total <= quota) break;
+            if (total <= target) break;
             long sz = o.optLong("size", 0);
             String id = o.optString("id", "");
             if (id.isEmpty()) continue;
             if (delete(id)) {
                 total -= sz;
-                System.out.println("[cache] 配额淘汰 " + id + "（释放 " + sz + " 字节）");
+                System.out.println("[cache] 配额/空间淘汰 " + id + "（释放 " + sz + " 字节）");
             }
         }
     }

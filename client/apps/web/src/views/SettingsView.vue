@@ -2985,6 +2985,9 @@ const danmakuBytes = ref<number | null>(null)
 const danmakuCount = ref(0)
 /** 配额（GB）。0 = 不限制。后端 policy.json 的 cacheQuotaGb */
 const cacheQuotaGb = ref(8)
+/** policy 没写 cacheQuotaGb 时后端按平台+可用空间给自动默认 */
+const cacheQuotaAuto = ref(false)
+const cacheDiskFreeBytes = ref(-1)
 /** lru = 超了自动删最久没看的；off = 只提示不删 */
 const cacheEvictMode = ref<'lru' | 'off'>('lru')
 /**
@@ -3032,6 +3035,8 @@ async function loadCache() {
   if (typeof r.quotaBytes === 'number') {
     cacheQuotaGb.value = Math.round((r.quotaBytes / 1024 ** 3) * 10) / 10
   }
+  cacheQuotaAuto.value = r.quotaAuto === true
+  cacheDiskFreeBytes.value = typeof r.diskFreeBytes === 'number' ? r.diskFreeBytes : -1
   if (r.evictMode === 'off' || r.evictMode === 'lru') cacheEvictMode.value = r.evictMode
   if (typeof r.cacheDir === 'string') cacheDir.value = r.cacheDir
   if (typeof r.cacheDirPolicy === 'string') cacheDirPolicy.value = r.cacheDirPolicy
@@ -10897,7 +10902,10 @@ onBeforeUnmount(() => {
           <span v-if="cacheCfgMsg" class="text-[11px] text-ok">{{ cacheCfgMsg }}</span>
         </div>
         <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
-          配额 <code class="rounded bg-card px-1">0</code> = 不限制；超限按最久未播放淘汰。
+          <template v-if="cacheQuotaAuto">
+            当前为自动配额（按平台与可用空间自动计算，约 {{ cacheQuotaGb }} GB）；修改并保存后固定为输入值。
+          </template>
+          配额 <code class="rounded bg-card px-1">0</code> = 不限制；超限按最久未播放淘汰<template v-if="cacheDiskFreeBytes >= 0">；可用空间 {{ fmtSize(cacheDiskFreeBytes) }}</template>。
           <template v-if="cacheDir"><br />实际目录：<code class="text-ink-2 break-all">{{ cacheDir }}</code></template>
         </p>
       </div>
