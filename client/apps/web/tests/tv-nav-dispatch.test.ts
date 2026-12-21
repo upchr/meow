@@ -32,6 +32,13 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // tv-nav 注入时会排 initialFocus 定时器；不先 dispose 的话用例跑完、
+  // jsdom 环境销毁后定时器才触发，会在 CI 里报 document is not defined。
+  try {
+    (window as any).__meowTvDispose?.()
+  } catch {
+    /* ignore */
+  }
   delete (window as any).__meowTvNav
   delete (window as any).__meowTvFocus
   delete (window as any).__meowTvDispose
