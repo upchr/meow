@@ -386,6 +386,18 @@ function runningEps(v: CachedVod) {
   return v.eps.filter((e) => e.state === 'running')
 }
 
+/**
+ * 还在下载链路里的集：正在下载 + 排队中。暂停必须一起停排队项，
+ * 否则当前集结束后池槽位会自动拉起后面的集，表现为"怎么都停不下来"。
+ */
+function pendingEps(v: CachedVod) {
+  return v.eps.filter((e) => e.state === 'running' || e.state === 'idle')
+}
+
+function pendingBatchItems(b: BatchStatus) {
+  return b.items.filter((it) => it.state === 'running' || it.state === 'idle')
+}
+
 function epStateText(e: CachedEpisode): string {
   if (e.state === 'running') return `下载中 ${e.percent || 0}%`
   if (e.state === 'paused') return `已暂停 ${e.percent || 0}%`
@@ -467,28 +479,34 @@ async function deleteEp(e: CachedEpisode) {
   if (selEp.value === e.id) selEp.value = ''
 }
 
-/** 暂停这部剧里所有正在跑的集。 */
+/** 暂停这部剧里正在下载和排队中的集。 */
 async function pauseVod(v: CachedVod) {
-  const ids = runningEps(v).map((e) => e.id)
+  const ids = pendingEps(v).map((e) => e.id)
   if (!ids.length) return
   await control('pause', ids, 'vod:' + v.site + '|' + v.vodId)
 }
 
-/** 暂停全部正在下载的集（出门/登机前一键停流量）。 */
+/** 暂停全部正在下载和排队中的集（出门/登机前一键停流量）。 */
 async function pauseAllRunning() {
   const ids = shownVods.value.flatMap((v) =>
-    v.eps.filter((e) => e.state === 'running').map((e) => e.id),
+    pendingEps(v).map((e) => e.id),
   )
   if (!ids.length) return
   await control('pause', ids, 'all')
 }
 
+/** 暂停一个整季批次里正在下载和排队中的集。 */
+async function pauseBatch(b: BatchStatus) {
+  const ids = pendingBatchItems(b).map((it) => it.id)
+  if (!ids.length) return
+  await control('pause', ids, 'batch:' + b.batch)
+}
+
 /**
  * 续传单集。
  *
- * ★ 走 resumeCacheTasks 而不是 control：失败任务要的是"从第一个缺失分片重跑"，
- *   那不是暂停/取消/删除三种控制语义之一。idle（批次排队占位）不能续传 ——
- *   会绕过整季 2 路队列直接开跑，所以按钮只在 failed 时出现。
+ * ★ 走 resumeCacheTasks：失败任务要的是"从第一个缺失分片重跑"，
+ *   排队暂停的任务由后端重新入批次并发池，不能绕过整季 2 路队列直接开跑。
  */
 async function resumeEp(e: CachedEpisode) {
   resuming.value = e.id
@@ -510,9 +528,9 @@ function activeEps(v: CachedVod) {
   return v.eps.filter((e) => e.state === 'running' || e.state === 'paused')
 }
 
-/** 有下载活动的剧数量（决定「下载中 N 集」角标）。 */
+/** 有下载活动的剧数量（正在下载 + 排队中，决定「下载中 N 集」角标和一键暂停）。 */
 const activeCount = computed(() =>
-  shownVods.value.reduce((n, v) => n + v.eps.filter((e) => e.state === 'running').length, 0),
+  shownVods.value.reduce((n, v) => n + pendingEps(v).length, 0),
 )
 
 /**
@@ -694,10 +712,8 @@ async function saveToDevice(t: CacheTask) {
  * 续传粒度是**分片**：后端在下载每个分片前检查文件存在且非空就跳过，
  * 所以这里不需要告诉它"从第几片开始"。
  *
- * ★ 只提交 state=failed 的：`idle` 是批次里"还没轮到"的排队占位，
- *   对它调 resume 会走 `VideoCache.start` 新建线程直接开跑，
- *   绕过整季固定 2 路队列（20 集会瞬间变成 20 条连接打同一源站）。
- *   running 的提交上去也是原样返回，没必要。
+ * ★ 只提交 failed/paused：running 提交上去原样返回；排队暂停的任务
+ *   后端会重新进批次固定并发池，失败任务则从第一个缺失分片重跑。
  */
 async function resumeAll() {
   const ids = pendingList.value
@@ -874,12 +890,12 @@ onBeforeUnmount(() => {
               继续观看
             </button>
             <button
-              v-if="runningEps(openedVod).length"
+              v-if="pendingEps(openedVod).length"
               class="rounded-lg bg-card px-4 py-2.5 text-sm text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
               :disabled="!!ctrlBusy['vod:' + openedVod.site + '|' + openedVod.vodId]"
               @click="pauseVod(openedVod)"
             >
-              暂停下载（{{ runningEps(openedVod).length }}）
+              暂停下载（{{ pendingEps(openedVod).length }}）
             </button>
             <!-- 存到 U 盘只在 TV 出现：那是脱离后端的唯一手段 -->
             <button
@@ -980,7 +996,7 @@ onBeforeUnmount(() => {
           {{ resuming === selEpObj.id ? '提交中…' : '继续下载' }}
         </button>
         <button
-          v-if="selEpObj.state === 'running'"
+          v-if="selEpObj.state === 'running' || selEpObj.state === 'idle'"
           class="rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
           :disabled="!!ctrlBusy[selEpObj.id]"
           @click="control('pause', [selEpObj.id], selEpObj.id)"
@@ -988,7 +1004,7 @@ onBeforeUnmount(() => {
           暂停
         </button>
         <button
-          v-if="selEpObj.state === 'running' || selEpObj.state === 'paused'"
+          v-if="selEpObj.state === 'running' || selEpObj.state === 'paused' || selEpObj.state === 'idle'"
           class="rounded-md px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
           :disabled="!!ctrlBusy[selEpObj.id]"
           @click="control('cancel', [selEpObj.id], selEpObj.id)"
@@ -1126,6 +1142,14 @@ onBeforeUnmount(() => {
                 {{ batchStateText(b) }}
               </span>
               <span v-if="b.bytes" class="text-[11px] text-ink-3">{{ fmtSize(b.bytes) }}</span>
+              <button
+                v-if="pendingBatchItems(b).length"
+                class="shrink-0 rounded-md bg-card-hover px-2 py-0.5 text-[11px] transition hover:bg-card-hover hover:text-ink-2 disabled:opacity-40"
+                :disabled="!!resuming || !!ctrlBusy['batch:' + b.batch]"
+                @click="pauseBatch(b)"
+              >
+                暂停下载（{{ pendingBatchItems(b).length }}）
+              </button>
               <!-- 失败集单独给一个重试入口：整批重来会把已下好的集也重下一遍 -->
               <button
                 v-if="batchResumableCount(b) > 0"
@@ -1201,12 +1225,9 @@ onBeforeUnmount(() => {
             <span v-if="t.hasSegments" class="shrink-0 text-[11px] text-ink-3">
               已有 {{ t.done || 0 }} 片可复用
             </span>
-            <!--
-              idle 是批次里"还没轮到"的排队占位，不能对它调 resume：
-              那会新建线程直接开跑、绕过整季 2 路队列。让它自己排到就行。
-            -->
+            <!-- 排队中也可以暂停/取消；后端恢复排队任务时会重新进批次并发池，不会绕过队列。 -->
             <button
-              v-if="t.state === 'running'"
+              v-if="t.state === 'running' || t.state === 'idle'"
               class="shrink-0 rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
               :disabled="!!ctrlBusy[t.id]"
               @click="control('pause', [t.id], t.id)"
@@ -1214,7 +1235,7 @@ onBeforeUnmount(() => {
               暂停
             </button>
             <button
-              v-if="t.state === 'running' || t.state === 'paused'"
+              v-if="t.state === 'running' || t.state === 'paused' || t.state === 'idle'"
               class="shrink-0 rounded-md px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
               :disabled="!!ctrlBusy[t.id]"
               @click="control('cancel', [t.id], t.id)"

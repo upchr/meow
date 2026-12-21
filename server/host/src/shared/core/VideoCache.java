@@ -176,6 +176,11 @@ public final class VideoCache {
         public String danmakuParams = "";
         /** direct | empty | fallback | failed | skipped */
         public String danmakuStatus = "";
+        /**
+         * 批次排队占位标记：暂停/续传排队任务时必须重新入批次固定并发池，
+         * 不能绕过 2 路队列直接起线程。
+         */
+        public boolean queued;
 
         /*
          * 以下字段是「我的缓存」按剧聚合展示所需，2026-10-30 新增。
@@ -516,6 +521,7 @@ public final class VideoCache {
             TASKS.put(id, t);
         }
         t.state = "running";
+        t.queued = false;
         t.resumable = false;
         t.updatedAt = System.currentTimeMillis();
         applyMeta(t, meta);
@@ -1285,6 +1291,7 @@ public final class VideoCache {
             writeDoneMeta(t);
         }
         t.state = "done";
+        t.queued = false;
         t.percent = 100;
         t.resumable = false;
         t.updatedAt = System.currentTimeMillis();
@@ -1697,6 +1704,7 @@ public final class VideoCache {
 
     private static void fail(Task t, String msg) {
         t.state = "failed";
+        t.queued = false;
         t.error = msg == null ? "" : msg;
         t.updatedAt = System.currentTimeMillis();
         // 只要目录里已经落过分片，这一集就值得续传：整集重下等于把
@@ -1921,6 +1929,7 @@ public final class VideoCache {
                 o.put("createdAt", t.createdAt);
                 o.put("updatedAt", t.updatedAt);
                 o.put("resumable", t.resumable);
+                o.put("queued", t.queued);
                 // 展示元数据（离线缓存页要用，见 Task 字段注释）
                 o.put("poster", t.poster);
                 o.put("posterFile", t.posterFile);
@@ -2039,6 +2048,7 @@ public final class VideoCache {
                     t.createdAt = o.optLong("createdAt", 0);
                     t.updatedAt = o.optLong("updatedAt", 0);
                     t.resumable = o.optBoolean("resumable", false);
+                    t.queued = o.optBoolean("queued", false);
                     t.poster = o.optString("poster", "");
                     t.posterFile = o.optString("posterFile", "");
                     t.vodName = o.optString("vodName", "");
@@ -2155,9 +2165,11 @@ public final class VideoCache {
                 t.sourceUrl = url;
                 t.batchId = b.id;
                 t.state = "idle";
+                t.queued = true;
                 applyMetaFields(t, im);
                 // 已经有任务（失败过的）就复用实例，见 start() 的注释
                 if (prev == null) TASKS.put(id, t);
+                else prev.queued = true;
             } else if (prev != null && prev.batchId.isEmpty()) {
                 // 别处（单集下载）下完的，挂到本批次下，进度里也能看到它
                 prev.batchId = b.id;
@@ -2167,27 +2179,36 @@ public final class VideoCache {
         saveManifest();
 
         for (JSONObject it : accepted) {
-            String ep = it.optString("ep", "");
-            String name = it.optString("name", "");
-            String url = it.optString("url", "");
-            JSONObject im = metaOf(it);
-            BATCH_POOL.submit(() -> {
-                try {
-                    Task t = start(site, vodId, ep, name, url, b.id, im);
-                    awaitTask(t);
-                } catch (Throwable th) {
-                    System.out.println("[cache] 批次 " + b.id + " 的 " + ep + " 起不来: " + th);
-                }
-            });
+            Task t = TASKS.get(idFor(site, vodId, it.optString("ep", "")));
+            if (t != null) submitBatchTask(t);
         }
         return b;
     }
 
-    /** 等一个任务离开 running/idle。轮询而不是 join：任务线程没有暴露句柄契约。 */
+    /**
+     * 把批次任务交回固定并发池。已暂停/取消/完成的任务不再被旧池槽位拉起；
+     * 排队任务恢复时也由 {@link #resume(String)} 重新入池，避免绕过并发限制。
+     */
+    private static void submitBatchTask(Task t) {
+        BATCH_POOL.submit(() -> {
+            try {
+                Task cur = TASKS.get(t.id);
+                if (cur == null) return;
+                String s = cur.state;
+                if ("paused".equals(s) || "canceled".equals(s) || "done".equals(s)) return;
+                Task started = start(cur.site, cur.vodId, cur.ep, cur.name, cur.sourceUrl, cur.batchId, null);
+                awaitTask(started);
+            } catch (Throwable th) {
+                System.out.println("[cache] 批次任务 " + t.id + " 起不来: " + th);
+            }
+        });
+    }
+
+    /** 等一个任务离开 running/idle/paused。轮询而不是 join：任务线程没有暴露句柄契约。 */
     private static void awaitTask(Task t) {
         while (true) {
             String s = t.state;
-            if ("done".equals(s) || "failed".equals(s) || "canceled".equals(s)) return;
+            if ("done".equals(s) || "failed".equals(s) || "canceled".equals(s) || "paused".equals(s)) return;
             try {
                 Thread.sleep(500);
             } catch (InterruptedException e) {
@@ -2343,13 +2364,15 @@ public final class VideoCache {
         if ("done".equals(t.state)) return t;
         if ("running".equals(t.state)) return t;
         if (t.sourceUrl == null || t.sourceUrl.isEmpty()) return null;
-        // 原地复用任务，保留首次下载时带来的海报/剧名/精确弹幕地址等元数据。
-        t.state = "running";
+        boolean queued = t.queued;
+        // 排队中暂停的任务恢复时重新进批次并发池；已有分片/失败的任务直接起续传线程。
+        t.state = queued ? "idle" : "running";
         t.error = "";
         t.resumable = false;
         t.updatedAt = System.currentTimeMillis();
         saveManifest();
-        launch(t);
+        if (queued) submitBatchTask(t);
+        else launch(t);
         return t;
     }
 
@@ -2771,7 +2794,7 @@ public final class VideoCache {
                      * 不是海报墙。running/paused 例外：它们正在产生内容，
                      * 首集刚开始下、目录还是空的时候也要让用户看到「下载中」。
                      */
-                    boolean live = "running".equals(t.state) || "paused".equals(t.state);
+                    boolean live = "running".equals(t.state) || "paused".equals(t.state) || "idle".equals(t.state);
                     if (!live && size <= 0) continue;
                     // 这部剧一个 meta 都还没有（首集刚开始下）：整组都靠任务表建
                     g = new JSONObject();
@@ -2822,7 +2845,7 @@ public final class VideoCache {
                 for (int i = 0; i < eps.length(); i++) {
                     String st = eps.optJSONObject(i).optString("state", "");
                     if ("done".equals(st)) done++;
-                    else if ("running".equals(st) || "paused".equals(st)) downloading++;
+                    else if ("running".equals(st) || "paused".equals(st) || "idle".equals(st)) downloading++;
                 }
                 g.put("episodes", eps.length());
                 g.put("doneEpisodes", done);
@@ -3031,7 +3054,9 @@ public final class VideoCache {
         Task t = TASKS.get(id);
         if (t == null) return null;
         if ("done".equals(t.state)) return t;
+        boolean wasIdle = "idle".equals(t.state);
         t.state = "paused";
+        t.queued = wasIdle;
         t.resumable = hasAnySegment(id) || hasPartialMedia(id);
         touchManifest(t);
         return t;
