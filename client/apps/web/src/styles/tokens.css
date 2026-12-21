@@ -3073,49 +3073,55 @@ html[data-legacy-css='1'] .hero-bg {
  * 投影仪(960×540) 再降一档：只留标题 + 进度条 + 按钮。
  * 数值是量出来的，不是拍脑袋：见 docs 的 §13.6。
  */
-html[data-tv='1'] .hero-body {
-  padding: 0.75rem 1rem;
-  gap: 1rem;
-}
-html[data-tv='1'] .hero-poster {
-  width: 6rem;
-}
-html[data-tv='1'] .hero-intro {
-  -webkit-line-clamp: 2;
-}
-html[data-tv='1'] .hero-staff {
-  display: none;
-}
-html[data-tv='1'] .hero-actions {
-  margin-top: 0.5rem;
-}
-/* 片名本身是焦点位：环要留白，否则贴在字上 */
-html[data-tv='1'] .hero-title-btn {
-  padding: 0.15rem 0.45rem;
-  margin-left: -0.45rem;
-  border-radius: 0.5rem;
+/*
+ * ★ 仅横屏生效（2026-12-21 用户反馈）：TV 壳也会装在安卓手机竖屏上，
+ *   UA 带 MeowTV → data-tv=1。竖屏时强行铺 18rem 右栏会把左栏压成 0 宽，
+ *   标题/按钮/进度全部单字竖排（小米 15 Pro 实拍）。
+ *   竖屏沿用 Web 的响应式规则（<lg 隐藏右栏、海报 w-20），不要套 TV 压缩档。
+ */
+@media (orientation: landscape) {
+  html[data-tv='1'] .hero-body {
+    padding: 0.75rem 1rem;
+    gap: 1rem;
+  }
+  html[data-tv='1'] .hero-poster {
+    width: 6rem;
+  }
+  html[data-tv='1'] .hero-intro {
+    -webkit-line-clamp: 2;
+  }
+  html[data-tv='1'] .hero-staff {
+    display: none;
+  }
+  html[data-tv='1'] .hero-actions {
+    margin-top: 0.5rem;
+  }
+  /* 片名本身是焦点位：环要留白，否则贴在字上 */
+  html[data-tv='1'] .hero-title-btn {
+    padding: 0.15rem 0.45rem;
+    margin-left: -0.45rem;
+    border-radius: 0.5rem;
+  }
+
+  /*
+   * 右栏（剧情简介）在 TV 上原本是 `hidden lg:flex` —— 投影仪视口 <1024
+   * 永远看不到元数据。用户口径（2026-11-20）：hero 右侧的元数据也要显示。
+   *
+   * 收窄到 18rem 而不是 26rem：投影仪 902px 宽的卡片里，左栏要留够
+   * 标题/进度/按钮的宽度。staff（导演/主演）仍是 display:none，高度不变。
+   */
+  html[data-tv='1'] .hero-side {
+    display: flex;
+    width: 18rem;
+    padding-left: 0.75rem;
+  }
 }
 
-/*
- * 右栏（剧情简介）在 TV 上原本是 `hidden lg:flex` —— 投影仪视口 <1024
- * 永远看不到元数据。用户口径（2026-11-20）：hero 右侧的元数据也要显示。
- *
- * 收窄到 18rem 而不是 26rem：投影仪 902px 宽的卡片里，左栏要留够
- * 标题/进度/按钮的宽度。staff（导演/主演）仍是 display:none，高度不变。
- */
-html[data-tv='1'] .hero-side {
-  display: flex;
-  width: 18rem;
-  padding-left: 0.75rem;
-}
-@media (max-height: 600px) {
+@media (orientation: landscape) and (max-height: 600px) {
   html[data-tv='1'] .hero-side {
     width: 14rem;
     padding-left: 0.5rem;
   }
-}
-
-@media (max-height: 600px) {
   html[data-tv='1'] .hero-progress-text {
     display: none;
   }

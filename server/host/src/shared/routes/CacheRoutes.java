@@ -143,12 +143,15 @@ public final class CacheRoutes {
         String body = Api.read(ex.getRequestBody());
         JSONObject in = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
 
-        // 批量下载：{"items":[{site,vodId,ep,name,url}, ...]}
-        // 一次请求起整季，避免前端循环发 N 次（每集一个 HTTP 往返，还要自己排队）。
+        // 批量下载（旧兼容分支）：{"items":[{site,vodId,ep,name,url}, ...]}
+        // 保留旧响应结构，但任务必须归到批次固定并发池：过去这里直接 start，
+        // 整季 20 集 = 20 条任务同时开跑（每集再 4 路分片），会绕过 /api/cache/batch
+        // 的全局 2 路队列并触发源站 429/断流。
         JSONArray batch = in.optJSONArray("items");
         if (batch != null) {
             JSONArray started = new JSONArray();
             JSONArray skipped = new JSONArray();
+            Map<String, JSONObject> groups = new java.util.LinkedHashMap<>();
             for (int i = 0; i < batch.length(); i++) {
                 JSONObject it = batch.optJSONObject(i);
                 if (it == null) continue;
@@ -165,14 +168,43 @@ public final class CacheRoutes {
                     skipped.put(new JSONObject().put("ep", e).put("reason", "地址不被允许"));
                     continue;
                 }
-                String nu = normalizeSource(u);
+                JSONObject item = new JSONObject();
+                item.put("ep", e);
+                item.put("name", n);
+                item.put("url", normalizeSource(u));
+                JSONObject mm = core.VideoCache.metaOf(it);
+                java.util.Iterator<String> mk = mm.keys();
+                while (mk.hasNext()) {
+                    String k = mk.next();
+                    item.put(k, mm.optString(k, ""));
+                }
+                String key = s + "\u0001" + v;
+                JSONObject g = groups.get(key);
+                if (g == null) {
+                    g = new JSONObject();
+                    g.put("site", s);
+                    g.put("vodId", v);
+                    g.put("items", new JSONArray());
+                    groups.put(key, g);
+                }
+                g.getJSONArray("items").put(item);
+            }
+            for (JSONObject g : groups.values()) {
                 try {
-                    core.VideoCache.Task t = core.VideoCache.start(s, v, e, n, nu, "",
-                            core.VideoCache.metaOf(it));
-                    started.put(cacheJson(t));
+                    List<JSONObject> list = new ArrayList<>();
+                    JSONArray arr = g.getJSONArray("items");
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        if (o != null) list.add(o);
+                    }
+                    core.VideoCache.Batch b = core.VideoCache.startBatch(
+                            g.optString("site", ""), g.optString("vodId", ""), list);
+                    for (String tid : b.ids) {
+                        core.VideoCache.Task t = core.VideoCache.status(tid);
+                        if (t != null) started.put(cacheJson(t));
+                    }
                 } catch (Exception be) {
-                    skipped.put(new JSONObject().put("ep", e)
-                            .put("reason", String.valueOf(be.getMessage())));
+                    skipped.put(new JSONObject().put("reason", String.valueOf(be.getMessage())));
                 }
             }
             Api.sendJson(ex, 200, new JSONObject().put("ok", true)
@@ -211,10 +243,10 @@ public final class CacheRoutes {
      * <br>返回：{@code {"ok":true,"batch":"b...","ids":[...],"count":n,
      * "skipped":[{ep,reason}],"items":[{id,ep,state}]}}
      *
-     * <p><b>为什么用 /api/cache/batch 而不是复用 /api/cache 的 items 分支</b>：
-     * 旧分支是一次性把所有集同时 start（每集再 4 路分片），整季 20 集就是
-     * 80 条并发连接打同一个源站，实测会拿到 429 与断流；新端点走全局 2 路
-     * 队列，一集下完再起下一集。旧分支保留是为了不破坏已发布的前端。
+     * <p><b>为什么单独端点</b>：旧 `POST /api/cache` 的 items 分支过去会一次性
+     * 把所有集同时 start（每集再 4 路分片），整季 20 集就是 80 条并发连接打
+     * 同一个源站，实测会拿到 429 与断流；新端点走全局 2 路队列，一集下完再起
+     * 下一集。旧分支保留响应结构兼容老前端，但内部已统一转到批次并发池。
      *
      * <p>每个 item 的校验失败（缺 url、地址不安全）都进 {@code skipped}，
      * 不中断整批——整季里有一集地址是广告位是常态。

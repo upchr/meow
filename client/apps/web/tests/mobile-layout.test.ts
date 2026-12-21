@@ -347,3 +347,34 @@ describe('移动端布局：设置页', () => {
     expect(settings).toContain('max-sm:grid-cols-1')
   })
 })
+
+describe('移动端布局：TV 壳竖屏首页 hero 卡', () => {
+  const tokens = readFileSync(TOKENS, 'utf8')
+  const legacy = read('styles/legacy-css.css')
+
+  it('TV hero 的 18rem 右栏只在横屏生效，竖屏沿用 Web 响应式布局', () => {
+    /*
+     * 2026-12-21 小米 15 Pro 实拍：安卓手机装 TV 壳（UA 带 MeowTV → data-tv=1），
+     * 竖屏时 `html[data-tv='1'] .hero-side { display:flex; width:18rem }` 压过
+     * Tailwind 的 `hidden lg:flex`，左栏被挤成 0 宽，标题/按钮全变单字竖排。
+     * 竖屏必须退回 Web 的 <lg 隐藏右栏、w-20 海报档。
+     */
+    const start = tokens.indexOf('@media (orientation: landscape)', tokens.indexOf('TV / 投影仪：hero 让位'))
+    const end = tokens.indexOf('TV/老内核不给卡片阴影')
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const heroTv = tokens.slice(start, end)
+    expect(heroTv).toContain("html[data-tv='1'] .hero-side")
+    expect(heroTv).toContain('@media (orientation: landscape) {')
+    expect(heroTv).toContain('@media (orientation: landscape) and (max-height: 600px)')
+  })
+
+  it('老内层的 TV 海报高度档同样只在横屏生效（竖屏不能和 w-20 宽度错位）', () => {
+    expect(legacy).toMatch(
+      /@media \(orientation: landscape\) \{\s*html\[data-tv='1'\]\[data-legacy-css='1'\] \.hero-poster \{[^}]*height:\s*9rem/,
+    )
+    expect(legacy).toMatch(
+      /@media \(orientation: landscape\) and \(max-height: 600px\) \{\s*\/\*[\s\S]*?\*\/\s*html\[data-tv='1'\]\[data-legacy-css='1'\] \.hero-poster \{[^}]*height:\s*6\.75rem/,
+    )
+  })
+})
