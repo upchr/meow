@@ -901,7 +901,6 @@ async function cacheSeason() {
   cacheMsg.value = ''
   cacheBatchId.value = ''
   let needParse = 0
-  let needDash = 0
   try {
     const items: Array<{
       ep: string
@@ -924,12 +923,6 @@ async function cacheSeason() {
           needParse++
           continue
         }
-        const fmt = String(r.format || '').toLowerCase()
-        if (fmt.includes('dash') || fmt.includes('mpd')
-            || /(?:[?&](?:type|format)=mpd(?:&|$))|\.mpd(?:[?#]|$)/i.test(u)) {
-          needDash++
-          continue
-        }
         const it: (typeof items)[number] = { ep: ep.name, name: v.vod_name || '', url: u }
         const hh = headerJsonOf(r.header)
         if (hh) it.httpHeader = hh
@@ -948,9 +941,9 @@ async function cacheSeason() {
       }
     }
     if (!items.length) {
-      cacheMsg.value = needDash
-        ? '没有可直接下载的集（该线路仅提供 DASH 格式，暂不支持离线缓存）'
-        : '没有可直接下载的集（该线路需要解析器，解析出的地址带时效，存下来很快失效）'
+      cacheMsg.value = needParse
+        ? '没有可直接下载的集（该线路需要解析器，解析出的地址带时效，存下来很快失效）'
+        : '没有可直接下载的集'
       return
     }
     const r = await startBatchCache({
@@ -971,7 +964,6 @@ async function cacheSeason() {
     const parts = [`已加入 ${r.count} 集到下载队列`]
     if (r.skipped.length) parts.push(`后端跳过 ${r.skipped.length} 集（${r.skipped[0].reason}）`)
     if (needParse) parts.push(`${needParse} 集需解析器未加入`)
-    if (needDash) parts.push(`${needDash} 集为 DASH 格式暂不支持`)
     cacheMsg.value = parts.join('，')
   } catch (e: any) {
     cacheMsg.value = `加入下载队列失败：${e?.message || String(e)}`

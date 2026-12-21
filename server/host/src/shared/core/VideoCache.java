@@ -159,6 +159,23 @@ public final class VideoCache {
         public String danmakuUrl = "";
         /** 精确弹幕请求头（JSON）；用于离线时复用同一份预取缓存。 */
         public String danmakuHeader = "";
+        /**
+         * 本集专用的弹幕快照（cache/<id>/danmaku.xml）是否已落盘。
+         *
+         * <p>与全局弹幕缓存（dm|... / dmu|...，30 天 TTL + 200MB LRU）分开：
+         * 快照跟着视频缓存目录走，删缓存/配额淘汰一起删，只要视频还在就一定能离线看到
+         * **这一集**对应的弹幕，不会被全局 LRU 挤掉，也不会因为同名不同年共用标题 key
+         * 而被别的剧串台。
+         */
+        public boolean danmakuCached;
+        /** 快照来源（spider/hongguo/direct/iqiyi/tencent/danmu_api/disk/cache 等）。 */
+        public String danmakuSource = "";
+        /** 快照条数（XML 里 <d> 的数量；合法空 XML = 0）。 */
+        public int danmakuCount;
+        /** 解析这条弹幕用到的参数摘要（片名/集/分段/年份/来源），供诊断。 */
+        public String danmakuParams = "";
+        /** direct | empty | fallback | failed | skipped */
+        public String danmakuStatus = "";
 
         /*
          * 以下字段是「我的缓存」按剧聚合展示所需，2026-10-30 新增。
@@ -363,7 +380,14 @@ public final class VideoCache {
     private static void downloadPoster(Task t) {
         if (t.poster == null || t.poster.isEmpty()) return;
         try {
-            byte[] b = fetchBytes(t.poster);
+            // 海报图床常和视频同一个防盗链域：先带播放页带来的 Referer/UA 拉；
+            // 个别 CDN 不认源站 Referer 时再退回无自定义头重试一次。
+            String purl = t.poster.trim();
+            if (purl.startsWith("//")) purl = "https:" + purl;
+            byte[] b = fetchBytes(purl, t.httpHeader);
+            if (b == null || b.length < 100) {
+                b = fetchBytes(purl, null);
+            }
             if (b == null || b.length < 100) return;
             String ext = sniffImageExt(b);
             if (ext == null) return;
@@ -469,6 +493,17 @@ public final class VideoCache {
             t.kind = "hls";
             t.mediaFile = "";
             t.mime = "";
+            // 重新下载/续传要重新解析这一集的弹幕快照，旧快照先作废，避免
+            // 视频源已经换了（比如换了线路）却还留着上一份弹幕。
+            t.danmakuCached = false;
+            t.danmakuSource = "";
+            t.danmakuCount = 0;
+            t.danmakuParams = "";
+            t.danmakuStatus = "";
+            try {
+                Files.deleteIfExists(dirOf(id).resolve(DANMAKU_FILE));
+            } catch (Exception ignored) {
+            }
         } else {
             t = new Task();
             t.id = id;
@@ -508,8 +543,9 @@ public final class VideoCache {
         try {
             Path dir = dirOf(id);
             if (Files.isRegularFile(dir.resolve("playlist.m3u8"))) return true;
+            if (Files.isRegularFile(dir.resolve("manifest.mpd"))) return true;
             JSONObject m = readMeta(id);
-            if (m != null) {
+            if (m != null && !"dash".equals(m.optString("kind", ""))) {
                 String f = m.optString("file", "");
                 if (!f.isEmpty() && Files.isRegularFile(dir.resolve(f))) return true;
             }
@@ -526,7 +562,7 @@ public final class VideoCache {
         try {
             Path dir = dirOf(id);
             JSONObject m = readMeta(id);
-            if (m != null) {
+            if (m != null && "file".equals(m.optString("kind", "file"))) {
                 String f = m.optString("file", "");
                 if (!f.isEmpty()) {
                     Path p = dir.resolve(f).normalize();
@@ -609,6 +645,19 @@ public final class VideoCache {
      * @param vodName 纯剧名（不含"第N集"）
      * @param ep      集数文本（如 "第3集" / "3"），解成数字才能对上播放时的 key
      */
+    /** 缓存目录里的弹幕快照文件名（与视频同目录，随视频删除/淘汰）。 */
+    private static final String DANMAKU_FILE = "danmaku.xml";
+
+    public static final class DanmakuResult {
+        /** 弹幕 XML；合法空 XML（<i></i>）也算有结果。网络/匹配失败为空串。 */
+        public String xml = "";
+        public String source = "";
+        public String params = "";
+        /** direct | empty | fallback | failed | skipped */
+        public String status = "";
+        public int count;
+    }
+
     public interface DanmakuPrefetcher {
         /**
          * @param vodName     纯剧名（不含"第N集"）
@@ -616,8 +665,10 @@ public final class VideoCache {
          * @param directUrl   spider/红果给出的精确弹幕地址；空=只走标题搜索链
          * @param headerJson  精确弹幕所需的请求头（JSON）；可为空
          * @param year        年份（用于同名剧候选打分）；0=未知
+         * @param playUrl     视频源地址（后端可据此派生红果等精确弹幕地址）
          */
-        void prefetch(String vodName, String ep, String directUrl, String headerJson, int year);
+        DanmakuResult prefetch(String vodName, String ep, String directUrl,
+                               String headerJson, int year, String playUrl);
     }
 
     private static volatile DanmakuPrefetcher danmakuPrefetcher;
@@ -626,23 +677,67 @@ public final class VideoCache {
         danmakuPrefetcher = p;
     }
 
+    /** 这一集的弹幕快照文件；不存在/为空返回 null。 */
+    public static Path danmakuFileOf(String id) {
+        try {
+            Path p = dirOf(id).resolve(DANMAKU_FILE);
+            if (Files.isRegularFile(p) && Files.size(p) > 0) return p;
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    public static boolean hasDanmaku(String id) {
+        return danmakuFileOf(id) != null;
+    }
+
+    public static String readDanmaku(String id) {
+        try {
+            Path p = danmakuFileOf(id);
+            if (p == null) return "";
+            long sz = Files.size(p);
+            if (sz > 32L * 1024 * 1024) return "";
+            return new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 把这一集的弹幕 XML 写进缓存目录（先写 .part 再原子改名）。 */
+    public static boolean writeDanmaku(String id, String xml) {
+        if (xml == null || xml.trim().isEmpty()) return false;
+        try {
+            Path dir = dirOf(id);
+            Path out = dir.resolve(DANMAKU_FILE);
+            Path part = dir.resolve(DANMAKU_FILE + ".part");
+            Files.write(part, xml.getBytes(StandardCharsets.UTF_8));
+            Files.move(part, out, StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        } catch (Exception e) {
+            System.out.println("[cache] 弹幕快照写入失败 " + id + ": " + e);
+            return false;
+        }
+    }
+
     /**
-     * 抓这一集的弹幕并落盘。失败不影响下载（弹幕没有也能看），
-     * 但要在日志里说清楚，否则"离线没弹幕"会变成无从查起的问题。
+     * 抓这一集的弹幕并写成任务专属快照。
      *
-     * <p>把缓存时已知的精确弹幕地址一起带过去：B 站/红果这类直取弹幕
-     * 和按片名搜索完全是两份数据，预取时漏掉直取地址，离线就只能回退
-     * 标题链（可能搜不到，或者搜到同名别的剧）。
+     * <p>解析走与在线点播同一条链（精确直取优先，失败才按片名搜索并取多源最优），
+     * 结果写到 {@code cache/<id>/danmaku.xml}。离线播放优先用这份快照，不再依赖
+     * 全局弹幕缓存的 TTL/LRU，也不会被同名不同年的标题 key 覆盖。
      */
-    private static void prefetchDanmaku(Task t) {
+    private static DanmakuResult prefetchDanmaku(Task t) {
+        DanmakuResult empty = new DanmakuResult();
+        empty.status = "skipped";
         DanmakuPrefetcher p = danmakuPrefetcher;
-        if (p == null) return;
+        if (p == null) return empty;
         String name = t.vodName == null ? "" : t.vodName.trim();
         if (name.isEmpty()) {
             // 老任务/直连入口可能没有 vodName，name 里通常带剧名
             name = stripEpSuffix(t.name == null ? "" : t.name);
         }
-        if (name.isEmpty() && (t.danmakuUrl == null || t.danmakuUrl.trim().isEmpty())) return;
+        String direct = t.danmakuUrl == null ? "" : t.danmakuUrl.trim();
+        if (name.isEmpty() && direct.isEmpty()) return empty;
         int year = 0;
         try {
             java.util.regex.Matcher m = java.util.regex.Pattern
@@ -651,11 +746,15 @@ public final class VideoCache {
         } catch (Exception ignored) {
         }
         try {
-            p.prefetch(name, t.ep == null ? "" : t.ep,
-                    t.danmakuUrl == null ? "" : t.danmakuUrl,
-                    t.danmakuHeader == null ? "" : t.danmakuHeader, year);
+            DanmakuResult r = p.prefetch(name, t.ep == null ? "" : t.ep,
+                    direct, t.danmakuHeader == null ? "" : t.danmakuHeader, year,
+                    t.sourceUrl == null ? "" : t.sourceUrl);
+            return r == null ? empty : r;
         } catch (Throwable ex) {
             System.out.println("[cache] 弹幕预取失败 " + t.id + ": " + ex);
+            DanmakuResult r = new DanmakuResult();
+            r.status = "failed";
+            return r;
         }
     }
 
@@ -670,6 +769,10 @@ public final class VideoCache {
             }
             if (probe.error != null) {
                 if (!stopped(t, token)) fail(t, probe.error);
+                return;
+            }
+            if (probe.dash) {
+                runDash(t, probe.text, token);
                 return;
             }
             if (probe.file) {
@@ -891,6 +994,8 @@ public final class VideoCache {
     /** 源探测结果：m3u8 文本，或单文件媒体类型。 */
     private static final class SourceProbe {
         boolean file;
+        /** DASH MPD 清单（text 里是完整 XML） */
+        boolean dash;
         String text = "";
         String ext = "mp4";
         String mime = "video/mp4";
@@ -944,8 +1049,17 @@ public final class VideoCache {
                 }
                 String lowct = ct.toLowerCase(java.util.Locale.ROOT);
                 String lowpre = prefix.toLowerCase(java.util.Locale.ROOT);
-                if (lowpre.startsWith("<mpd") || lowct.contains("dash+xml")) {
-                    return new SourceProbe("暂不支持 DASH（MPD）视频缓存");
+                if (lowpre.contains("<mpd") || lowct.contains("dash+xml")) {
+                    while ((n = in.read(buf)) != -1) {
+                        bos.write(buf, 0, n);
+                        if (bos.size() > 4 * 1024 * 1024) {
+                            return new SourceProbe("MPD 清单过大");
+                        }
+                    }
+                    SourceProbe p = new SourceProbe();
+                    p.dash = true;
+                    p.text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                    return p;
                 }
                 if (lowpre.startsWith("<") || prefix.startsWith("{")
                         || lowct.contains("text/html") || lowct.contains("application/json")) {
@@ -1118,6 +1232,11 @@ public final class VideoCache {
             meta.put("httpHeader", t.httpHeader == null ? "" : t.httpHeader);
             meta.put("danmakuUrl", t.danmakuUrl == null ? "" : t.danmakuUrl);
             meta.put("danmakuHeader", t.danmakuHeader == null ? "" : t.danmakuHeader);
+            meta.put("danmakuCached", t.danmakuCached);
+            meta.put("danmakuSource", t.danmakuSource == null ? "" : t.danmakuSource);
+            meta.put("danmakuCount", t.danmakuCount);
+            meta.put("danmakuParams", t.danmakuParams == null ? "" : t.danmakuParams);
+            meta.put("danmakuStatus", t.danmakuStatus == null ? "" : t.danmakuStatus);
             /*
              * 展示元数据一起落盘：离线打开缓存页时，源站和列表接口都够不着，
              * 海报地址/剧名/年份只能从这里读（见 Task 里新增字段的注释）。
@@ -1142,11 +1261,28 @@ public final class VideoCache {
             saveManifest();
             return;
         }
-        prefetchDanmaku(t);
+        DanmakuResult dm = prefetchDanmaku(t);
         if (t.runId != token || stopped(t, token)) {
             t.resumable = hasAnySegment(t.id) || hasPartialMedia(t.id);
             saveManifest();
             return;
+        }
+        if (dm != null) {
+            t.danmakuStatus = dm.status == null ? "" : dm.status;
+            t.danmakuSource = dm.source == null ? "" : dm.source;
+            t.danmakuParams = dm.params == null ? "" : dm.params;
+            t.danmakuCount = dm.count;
+            if (dm.xml != null && !dm.xml.trim().isEmpty()) {
+                if (writeDanmaku(t.id, dm.xml)) {
+                    t.danmakuCached = true;
+                } else {
+                    t.danmakuCached = false;
+                }
+            } else {
+                t.danmakuCached = false;
+            }
+            // 弹幕快照状态写回 meta.json（离线缓存页/诊断会读）
+            writeDoneMeta(t);
         }
         t.state = "done";
         t.percent = 100;
@@ -1157,6 +1293,398 @@ public final class VideoCache {
             enforceQuota();
         } catch (Throwable ignored) {
         }
+    }
+
+    // ------------------------------------------------------------ DASH（SegmentBase 单文件轨）
+
+    private static final class DashAsset {
+        final String url;
+        final String fileName;
+        final String mime;
+
+        DashAsset(String url, String fileName, String mime) {
+            this.url = url;
+            this.fileName = fileName;
+            this.mime = mime;
+        }
+    }
+
+    private static final class DashRep {
+        Map<String, String> attrs = new LinkedHashMap<>();
+        String mime = "";
+        String baseUrl = "";
+        String indexRange = "";
+        String initRange = "";
+        String codecs = "";
+        long bandwidth;
+    }
+
+    private static String xmlUnescape(String s) {
+        if (s == null) return "";
+        return s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&apos;", "'");
+    }
+
+    private static String xmlEscapeAttr(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;");
+    }
+
+    private static Map<String, String> xmlAttrs(String tag) {
+        Map<String, String> m = new LinkedHashMap<>();
+        if (tag == null) return m;
+        java.util.regex.Matcher am = java.util.regex.Pattern
+                .compile("([A-Za-z0-9:_-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
+                .matcher(tag);
+        while (am.find()) {
+            String v = am.group(2) != null ? am.group(2) : am.group(3);
+            m.put(am.group(1), xmlUnescape(v));
+        }
+        return m;
+    }
+
+    private static long parseLongSafe(String s, long def) {
+        try {
+            return Long.parseLong((s == null ? "" : s).trim());
+        } catch (Exception e) {
+            return def;
+        }
+    }
+
+    private static DashRep pickDashRep(List<DashRep> reps, boolean video) {
+        DashRep best = null;
+        long bestScore = Long.MIN_VALUE;
+        for (DashRep r : reps) {
+            String c = r.codecs == null ? "" : r.codecs.toLowerCase(java.util.Locale.ROOT);
+            long pref;
+            if (video) {
+                // H.264 兼容性最好（TV WebView / 桌面 Chrome / Safari 硬件解码都稳），优先；
+                // 没有 H.264 再退 HEVC / AV1。
+                if (c.startsWith("avc1") || c.startsWith("avc3")) pref = 3;
+                else if (c.startsWith("hev1") || c.startsWith("hvc1")) pref = 2;
+                else if (c.startsWith("av01")) pref = 1;
+                else pref = 0;
+            } else {
+                // AAC-LC 最稳；HE-AAC（mp4a.40.5）部分 TV 内核不支持，放后面。
+                if (c.startsWith("mp4a.40.2")) pref = 3;
+                else if (c.startsWith("mp4a")) pref = 2;
+                else pref = 1;
+            }
+            long score = pref * 1_000_000_000_000L + r.bandwidth;
+            if (score > bestScore) {
+                bestScore = score;
+                best = r;
+            }
+        }
+        return best;
+    }
+
+    private static void appendDashAdaptation(StringBuilder sb, DashRep r, String type, String localName) {
+        sb.append("<AdaptationSet mimeType=\"").append(xmlEscapeAttr(r.mime)).append("\">\n");
+        sb.append("<ContentComponent contentType=\"").append(type).append("\"/>\n");
+        sb.append("<Representation");
+        boolean hasMime = false;
+        for (Map.Entry<String, String> e : r.attrs.entrySet()) {
+            String k = e.getKey();
+            if (k == null || k.isEmpty()) continue;
+            if ("mimeType".equals(k)) hasMime = true;
+            sb.append(' ').append(k).append("=\"").append(xmlEscapeAttr(e.getValue())).append('"');
+        }
+        if (!hasMime) sb.append(" mimeType=\"").append(xmlEscapeAttr(r.mime)).append('"');
+        sb.append(">\n<BaseURL>").append(localName).append("</BaseURL>\n");
+        sb.append("<SegmentBase indexRange=\"").append(xmlEscapeAttr(r.indexRange)).append("\">");
+        sb.append("<Initialization range=\"").append(xmlEscapeAttr(r.initRange)).append("\"/>");
+        sb.append("</SegmentBase>\n</Representation>\n</AdaptationSet>\n");
+    }
+
+    /**
+     * 解析 MPD 并生成本地 MPD + 待下载分轨列表。
+     *
+     * <p>目前支持最主流的 SegmentBase + 单 BaseURL 形态（B 站 Guard 的 MPD 就是：
+     * 一个视频 m4s + 一个音频 m4s，配合 indexRange/Initialization range 做 DASH
+     * 点播——文件本身是完整单文件，本地保留相同字节区间即可原样离线播放）。
+     * SegmentTemplate/SegmentList 等分片形态暂不支持，快速返回可读原因。
+     */
+    private static String buildLocalDashMpd(String mpd, String sourceUrl, List<DashAsset> assetsOut)
+            throws Exception {
+        if (mpd == null || mpd.trim().isEmpty()) throw new Exception("DASH 清单为空");
+        java.util.regex.Matcher mpdTag = java.util.regex.Pattern
+                .compile("<MPD\\b[^>]*>", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(mpd);
+        if (!mpdTag.find()) throw new Exception("DASH 清单缺少 MPD 根节点");
+        Map<String, String> root = xmlAttrs(mpdTag.group());
+        String dur = root.getOrDefault("mediaPresentationDuration", "");
+        String minBuf = root.getOrDefault("minBufferTime", "PT1.5S");
+
+        List<DashRep> videos = new ArrayList<>();
+        List<DashRep> audios = new ArrayList<>();
+        java.util.regex.Matcher asM = java.util.regex.Pattern
+                .compile("<AdaptationSet\\b[^>]*>(.*?)</AdaptationSet>",
+                        java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL)
+                .matcher(mpd);
+        while (asM.find()) {
+            String block = asM.group(0);
+            String open = block.substring(0, block.indexOf('>') + 1);
+            Map<String, String> asAttrs = xmlAttrs(open);
+            String asMime = asAttrs.getOrDefault("mimeType", "");
+            String asType = "";
+            java.util.regex.Matcher cc = java.util.regex.Pattern
+                    .compile("<ContentComponent\\b[^>]*>", java.util.regex.Pattern.CASE_INSENSITIVE)
+                    .matcher(block);
+            if (cc.find()) {
+                Map<String, String> cca = xmlAttrs(cc.group());
+                asType = cca.getOrDefault("contentType", "");
+            }
+            if (asType.isEmpty()) {
+                if (asMime.startsWith("video")) asType = "video";
+                else if (asMime.startsWith("audio")) asType = "audio";
+            }
+            java.util.regex.Matcher rm = java.util.regex.Pattern
+                    .compile("<Representation\\b[^>]*>(.*?)</Representation>",
+                            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL)
+                    .matcher(block);
+            while (rm.find()) {
+                String rblock = rm.group(0);
+                String ropen = rblock.substring(0, rblock.indexOf('>') + 1);
+                Map<String, String> attrs = xmlAttrs(ropen);
+                String mime = attrs.getOrDefault("mimeType", asMime);
+                String type = asType;
+                if (type.isEmpty()) {
+                    if (mime.startsWith("video")) type = "video";
+                    else if (mime.startsWith("audio")) type = "audio";
+                }
+                String codecs = attrs.getOrDefault("codecs", "");
+                if (type.isEmpty()) {
+                    String cl = codecs.toLowerCase(java.util.Locale.ROOT);
+                    if (cl.startsWith("avc") || cl.startsWith("hev") || cl.startsWith("av01")) type = "video";
+                    else if (cl.startsWith("mp4a")) type = "audio";
+                }
+                if (!"video".equals(type) && !"audio".equals(type)) continue;
+
+                java.util.regex.Matcher bm = java.util.regex.Pattern
+                        .compile("<BaseURL[^>]*>(.*?)</BaseURL>",
+                                java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL)
+                        .matcher(rblock);
+                if (!bm.find()) continue;
+                String base = xmlUnescape(bm.group(1).trim());
+                if (base.isEmpty()) continue;
+                java.util.regex.Matcher sbM = java.util.regex.Pattern
+                        .compile("<SegmentBase\\b([^>]*)>(.*?)</SegmentBase>",
+                                java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL)
+                        .matcher(rblock);
+                if (!sbM.find()) continue; // 分片型 DASH（SegmentTemplate/List）暂不支持
+                Map<String, String> sbAttrs = xmlAttrs(sbM.group(1));
+                String idxRange = sbAttrs.getOrDefault("indexRange", "");
+                if (idxRange.isEmpty()) continue;
+                java.util.regex.Matcher initM = java.util.regex.Pattern
+                        .compile("<Initialization\\b[^>]*>",
+                                java.util.regex.Pattern.CASE_INSENSITIVE)
+                        .matcher(sbM.group(2));
+                String initRange = "";
+                if (initM.find()) {
+                    Map<String, String> ia = xmlAttrs(initM.group());
+                    initRange = ia.getOrDefault("range", "");
+                }
+                if (initRange.isEmpty()) continue;
+
+                DashRep rep = new DashRep();
+                rep.attrs = attrs;
+                rep.baseUrl = base;
+                rep.indexRange = idxRange;
+                rep.initRange = initRange;
+                rep.codecs = codecs;
+                rep.mime = mime.isEmpty()
+                        ? ("video".equals(type) ? "video/mp4" : "audio/mp4") : mime;
+                rep.bandwidth = parseLongSafe(attrs.getOrDefault("bandwidth", "0"), 0);
+                if ("video".equals(type)) videos.add(rep);
+                else audios.add(rep);
+            }
+        }
+        if (videos.isEmpty()) {
+            throw new Exception("暂不支持此 DASH 清单（仅支持 SegmentBase 单文件轨）");
+        }
+        DashRep v = pickDashRep(videos, true);
+        DashRep a = audios.isEmpty() ? null : pickDashRep(audios, false);
+        if (v == null) throw new Exception("DASH 清单没有可用视频轨");
+
+        assetsOut.clear();
+        assetsOut.add(new DashAsset(resolve(sourceUrl, v.baseUrl), "dash-video.m4s", v.mime));
+        if (a != null) {
+            assetsOut.add(new DashAsset(resolve(sourceUrl, a.baseUrl), "dash-audio.m4s", a.mime));
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        sb.append("<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\"");
+        if (!dur.isEmpty()) sb.append(" mediaPresentationDuration=\"").append(xmlEscapeAttr(dur)).append('"');
+        if (!minBuf.isEmpty()) sb.append(" minBufferTime=\"").append(xmlEscapeAttr(minBuf)).append('"');
+        sb.append(">\n<Period");
+        if (!dur.isEmpty()) sb.append(" duration=\"").append(xmlEscapeAttr(dur)).append("\" start=\"PT0S\"");
+        sb.append(">\n");
+        appendDashAdaptation(sb, v, "video", "dash-video.m4s");
+        if (a != null) appendDashAdaptation(sb, a, "audio", "dash-audio.m4s");
+        sb.append("</Period>\n</MPD>\n");
+        return sb.toString();
+    }
+
+    private static boolean hasAnyDashAsset(String id) {
+        try {
+            Path d = dirOf(id);
+            if (!Files.isDirectory(d)) return false;
+            try (java.nio.file.DirectoryStream<Path> st = Files.newDirectoryStream(d, "dash-*")) {
+                for (Path p : st) {
+                    try {
+                        if (Files.isRegularFile(p) && Files.size(p) > 0) return true;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean downloadDashAsset(Task t, DashAsset a, int index, int count,
+                                             long baseBytes, long token) {
+        Path dir = dirOf(t.id);
+        Path finalPath = dir.resolve(a.fileName);
+        Path part = dir.resolve(a.fileName + ".part");
+        HttpURLConnection c = null;
+        try {
+            long existing = Files.isRegularFile(part) ? Files.size(part) : 0L;
+            c = openMediaConnection(a.url, t.httpHeader);
+            c.setReadTimeout(60_000);
+            if (existing > 0) c.setRequestProperty("Range", "bytes=" + existing + "-");
+            int code = c.getResponseCode();
+            boolean append;
+            long total;
+            if (existing > 0 && code == 206) {
+                append = true;
+                total = parseTotalFromRange(c.getHeaderField("Content-Range"),
+                        c.getContentLengthLong(), existing);
+            } else if (code == 200) {
+                append = false;
+                existing = 0;
+                total = c.getContentLengthLong();
+            } else {
+                return false;
+            }
+            long written = append ? existing : 0L;
+            t.bytes = baseBytes + written;
+            if (total > 0) {
+                t.percent = (int) Math.min(99L,
+                        ((long) index * 100L / count) + (written * 100L / total) / count);
+            }
+            try (InputStream in = c.getInputStream();
+                 OutputStream os = append
+                         ? Files.newOutputStream(part, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+                         : Files.newOutputStream(part, StandardOpenOption.CREATE,
+                                 StandardOpenOption.TRUNCATE_EXISTING)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (stopped(t, token)) return false;
+                    os.write(buf, 0, n);
+                    written += n;
+                    t.bytes = baseBytes + written;
+                    if (total > 0) {
+                        t.percent = (int) Math.min(99L,
+                                ((long) index * 100L / count) + (written * 100L / total) / count);
+                    }
+                    touchManifest(t);
+                }
+            }
+            if (written <= 0 || stopped(t, token)) return false;
+            Files.move(part, finalPath, StandardCopyOption.REPLACE_EXISTING);
+            t.bytes = baseBytes + written;
+            return true;
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static void runDash(Task t, String mpd, long token) {
+        Path dir = dirOf(t.id);
+        List<DashAsset> assets = new ArrayList<>();
+        String localMpd;
+        try {
+            localMpd = buildLocalDashMpd(mpd, t.sourceUrl, assets);
+        } catch (Throwable e) {
+            if (!stopped(t, token)) {
+                String msg = e.getMessage() == null ? "DASH 清单解析失败" : e.getMessage();
+                fail(t, msg);
+            }
+            return;
+        }
+        if (assets.isEmpty()) {
+            if (!stopped(t, token)) fail(t, "DASH 清单没有可下载的轨道");
+            return;
+        }
+        t.kind = "dash";
+        t.mediaFile = "manifest.mpd";
+        t.mime = "application/dash+xml";
+        t.total = assets.size();
+        t.done = 0;
+        t.percent = 0;
+        long totalWritten = 0;
+        for (int i = 0; i < assets.size(); i++) {
+            if (stopped(t, token)) {
+                t.resumable = hasAnyDashAsset(t.id);
+                saveManifest();
+                return;
+            }
+            DashAsset a = assets.get(i);
+            Path finalPath = dir.resolve(a.fileName);
+            long existing = 0;
+            try {
+                if (Files.isRegularFile(finalPath)) existing = Files.size(finalPath);
+            } catch (Exception ignored) {
+            }
+            if (existing <= 0) {
+                boolean ok = downloadDashAsset(t, a, i, assets.size(), totalWritten, token);
+                if (stopped(t, token)) {
+                    t.resumable = hasAnyDashAsset(t.id);
+                    saveManifest();
+                    return;
+                }
+                if (!ok) {
+                    fail(t, "DASH 分轨下载失败：" + a.fileName);
+                    return;
+                }
+                try {
+                    existing = Files.size(finalPath);
+                } catch (Exception ignored) {
+                    existing = 0;
+                }
+            }
+            if (existing <= 0) {
+                fail(t, "DASH 分轨为空：" + a.fileName);
+                return;
+            }
+            totalWritten += existing;
+            t.bytes = totalWritten;
+            t.done = i + 1;
+            t.percent = Math.min(99, (i + 1) * 100 / assets.size());
+            touchManifest(t);
+        }
+        if (stopped(t, token)) {
+            t.resumable = hasAnyDashAsset(t.id);
+            saveManifest();
+            return;
+        }
+        try {
+            Files.write(dir.resolve("manifest.mpd"), localMpd.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            fail(t, "DASH 本地清单写入失败");
+            return;
+        }
+        t.percent = 100;
+        writeDoneMeta(t);
+        finishDone(t, token);
     }
 
     private static boolean hasByterange(List<String> lines, int idx) {
@@ -1227,6 +1755,22 @@ public final class VideoCache {
     private static String resolve(String base, String uri) {
         if (uri == null || uri.isEmpty()) return base;
         if (uri.startsWith("http://") || uri.startsWith("https://")) return uri;
+        if (uri.startsWith("//")) {
+            try {
+                URI b = URI.create(base);
+                return (b.getScheme() == null ? "https" : b.getScheme()) + ":" + uri;
+            } catch (Exception ignored) {
+            }
+        }
+        if (uri.startsWith("/")) {
+            try {
+                URI b = URI.create(base);
+                if (b.getScheme() != null && b.getRawAuthority() != null) {
+                    return b.getScheme() + "://" + b.getRawAuthority() + uri;
+                }
+            } catch (Exception ignored) {
+            }
+        }
         try {
             return URI.create(base).resolve(uri).toString();
         } catch (Exception e) {
@@ -1390,6 +1934,11 @@ public final class VideoCache {
                 o.put("httpHeader", t.httpHeader);
                 o.put("danmakuUrl", t.danmakuUrl);
                 o.put("danmakuHeader", t.danmakuHeader);
+                o.put("danmakuCached", t.danmakuCached);
+                o.put("danmakuSource", t.danmakuSource);
+                o.put("danmakuCount", t.danmakuCount);
+                o.put("danmakuParams", t.danmakuParams);
+                o.put("danmakuStatus", t.danmakuStatus);
                 tasks.put(o);
             }
             JSONArray batches = new JSONArray();
@@ -1502,6 +2051,11 @@ public final class VideoCache {
                     t.httpHeader = o.optString("httpHeader", "");
                     t.danmakuUrl = o.optString("danmakuUrl", "");
                     t.danmakuHeader = o.optString("danmakuHeader", "");
+                    t.danmakuCached = o.optBoolean("danmakuCached", false);
+                    t.danmakuSource = o.optString("danmakuSource", "");
+                    t.danmakuCount = o.optInt("danmakuCount", 0);
+                    t.danmakuParams = o.optString("danmakuParams", "");
+                    t.danmakuStatus = o.optString("danmakuStatus", "");
                     if ("running".equals(t.state) || "idle".equals(t.state)) {
                         // 进程重启打断的；有分片或至少有源地址就能续
                         t.state = "failed";
@@ -1512,6 +2066,12 @@ public final class VideoCache {
                 }
             }
             pruneOldEntries();
+            // 批次里对应的任务已经被删除（用户清了缓存/换了设备）→ 从批次摘掉，
+            // 否则重启后批次卡在「排队中 0/N」永远跑不完。
+            for (Batch b : new ArrayList<>(BATCHES.values())) {
+                b.ids.removeIf(tid -> !TASKS.containsKey(tid));
+                if (b.ids.isEmpty()) BATCHES.remove(b.id);
+            }
             System.out.println("[cache] 任务清单已恢复: " + TASKS.size() + " 条, "
                     + BATCHES.size() + " 个批次");
         } catch (Exception e) {
@@ -1536,11 +2096,16 @@ public final class VideoCache {
             if (now - t.updatedAt < keepMs) continue;
             drop.add(e.getKey());
         }
-        for (String id : drop) TASKS.remove(id);
+        for (String id : drop) {
+            TASKS.remove(id);
+            for (Batch b : BATCHES.values()) b.ids.remove(id);
+        }
         // 批次记录只留最近 7 天，否则每下一次整季就多一条永久垃圾
         List<String> dropBatches = new ArrayList<>();
         for (Map.Entry<String, Batch> e : BATCHES.entrySet()) {
-            if (now - e.getValue().createdAt >= keepMs) dropBatches.add(e.getKey());
+            if (now - e.getValue().createdAt >= keepMs || e.getValue().ids.isEmpty()) {
+                dropBatches.add(e.getKey());
+            }
         }
         for (String id : dropBatches) BATCHES.remove(id);
         if (!drop.isEmpty() || !dropBatches.isEmpty()) {
@@ -1657,7 +2222,7 @@ public final class VideoCache {
         for (String id : b.ids) {
             Task t = TASKS.get(id);
             JSONObject o = new JSONObject();
-            String state = t == null ? "idle" : t.state;
+            String state = t == null ? "canceled" : t.state;
             try {
                 o.put("id", id);
                 o.put("ep", t == null ? "" : t.ep);
@@ -2156,6 +2721,9 @@ public final class VideoCache {
                 ep.put("bytes", size);
                 boolean hasPlaylist = hasLocalMedia(id);
                 ep.put("playable", hasPlaylist);
+                ep.put("danmakuCached", hasDanmaku(id));
+                ep.put("danmakuCount", meta.optInt("danmakuCount", 0));
+                ep.put("danmakuSource", meta.optString("danmakuSource", ""));
                 // 内存任务表里的实时状态优先；没有任务（重启后重建）就按文件判
                 Task t = TASKS.get(id);
                 if (t != null) {
@@ -2238,6 +2806,9 @@ public final class VideoCache {
                 ep.put("name", t.name == null ? "" : t.name);
                 ep.put("bytes", size);
                 ep.put("playable", hasLocalMedia(t.id));
+                ep.put("danmakuCached", t.danmakuCached || hasDanmaku(t.id));
+                ep.put("danmakuCount", t.danmakuCount);
+                ep.put("danmakuSource", t.danmakuSource == null ? "" : t.danmakuSource);
                 ep.put("state", t.state);
                 ep.put("percent", t.percent);
                 eps.put(ep);
@@ -2375,6 +2946,17 @@ public final class VideoCache {
 
     public static boolean delete(String id) {
         TASKS.remove(id);
+        // 用户删掉某集/整剧时同步从批次记录里摘掉：否则批次进度里还留着
+        // 已不存在的 id，被当成"排队中"，批次永远 running 0/N（实测踩过）。
+        try {
+            List<String> emptyBatches = new ArrayList<>();
+            for (Batch b : BATCHES.values()) {
+                b.ids.remove(id);
+                if (b.ids.isEmpty()) emptyBatches.add(b.id);
+            }
+            for (String bid : emptyBatches) BATCHES.remove(bid);
+        } catch (Exception ignored) {
+        }
         saveManifest();
         try {
             Path d = dirOf(id);
@@ -2411,6 +2993,11 @@ public final class VideoCache {
         s.httpHeader = m.optString("httpHeader", "");
         s.danmakuUrl = m.optString("danmakuUrl", "");
         s.danmakuHeader = m.optString("danmakuHeader", "");
+        s.danmakuCached = m.optBoolean("danmakuCached", hasDanmaku(id));
+        s.danmakuSource = m.optString("danmakuSource", "");
+        s.danmakuCount = m.optInt("danmakuCount", 0);
+        s.danmakuParams = m.optString("danmakuParams", "");
+        s.danmakuStatus = m.optString("danmakuStatus", "");
         s.poster = m.optString("poster", "");
         s.posterFile = m.optString("posterFile", "");
         s.vodName = m.optString("vodName", "");

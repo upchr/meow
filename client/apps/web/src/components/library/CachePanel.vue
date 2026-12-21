@@ -406,6 +406,13 @@ function epTitle(e: CachedEpisode): string {
   return `第 ${e.ep || '?'} 集 · ${epStateText(e)}` + (e.playable ? ' · 点击播放' : '')
 }
 
+function epDanmakuText(e: CachedEpisode): string {
+  if (e.state !== 'done') return ''
+  if (!e.danmakuCached) return '弹幕未缓存'
+  if ((e.danmakuCount || 0) > 0) return `弹幕 ${e.danmakuCount} 条`
+  return '弹幕已缓存（暂无弹幕）'
+}
+
 /**
  * 选集格子的点击语义：能播就播，不能播就只选中。
  *
@@ -437,6 +444,7 @@ async function control(action: 'pause' | 'cancel' | 'delete', ids: string[], key
   ctrlBusy.value = { ...ctrlBusy.value, [key]: true }
   try {
     await controlCache(action, ids)
+    window.dispatchEvent(new Event('meow:cache-changed'))
     await refresh(true)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -464,6 +472,15 @@ async function pauseVod(v: CachedVod) {
   const ids = runningEps(v).map((e) => e.id)
   if (!ids.length) return
   await control('pause', ids, 'vod:' + v.site + '|' + v.vodId)
+}
+
+/** 暂停全部正在下载的集（出门/登机前一键停流量）。 */
+async function pauseAllRunning() {
+  const ids = shownVods.value.flatMap((v) =>
+    v.eps.filter((e) => e.state === 'running').map((e) => e.id),
+  )
+  if (!ids.length) return
+  await control('pause', ids, 'all')
 }
 
 /**
@@ -952,6 +969,7 @@ onBeforeUnmount(() => {
       >
         <span class="text-xs text-ink-2">第 {{ selEpObj.ep || '?' }} 集</span>
         <span class="text-[11px]" :class="epStateClass(selEpObj)">{{ epStateText(selEpObj) }}</span>
+        <span v-if="epDanmakuText(selEpObj)" class="text-[11px] text-ink-3">{{ epDanmakuText(selEpObj) }}</span>
         <span class="min-w-0 flex-1" />
         <button
           v-if="selEpObj.state === 'failed' || selEpObj.state === 'paused'"
@@ -1004,6 +1022,14 @@ onBeforeUnmount(() => {
       >
         下载中 {{ activeCount }} 集
       </span>
+      <button
+        v-if="activeCount"
+        class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+        :disabled="!!ctrlBusy['all']"
+        @click="pauseAllRunning"
+      >
+        {{ ctrlBusy['all'] ? '暂停中…' : '全部暂停' }}
+      </button>
       <span
         v-if="quotaBytes && totalBytes > quotaBytes * 0.9"
         class="rounded-full bg-hot/15 px-2 py-0.5 text-[11px] text-hot"
@@ -1124,7 +1150,7 @@ onBeforeUnmount(() => {
                   {{ itemStateText(it) }}
                 </span>
                 <span class="shrink-0 text-ink-3">
-                  <template v-if="it.kind !== 'file' && it.total">{{ it.done }}/{{ it.total }} 片</template>
+                  <template v-if="(it.kind === 'hls' || !it.kind) && it.total">{{ it.done }}/{{ it.total }} 片</template>
                 </span>
                 <span v-if="it.bytes" class="shrink-0 text-ink-3">{{ fmtSize(it.bytes) }}</span>
               </li>
@@ -1180,9 +1206,25 @@ onBeforeUnmount(() => {
               那会新建线程直接开跑、绕过整季 2 路队列。让它自己排到就行。
             -->
             <button
-              v-if="t.state !== 'idle'"
+              v-if="t.state === 'running' || t.state === 'paused'"
+              class="shrink-0 rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+              :disabled="!!ctrlBusy[t.id]"
+              @click="control('pause', [t.id], t.id)"
+            >
+              暂停
+            </button>
+            <button
+              v-if="t.state === 'running' || t.state === 'paused'"
+              class="shrink-0 rounded-md px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+              :disabled="!!ctrlBusy[t.id]"
+              @click="control('cancel', [t.id], t.id)"
+            >
+              取消
+            </button>
+            <button
+              v-if="t.state === 'failed' || t.state === 'paused'"
               class="shrink-0 rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-accent/20 hover:text-accent disabled:opacity-40"
-              :disabled="!!resuming || t.state === 'running'"
+              :disabled="!!resuming"
               @click="resumeOne(t)"
             >
               {{ resuming === t.id ? '提交中…' : '继续下载' }}

@@ -1147,6 +1147,7 @@ async function pickCachedPlay(): Promise<CachedPlay | null> {
       kind?: 'hls' | 'file'
       danmakuUrl?: string
       danmakuHeader?: string
+      danmakuCacheUrl?: string
       vodYear?: string
     }
     if (j.state !== 'done' || !j.playlist) return null
@@ -1156,11 +1157,13 @@ async function pickCachedPlay(): Promise<CachedPlay | null> {
     const rel = j.playlist.startsWith('/') ? j.playlist : '/' + j.playlist
     const url = /^https?:/i.test(j.playlist) ? j.playlist : b + rel
     const out: CachedPlay = { url, kind: j.kind || 'hls' }
-    // 精确弹幕地址随缓存一起落盘：离线时直接复用预取好的 `dmu|md5(url)`
-    // 缓存，不再回退按片名搜索（搜索不到或搜到同名别的剧）。
-    if (j.danmakuUrl) {
-      out.danmaku = j.danmakuUrl
-      if (j.danmakuHeader) out.header = j.danmakuHeader
+    // 精确弹幕地址随缓存一起落盘：优先用任务专属快照（随视频缓存保存/删除，
+    // 不受全局弹幕 TTL/LRU 影响，也不会被同名剧覆盖）；老缓存没有快照时
+    // 再退回原精确地址或标题搜索。
+    const dmUrl = j.danmakuCacheUrl || j.danmakuUrl
+    if (dmUrl) {
+      out.danmaku = dmUrl
+      if (!j.danmakuCacheUrl && j.danmakuHeader) out.header = j.danmakuHeader
     }
     if (j.vodYear) out.year = j.vodYear
     return out
@@ -4545,11 +4548,6 @@ function isCacheablePlayUrl(u: string): boolean {
   return /^https?:/i.test(u) || u.startsWith('/api/')
 }
 
-function isDashPlayUrl(u: string, pr?: PlayResult | null): boolean {
-  const fmt = String(pr?.format || '').toLowerCase()
-  if (fmt.includes('dash') || fmt.includes('mpd')) return true
-  return /(?:[?&](?:type|format)=mpd(?:&|$))|\.mpd(?:[?#]|$)/i.test(u)
-}
 
 /** header 字段后端约定的 JSON 字符串；对象形式也兼容转一层。 */
 function headerJsonOf(h: unknown): string {
@@ -4624,8 +4622,8 @@ async function downloadAll() {
       const r = await fetchPlay(site, flag.value, ep.url)
       const u = typeof r.url === 'string' ? r.url : ''
       // 需要解析器的集跳过：解析出的地址通常带时效，存下来很快就失效
+      // 单文件 SegmentBase DASH（B站等）也支持离线缓存，交给后端探测；不支持的 DASH 形态会明确失败。
       if (!isCacheablePlayUrl(u)) continue
-      if (isDashPlayUrl(u, r)) continue
       const dm = directDanmakuOf(r)
       const item: (typeof items)[number] = {
         ep: ep.name,
@@ -4685,10 +4683,6 @@ async function downloadCurrent() {
   const url = typeof raw === 'string' ? raw : ''
   if (!isCacheablePlayUrl(url)) {
     flashCacheHint('这一集没有可直接下载的地址（需要解析器的源不支持缓存）')
-    return
-  }
-  if (isDashPlayUrl(url, play.value)) {
-    flashCacheHint('当前线路是 DASH（MPD）格式，暂不支持离线缓存', 8000)
     return
   }
   if (!site || !vodId || !epName.value) return

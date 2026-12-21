@@ -1383,6 +1383,13 @@ export interface CacheTask {
   /** 精确弹幕地址与请求头（离线复用预取缓存） */
   danmakuUrl?: string
   danmakuHeader?: string
+  /** 任务专属弹幕快照（随视频缓存保存/删除，离线优先用它） */
+  danmakuCached?: boolean
+  danmakuCacheUrl?: string
+  danmakuSource?: string
+  danmakuCount?: number
+  danmakuParams?: string
+  danmakuStatus?: string
 }
 
 /** 一集（按剧聚合后的 eps 元素）。 */
@@ -1395,6 +1402,10 @@ export interface CachedEpisode {
   playable: boolean
   state: string
   percent: number
+  /** 本集弹幕快照是否已落盘 / 条数 / 来源 */
+  danmakuCached?: boolean
+  danmakuCount?: number
+  danmakuSource?: string
 }
 
 /** 一部剧的缓存聚合体（「我的缓存」一剧一卡片）。 */

@@ -32,6 +32,36 @@ const loading = ref(false)
 const loadingMore = ref(false)
 const error = ref('')
 
+/**
+ * 设备/内容两条离线信号：
+ * - deviceOffline：浏览器 navigator.onLine / offline 事件（飞行模式冷启动）；
+ * - contentOffline：拉首页/分类因网络异常失败（有些 WebView 的 onLine 仍报 true）。
+ * 两者任一命中且列表为空时，首页直接给「查看我的缓存」入口，而不是只甩
+ * 一句「该分类暂无数据」让用户找不到离线内容。
+ */
+const deviceOffline = ref(
+  typeof navigator !== 'undefined' && navigator.onLine === false,
+)
+const contentOffline = ref(false)
+const showOfflineCard = computed(
+  () => online.value && !noSites.value && !degraded.value && (deviceOffline.value || contentOffline.value),
+)
+function goLibraryCache() {
+  void router.push({ name: 'library', query: { tab: 'cache' } })
+}
+function retryHome() {
+  contentOffline.value = false
+  deviceOffline.value = false
+  void loadHome()
+}
+function onDeviceOnline() {
+  deviceOffline.value = false
+  if (online.value && (!list.value.length || contentOffline.value)) void loadHome()
+}
+function onDeviceOffline() {
+  deviceOffline.value = true
+}
+
 /** 提前多少像素触底就预加载（越大越早） */
 const PRELOAD_PX = 900
 
@@ -317,6 +347,8 @@ onMounted(() => {
    * 仍然停在空白，用户得手动刷新——"后端好了但界面还是空的"（2026-11-30）。
    */
   window.addEventListener('meow:backend-online', onBackendOnline)
+  window.addEventListener('online', onDeviceOnline)
+  window.addEventListener('offline', onDeviceOffline)
   document.addEventListener('visibilitychange', onResumeVisible)
 })
 
@@ -338,6 +370,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('meow:history-changed', refreshResume)
   window.removeEventListener('meow:prefs', onPrefsChanged)
   window.removeEventListener('meow:backend-online', onBackendOnline)
+  window.removeEventListener('online', onDeviceOnline)
+  window.removeEventListener('offline', onDeviceOffline)
   document.removeEventListener('visibilitychange', onResumeVisible)
 })
 
@@ -480,6 +514,11 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 async function loadHome(retry = 0, silent = false) {
   // 后端不可达时不发请求：首页此时不渲染内容，发了只会累计网络失败、把横幅顶出来
   if (!site.value || !online.value) return
+  if (deviceOffline.value && !list.value.length && retry === 0) {
+    loading.value = false
+    error.value = '当前处于离线状态'
+    return
+  }
   const seq = ++homeSeq
   const siteAtStart = site.value
   if (!silent) {
@@ -489,6 +528,7 @@ async function loadHome(retry = 0, silent = false) {
   try {
     const h = await fetchHome(siteAtStart)
     if (seq !== homeSeq) return
+    contentOffline.value = false
     home.value = h
     classes.value = h.class || []
     if (classes.value.length) {
@@ -516,6 +556,13 @@ async function loadHome(retry = 0, silent = false) {
     }
   } catch (e: any) {
     if (seq !== homeSeq) return
+    contentOffline.value = true
+    if (deviceOffline.value && !list.value.length && !silent) {
+      // 已知离线：不再等退避重试，直接给离线缓存入口
+      loading.value = false
+      error.value = '当前处于离线状态'
+      return
+    }
     /*
      * 静默刷新失败：旧内容已经在屏幕上，不报错、不重试 —— 用户不该因为
      * 后台刷新失败看到一整块错误横幅。
@@ -566,6 +613,7 @@ async function fillFirstScreen(silent = false) {
     while (acc.length < target && (pc === 0 || pg < pc)) {
       const next = pg + 1
       const r = await fetchCategory(site.value, activeTid.value, next)
+      contentOffline.value = false
       const got = r.list || []
       acc.push(...got)
       pg = Number(r.page || next)
@@ -583,6 +631,7 @@ async function fillFirstScreen(silent = false) {
     error.value = ''
     saveHomeSnap()
   } catch (e: any) {
+    contentOffline.value = true
     if (!silent) error.value = networkErrorText(e, '刷新')
   } finally {
     if (!silent) loading.value = false
@@ -992,31 +1041,47 @@ watch(
       </button>
     </div>
     <!-- 加载骨架：和真实网格同列数，避免加载完从 24 格缩成 12 格跳一下 -->
-    <div v-if="loading" class="poster-grid" :style="colsStyle(cols)">
-      <div v-for="i in firstRows * cols" :key="i">
-        <div class="skeleton aspect-[2/3] rounded-lg" />
-        <div class="skeleton mt-2 h-3.5 w-4/5 rounded" />
-        <div class="skeleton mt-1.5 h-3 w-1/2 rounded" />
+    <template v-if="loading">
+      <div class="poster-grid" :style="colsStyle(cols)">
+        <div v-for="i in firstRows * cols" :key="i">
+          <div class="skeleton aspect-[2/3] rounded-lg" />
+          <div class="skeleton mt-2 h-3.5 w-4/5 rounded" />
+          <div class="skeleton mt-1.5 h-3 w-1/2 rounded" />
+        </div>
       </div>
-    </div>
+    </template>
 
-    <!-- 错误 -->
-    <EmptyState
-      v-else-if="error && !list?.length"
-      icon="📭"
-      :title="error"
-      hint="可以换个站点试试"
-    >
-      <button class="rounded-md bg-card px-4 py-2.5 text-sm hover:bg-card-hover" @click="loadHome()">
-        刷新
-      </button>
-      <button
-        class="rounded-md bg-accent px-4 py-2.5 text-sm font-medium text-on-accent hover:bg-accent-dim"
-        @click="openSitePicker"
+    <!-- 离线：首页直接给「我的缓存」入口，不让用户停在“该分类暂无数据” -->
+    <template v-else-if="(error || showOfflineCard) && !list?.length">
+      <EmptyState
+        v-if="showOfflineCard"
+        icon="📦"
+        title="当前处于离线状态"
+        hint="已缓存的视频和配套弹幕仍可离线播放"
       >
-        换个站点
-      </button>
-    </EmptyState>
+        <button
+          class="rounded-md bg-accent px-4 py-2.5 text-sm font-medium text-on-accent hover:bg-accent-dim"
+          data-tv-first
+          @click="goLibraryCache"
+        >
+          查看我的缓存
+        </button>
+        <button class="rounded-md bg-card px-4 py-2.5 text-sm text-ink-2 hover:bg-card-hover" @click="retryHome">
+          重新连接
+        </button>
+      </EmptyState>
+      <EmptyState v-else icon="📭" :title="error" hint="可以换个站点试试">
+        <button class="rounded-md bg-card px-4 py-2.5 text-sm hover:bg-card-hover" @click="loadHome()">
+          刷新
+        </button>
+        <button
+          class="rounded-md bg-accent px-4 py-2.5 text-sm font-medium text-on-accent hover:bg-accent-dim"
+          @click="openSitePicker"
+        >
+          换个站点
+        </button>
+      </EmptyState>
+    </template>
 
     <!-- 网格 -->
     <template v-else>
@@ -1139,6 +1204,17 @@ watch(
             </p>
           </div>
         </div>
+      </div>
+
+      <!-- 离线但上次首页内容还在：提示可看本地缓存 -->
+      <div
+        v-if="showOfflineCard && list?.length"
+        class="mb-2 flex items-center gap-2 rounded-md border border-accent/30 bg-accent/10 px-3 py-2 text-xs text-ink"
+      >
+        <span class="min-w-0 flex-1 leading-snug">当前处于离线状态，已缓存的视频和弹幕仍可离线播放</span>
+        <button class="shrink-0 rounded bg-accent px-2 py-1 text-[11px] font-medium text-on-accent" @click="goLibraryCache">
+          查看我的缓存
+        </button>
       </div>
 
       <!--

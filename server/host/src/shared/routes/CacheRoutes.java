@@ -445,6 +445,12 @@ public final class CacheRoutes {
             ex.close();
             return;
         }
+        VideoCache.Task dashSt = core.VideoCache.status(id);
+        if (dashSt != null && "dash".equals(dashSt.kind)) {
+            Api.sendJson(ex, 409, new JSONObject().put("code", -1)
+                    .put("msg", "DASH 缓存暂不支持导出为单个文件，可直接离线播放").toString());
+            return;
+        }
         java.util.List<java.nio.file.Path> segs = core.VideoCache.segments(id);
         if (segs.isEmpty()) {
             Api.sendJson(ex, 404, "{\"code\":-1,\"msg\":\"这一集还没有缓存分片；先下载完成再导出\"}");
@@ -573,6 +579,12 @@ public final class CacheRoutes {
                     .put("path", targetM.toString())
                     .put("format", extM.startsWith(".") ? extM.substring(1) : extM)
                     .put("bytes", java.nio.file.Files.size(targetM)).toString());
+            return;
+        }
+        VideoCache.Task dashStTo = core.VideoCache.status(id);
+        if (dashStTo != null && "dash".equals(dashStTo.kind)) {
+            Api.sendJson(ex, 409, new JSONObject().put("code", -1)
+                    .put("msg", "DASH 缓存暂不支持导出为单个文件，可直接离线播放").toString());
             return;
         }
         java.util.List<java.nio.file.Path> segs = core.VideoCache.segments(id);
@@ -834,6 +846,7 @@ public final class CacheRoutes {
         if (file.endsWith(".m3u8")) mime = "application/vnd.apple.mpegurl";
         else if (file.endsWith(".ts")) mime = "video/mp2t";
         else if (file.endsWith(".mp4") || file.endsWith(".m4v")) mime = "video/mp4";
+        else if (file.endsWith(".mpd")) mime = "application/dash+xml";
         else if (file.endsWith(".webm")) mime = "video/webm";
         else if (file.endsWith(".mkv")) mime = "video/x-matroska";
         else if (file.endsWith(".mov")) mime = "video/quicktime";
@@ -959,6 +972,16 @@ public final class CacheRoutes {
         o.put("httpHeader", t.httpHeader == null ? "" : t.httpHeader);
         o.put("danmakuUrl", t.danmakuUrl == null ? "" : t.danmakuUrl);
         o.put("danmakuHeader", t.danmakuHeader == null ? "" : t.danmakuHeader);
+        boolean dmSnap = t.danmakuCached || core.VideoCache.hasDanmaku(t.id);
+        o.put("danmakuCached", dmSnap);
+        o.put("danmakuSource", t.danmakuSource == null ? "" : t.danmakuSource);
+        o.put("danmakuCount", t.danmakuCount);
+        o.put("danmakuParams", t.danmakuParams == null ? "" : t.danmakuParams);
+        o.put("danmakuStatus", t.danmakuStatus == null ? "" : t.danmakuStatus);
+        if (dmSnap) {
+            // 离线优先用任务专属快照（随视频缓存删除，不受全局弹幕 TTL/LRU 影响）
+            o.put("danmakuCacheUrl", "/api/proxy/danmaku/xml?id=cache:" + t.id);
+        }
         // 展示元数据（「我的缓存」一剧一卡片要用；离线时是唯一的图/名来源）
         o.put("posterFile", t.posterFile == null ? "" : t.posterFile);
         o.put("vodName", t.vodName == null ? "" : t.vodName);
