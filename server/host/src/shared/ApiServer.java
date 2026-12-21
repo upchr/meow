@@ -331,23 +331,78 @@ public class ApiServer {
         });
         routes.CacheRoutes.bindPolicy(() -> loadPolicy().optString("cacheDir", ""));
         /*
+         * 缓存源地址闸门：
+         * - 前端把猫源相对地址（/api/cat/proxy?...）原样发来，后端补成回环绝对地址；
+         * - 当前默认源大量走「本机代理」（Guard 的 /proxy?...、内置红果的
+         *   /hongguo/stream?...），这些地址本身就是后端/运行时自己监听的 127.0.0.1，
+         *   不能按公网 SSRF 规则一刀切拒掉。只放行**精确的自家路径**：
+         *   当前 ApiServer 的 /proxy 与 /api/cat/proxy，以及运行时自己的 /hongguo/*；
+         *   其余回环/内网地址仍走 UrlSafety 拒绝。
+         */
+        routes.CacheRoutes.bindSourceGate(new routes.CacheRoutes.SourceGate() {
+            @Override
+            public String normalize(String raw) {
+                return normalizeCacheSourceUrl(raw);
+            }
+
+            @Override
+            public boolean allowInternal(String url) {
+                return isOwnCacheProxyUrl(url) || isRuntimeOwnUrl(url);
+            }
+        });
+        /*
          * 缓存一集时顺带把弹幕抓下来（见 VideoCache.prefetchDanmaku 的注释）。
          *
-         * 这里调的就是播放时那条 fetchDanmakuAuto —— 不能另写一份抓取逻辑：
-         * 磁盘缓存 key 是 `dm|<剧名>|<集>`，自己拼一遍极容易和播放路径错开
-         * （剧名 strip 规则、集数解析规则各差一点，缓存就永远命中不了）。
-         * 走同一个函数还能顺带吃到内存 TTL 缓存与负缓存。
+         * 先按缓存时记录的精确弹幕地址（B 站/红果）预取，和在线播放走同一个
+         * 直接缓存键 `dmu|md5(url)`；直取没有结果时再回退标题搜索链
+         * `dm|剧名|集[|上/下]`。两条都带年份/分段，保证离线播放时能命中
+         * 同一份磁盘缓存，而不是搜到同名别的剧或者只剩空弹幕。
          */
-        core.VideoCache.bindDanmakuPrefetcher((vodName, ep) -> {
-            String clean = cleanName(vodName);
+        core.VideoCache.bindDanmakuPrefetcher((vodName, ep, directUrl, headerJson, year) -> {
+            String clean = cleanName(vodName == null ? "" : vodName);
             int epNo;
             try {
                 epNo = parseEpisodeNo(ep);
             } catch (Exception e) {
                 epNo = 1;
             }
-            String xml = fetchDanmakuAuto(clean, epNo);
-            System.out.println("[cache] 弹幕预取 " + clean + " 第" + epNo + "集 → "
+            String part = parseEpisodePart(ep == null ? "" : ep);
+            String direct = directUrl == null ? "" : directUrl.trim();
+            if (!direct.isEmpty()) {
+                String referer = "";
+                String ua = "";
+                if (headerJson != null && !headerJson.trim().isEmpty()) {
+                    try {
+                        JSONObject h = new JSONObject(headerJson);
+                        java.util.Iterator<String> it = h.keys();
+                        while (it.hasNext()) {
+                            String k = it.next();
+                            String v = h.optString(k, "");
+                            if (k.equalsIgnoreCase("referer")) referer = v;
+                            else if (k.equalsIgnoreCase("user-agent") || k.equalsIgnoreCase("ua")) ua = v;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+                DM_NO_NEGATIVE_CACHE.set(Boolean.TRUE);
+                try {
+                    String[] src = new String[1];
+                    String xml = fetchDanmakuDirectCached(direct, "spider", false,
+                            safeDmHeaderParam(referer), safeDmHeaderParam(ua), src);
+                    int n = countTags(xml);
+                    if (n > 0) {
+                        System.out.println("[cache] 弹幕预取（精确） " + clean + " 第" + epNo
+                                + "集 ← " + n + " 条");
+                        return;
+                    }
+                } finally {
+                    DM_NO_NEGATIVE_CACHE.remove();
+                }
+            }
+            if (clean.isEmpty()) return;
+            String xml = fetchDanmakuAuto(clean, epNo, null, false, null, year, part);
+            System.out.println("[cache] 弹幕预取 " + clean + " 第" + epNo + "集"
+                    + (part.isEmpty() ? "" : "（" + part + "）") + " → "
                     + countTags(xml) + " 条");
         });
         loadHealth();
@@ -7445,6 +7500,41 @@ public class ApiServer {
             /* 非法 URL 不算自家运行时 */
         }
         return false;
+    }
+
+    /**
+     * 缓存入口的源地址归一：前端在播放页拿到的猫源地址是相对路径
+     * （/api/cat/proxy?...），缓存接口在后台线程里也要能访问它，所以补成
+     * 当前网关的回环绝对地址；其它地址原样交给安全校验。
+     */
+    private static String normalizeCacheSourceUrl(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        if (s.startsWith("/")) return "http://127.0.0.1:" + currentPort() + s;
+        return s;
+    }
+
+    /**
+     * 精确放行缓存器访问"自家网关代理"的回环地址：仅限当前端口上的 /proxy
+     * 与 /api/cat/proxy。它们只做源站取流，不接受任意目标，不能按普通内网
+     * 地址拦截，但也不能把回环整个放开。
+     */
+    private static boolean isOwnCacheProxyUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        try {
+            java.net.URI u = java.net.URI.create(url.trim());
+            String scheme = u.getScheme();
+            String host = u.getHost();
+            if (scheme == null || host == null || !"http".equalsIgnoreCase(scheme)) return false;
+            if (!"127.0.0.1".equals(host) && !"localhost".equalsIgnoreCase(host)) return false;
+            int port = u.getPort();
+            if (port != currentPort()) return false;
+            String path = u.normalize().getPath();
+            return "/proxy".equals(path) || "/api/cat/proxy".equals(path);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static String safeDrpyRuntimeAddr() {

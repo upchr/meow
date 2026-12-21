@@ -4,13 +4,17 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -135,6 +139,26 @@ public final class VideoCache {
         public long updatedAt = System.currentTimeMillis();
         /** 失败但可以续传（目录里已有分片 / 或只是被重启打断）。 */
         public boolean resumable;
+        /** 进程内运行代次：暂停/续传/删除后让旧线程在下一个检查点自动退出。 */
+        public transient long runId;
+
+        /**
+         * 缓存源类型：hls（m3u8 分片）或 file（单个直链视频，如 MP4）。
+         *
+         * <p>当前默认源（红果、秒播站等）大量返回单个 MP4，旧实现只认 m3u8，
+         * 用户点了「下载到本机」只会得到「这不是 m3u8 清单」并白下一遍整片。
+         */
+        public String kind = "hls";
+        /** kind=file 时，缓存目录里的媒体文件名（media.mp4 / media.ts / ...）。 */
+        public String mediaFile = "";
+        /** kind=file 时，播放该文件应使用的 Content-Type。 */
+        public String mime = "";
+        /** 视频/分片请求带上的 HTTP 头（JSON，如 Referer/User-Agent）；空=默认 UA。 */
+        public String httpHeader = "";
+        /** spider/红果给出的精确弹幕地址；空则离线时回退按片名搜索链。 */
+        public String danmakuUrl = "";
+        /** 精确弹幕请求头（JSON）；用于离线时复用同一份预取缓存。 */
+        public String danmakuHeader = "";
 
         /*
          * 以下字段是「我的缓存」按剧聚合展示所需，2026-10-30 新增。
@@ -269,7 +293,12 @@ public final class VideoCache {
         JSONArray arr = list();
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
-            if (o == null || !"done".equals(o.optString("state"))) continue;
+            if (o == null) continue;
+            // meta.json 是下载完成时才写的，本身不含实时 state；正在重下/暂停中的
+            // 任务要看内存任务表，只有真正 done（或没有任务记录的旧条目）才能淘汰。
+            Task live = TASKS.get(o.optString("id", ""));
+            String st = live != null ? live.state : "done";
+            if (!"done".equals(st)) continue;
             items.add(o);
         }
         items.sort((a, b) -> Long.compare(a.optLong("at", 0), b.optLong("at", 0)));
@@ -409,8 +438,7 @@ public final class VideoCache {
             applyMeta(existing, meta);
             return existing;
         }
-        if (existing != null && "done".equals(existing.state)
-                && Files.isRegularFile(dirOf(id).resolve("playlist.m3u8"))) {
+        if (existing != null && "done".equals(existing.state) && hasLocalMedia(id)) {
             if (batchId != null && !batchId.isEmpty() && existing.batchId.isEmpty()) {
                 existing.batchId = batchId;
                 touchManifest(existing);
@@ -423,24 +451,95 @@ public final class VideoCache {
         // 用户看到"下载失败"却不知道是磁盘配额满了。
         enforceQuota();
 
-        Task t = new Task();
-        t.id = id;
-        t.site = site;
-        t.vodId = vodId;
-        t.ep = ep;
-        t.name = name;
-        t.sourceUrl = url;
-        t.batchId = batchId == null ? "" : batchId;
+        Task t;
+        if (existing != null) {
+            /*
+             * 失败/暂停/取消过的任务复用原实例：海报、vodName、年份、精确弹幕地址
+             * 都是上次下载时存下来的，重新 new 一个 Task 会把它们清空（恢复下载后
+             * 缓存卡片突然没图、离线弹幕也找不到）。
+             */
+            t = existing;
+            t.site = site;
+            t.vodId = vodId;
+            t.ep = ep;
+            t.name = name;
+            t.sourceUrl = url;
+            if (batchId != null && !batchId.isEmpty()) t.batchId = batchId;
+            t.error = "";
+            t.kind = "hls";
+            t.mediaFile = "";
+            t.mime = "";
+        } else {
+            t = new Task();
+            t.id = id;
+            t.site = site;
+            t.vodId = vodId;
+            t.ep = ep;
+            t.name = name;
+            t.sourceUrl = url;
+            t.batchId = batchId == null ? "" : batchId;
+            TASKS.put(id, t);
+        }
         t.state = "running";
+        t.resumable = false;
         t.updatedAt = System.currentTimeMillis();
         applyMeta(t, meta);
-        TASKS.put(id, t);
         saveManifest();
 
-        Thread th = new Thread(() -> run(t), "cache-" + id);
+        launch(t);
+        return t;
+    }
+
+    /** 启动（或重启）下载线程，并给它一个只属于本次运行的代次。 */
+    private static void launch(Task t) {
+        final long token = ++t.runId;
+        Thread th = new Thread(() -> run(t, token), "cache-" + t.id);
         th.setDaemon(true);
         th.start();
-        return t;
+    }
+
+    /** 当前线程是否应该停手：被暂停/取消，或已经被新一次续传取代。 */
+    private static boolean stopped(Task t, long token) {
+        return t.runId != token || "canceled".equals(t.state) || "paused".equals(t.state);
+    }
+
+    /** 本地缓存是否已经完整可播（HLS 清单或单文件媒体）。 */
+    public static boolean hasLocalMedia(String id) {
+        try {
+            Path dir = dirOf(id);
+            if (Files.isRegularFile(dir.resolve("playlist.m3u8"))) return true;
+            JSONObject m = readMeta(id);
+            if (m != null) {
+                String f = m.optString("file", "");
+                if (!f.isEmpty() && Files.isRegularFile(dir.resolve(f))) return true;
+            }
+            for (String name : new String[]{"media.mp4", "media.ts", "media.webm", "media.mkv", "media.bin"}) {
+                if (Files.isRegularFile(dir.resolve(name))) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /** 缓存目录里的单个媒体文件（kind=file）；没有返回 null。 */
+    public static Path mediaFileOf(String id) {
+        try {
+            Path dir = dirOf(id);
+            JSONObject m = readMeta(id);
+            if (m != null) {
+                String f = m.optString("file", "");
+                if (!f.isEmpty()) {
+                    Path p = dir.resolve(f).normalize();
+                    if (p.startsWith(dir.normalize()) && Files.isRegularFile(p)) return p;
+                }
+            }
+            for (String name : new String[]{"media.mp4", "media.ts", "media.webm", "media.mkv", "media.bin"}) {
+                Path p = dir.resolve(name);
+                if (Files.isRegularFile(p)) return p;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     /**
@@ -451,6 +550,11 @@ public final class VideoCache {
      * 第 1 集已经存好的海报会被抹掉，卡片突然变成占位图。
      */
     private static void applyMeta(Task t, JSONObject meta) {
+        applyMetaFields(t, meta);
+        touchManifest(t);
+    }
+
+    private static void applyMetaFields(Task t, JSONObject meta) {
         if (meta == null || t == null) return;
         String p = meta.optString("poster", "");
         if (!p.isEmpty()) t.poster = p;
@@ -462,7 +566,32 @@ public final class VideoCache {
         if (!a.isEmpty()) t.vodArea = a;
         String r = meta.optString("vodRemarks", "");
         if (!r.isEmpty()) t.vodRemarks = r;
-        touchManifest(t);
+        String h = meta.optString("httpHeader", "");
+        if (!h.isEmpty()) t.httpHeader = h;
+        String du = meta.optString("danmakuUrl", "");
+        if (!du.isEmpty()) t.danmakuUrl = du;
+        String dh = meta.optString("danmakuHeader", "");
+        if (!dh.isEmpty()) t.danmakuHeader = dh;
+    }
+
+    /** 从批次条目/单集请求里挑出展示与离线弹幕元数据；同时兼容直接平铺和 meta 子对象。 */
+    public static JSONObject metaOf(JSONObject in) {
+        JSONObject m = new JSONObject();
+        if (in == null) return m;
+        JSONObject nested = in.optJSONObject("meta");
+        try {
+            for (String k : new String[]{"poster", "vodName", "vodYear", "vodArea", "vodRemarks",
+                    "httpHeader", "header", "danmakuUrl", "danmakuHeader"}) {
+                String v = "";
+                if (nested != null) v = nested.optString(k, "");
+                if (v == null || v.isEmpty()) v = in.optString(k, "");
+                if (v == null || v.isEmpty()) continue;
+                if ("header".equals(k)) m.put("httpHeader", v);
+                else m.put(k, v);
+            }
+        } catch (Exception ignored) {
+        }
+        return m;
     }
 
     /**
@@ -481,7 +610,14 @@ public final class VideoCache {
      * @param ep      集数文本（如 "第3集" / "3"），解成数字才能对上播放时的 key
      */
     public interface DanmakuPrefetcher {
-        void prefetch(String vodName, String ep);
+        /**
+         * @param vodName     纯剧名（不含"第N集"）
+         * @param ep          集名（如 "第3集" / "第3期 下"）
+         * @param directUrl   spider/红果给出的精确弹幕地址；空=只走标题搜索链
+         * @param headerJson  精确弹幕所需的请求头（JSON）；可为空
+         * @param year        年份（用于同名剧候选打分）；0=未知
+         */
+        void prefetch(String vodName, String ep, String directUrl, String headerJson, int year);
     }
 
     private static volatile DanmakuPrefetcher danmakuPrefetcher;
@@ -493,6 +629,10 @@ public final class VideoCache {
     /**
      * 抓这一集的弹幕并落盘。失败不影响下载（弹幕没有也能看），
      * 但要在日志里说清楚，否则"离线没弹幕"会变成无从查起的问题。
+     *
+     * <p>把缓存时已知的精确弹幕地址一起带过去：B 站/红果这类直取弹幕
+     * 和按片名搜索完全是两份数据，预取时漏掉直取地址，离线就只能回退
+     * 标题链（可能搜不到，或者搜到同名别的剧）。
      */
     private static void prefetchDanmaku(Task t) {
         DanmakuPrefetcher p = danmakuPrefetcher;
@@ -502,26 +642,51 @@ public final class VideoCache {
             // 老任务/直连入口可能没有 vodName，name 里通常带剧名
             name = stripEpSuffix(t.name == null ? "" : t.name);
         }
-        if (name.isEmpty()) return;
+        if (name.isEmpty() && (t.danmakuUrl == null || t.danmakuUrl.trim().isEmpty())) return;
+        int year = 0;
         try {
-            p.prefetch(name, t.ep == null ? "" : t.ep);
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(?:19|20)\\d{2}").matcher(t.vodYear == null ? "" : t.vodYear);
+            if (m.find()) year = Integer.parseInt(m.group());
+        } catch (Exception ignored) {
+        }
+        try {
+            p.prefetch(name, t.ep == null ? "" : t.ep,
+                    t.danmakuUrl == null ? "" : t.danmakuUrl,
+                    t.danmakuHeader == null ? "" : t.danmakuHeader, year);
         } catch (Throwable ex) {
             System.out.println("[cache] 弹幕预取失败 " + t.id + ": " + ex);
         }
     }
 
-    private static void run(Task t) {
+    private static void run(Task t, long token) {
         try {
             Path dir = dirOf(t.id);
-            /*
-             * 先抓海报再抓视频流。
-             *
-             * 顺序有意义：海报是几 KB、视频是几百 MB，万一这一集因为源站问题
-             * 下不下来（实测 m3u8 常被防盗链拦），至少卡片上还有图有片名，
-             * 用户能看出"我点过这部剧"而不是一片空白。
-             */
             downloadPoster(t);
-            String text = fetch(t.sourceUrl);
+            SourceProbe probe = probeSource(t);
+            if (probe == null) {
+                if (!stopped(t, token)) fail(t, "读取播放地址失败");
+                return;
+            }
+            if (probe.error != null) {
+                if (!stopped(t, token)) fail(t, probe.error);
+                return;
+            }
+            if (probe.file) {
+                boolean ok = downloadDirectFile(t, probe, token);
+                if (stopped(t, token)) {
+                    t.resumable = hasAnySegment(t.id) || hasPartialMedia(t.id);
+                    saveManifest();
+                    return;
+                }
+                if (!ok) {
+                    fail(t, "视频文件下载失败");
+                    return;
+                }
+                finishDone(t, token);
+                return;
+            }
+            String text = probe.text;
             if (text == null || !text.trim().startsWith("#EXTM3U")) {
                 fail(t, "这不是 m3u8 清单（源可能返回了网页或空内容）");
                 return;
@@ -535,7 +700,7 @@ public final class VideoCache {
             if (master != null) {
                 String subUrl = resolve(t.sourceUrl, master[0]);
                 baseUrl = baseUrlOf(subUrl);
-                playlist = fetch(subUrl);
+                playlist = fetch(subUrl, t.httpHeader);
                 if (playlist == null || !playlist.trim().startsWith("#EXTM3U")) {
                     fail(t, "子清单拉取失败");
                     return;
@@ -580,9 +745,12 @@ public final class VideoCache {
                 local.put(abs + (hasByterange(lines, i) ? "#" + fname : ""), fname);
             }
 
-            t.total = 0;
-            for (String k : local.keySet()) if (!k.contains("#res-")) t.total++;
+            t.kind = "hls";
+            t.mediaFile = "";
+            t.mime = "application/vnd.apple.mpegurl";
             t.total = local.size();
+            t.done = 0;
+            t.percent = 0;
 
             // 并发下载
             List<Map.Entry<String, String>> entries = new ArrayList<>(local.entrySet());
@@ -594,12 +762,13 @@ public final class VideoCache {
             try {
                 for (Map.Entry<String, String> e : entries) {
                     fs.add(pool.submit(() -> {
-                        if ("canceled".equals(t.state)) return null;
+                        if (stopped(t, token)) return null;
                         Path out = dir.resolve(e.getValue());
                         // 断点续传：已下好的分片直接跳过。判据是"存在且非空"，
                         // 不比对字节数——上游分片会随广告插入变化，比长度会永远续不上。
                         try {
                             if (Files.isRegularFile(out) && Files.size(out) > 0) {
+                                if (stopped(t, token)) return null;
                                 bytes.addAndGet(Files.size(out));
                                 int d0 = ok.incrementAndGet();
                                 t.done = d0;
@@ -609,11 +778,13 @@ public final class VideoCache {
                             }
                         } catch (Exception ignored) {
                         }
+                        if (stopped(t, token)) return null;
                         String abs = e.getKey();
                         int hash = abs.indexOf('#');
                         String real = hash >= 0 ? abs.substring(0, hash) : abs;
-                        byte[] data = fetchBytes(real);
+                        byte[] data = fetchBytes(real, t.httpHeader);
                         if (data == null) return null;
+                        if (stopped(t, token)) return null;
                         // 先写 .part 再原子改名。直接写目标文件时进程被 kill
                         // 会留下"非空但截断"的分片，而续传的判据正是"非空"——
                         // 那一片会被当成下好的一直留着，表现为"播到某集必卡"。
@@ -629,6 +800,7 @@ public final class VideoCache {
                             }
                             return null;
                         }
+                        if (stopped(t, token)) return null;
                         int d = ok.incrementAndGet();
                         t.done = d;
                         t.percent = t.total == 0 ? 0 : (int) (d * 100L / t.total);
@@ -648,7 +820,11 @@ public final class VideoCache {
                 pool.shutdownNow();
             }
 
-            if ("canceled".equals(t.state)) return;
+            if (stopped(t, token)) {
+                t.resumable = hasAnySegment(t.id) || hasPartialMedia(t.id);
+                saveManifest();
+                return;
+            }
 
             // 写本地清单：**所有引用改成同目录文件名**。
             // 这是与在线改写最关键的区别：在线必须是绝对地址（否则播放器
@@ -698,7 +874,230 @@ public final class VideoCache {
                 out.append("#EXT-X-ENDLIST").append('\n');
             }
             Files.write(dir.resolve("playlist.m3u8"), out.toString().getBytes(StandardCharsets.UTF_8));
+            writeDoneMeta(t);
 
+            if (t.done == 0) {
+                fail(t, "一个分片都没下到");
+                return;
+            }
+            finishDone(t, token);
+        } catch (Throwable ex) {
+            if (!stopped(t, token)) {
+                fail(t, ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            }
+        }
+    }
+
+    /** 源探测结果：m3u8 文本，或单文件媒体类型。 */
+    private static final class SourceProbe {
+        boolean file;
+        String text = "";
+        String ext = "mp4";
+        String mime = "video/mp4";
+        String error;
+
+        SourceProbe() {
+        }
+
+        SourceProbe(String error) {
+            this.error = error;
+        }
+    }
+
+    /**
+     * 探测源地址是 HLS 清单还是单个直链视频。
+     *
+     * <p>只看响应头和前 2KB，不把整部 MP4 读进内存后再报"不是 m3u8"。
+     * 同时识别 DASH（MPD）——B 站 Guard 走的是 DASH，当前缓存器不支持，
+     * 快速给出可读错误而不是把 XML 当网页或整片下下来。
+     */
+    private static SourceProbe probeSource(Task t) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) Outbound.open(URI.create(t.sourceUrl).toURL());
+            c.setConnectTimeout(10_000);
+            c.setReadTimeout(30_000);
+            applyHttpHeader(c, t.httpHeader);
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) {
+                return new SourceProbe("源站返回 HTTP " + code);
+            }
+            String ct = c.getContentType() == null ? "" : c.getContentType();
+            try (InputStream in = c.getInputStream()) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[65_536];
+                int n = in.read(buf, 0, Math.min(buf.length, 2048));
+                if (n > 0) bos.write(buf, 0, n);
+                String prefix = new String(bos.toByteArray(), StandardCharsets.UTF_8)
+                        .replace("\uFEFF", "").trim();
+                if (prefix.startsWith("#EXTM3U")) {
+                    while ((n = in.read(buf)) != -1) {
+                        bos.write(buf, 0, n);
+                        if (bos.size() > 8 * 1024 * 1024) {
+                            return new SourceProbe("m3u8 清单过大");
+                        }
+                    }
+                    SourceProbe p = new SourceProbe();
+                    p.file = false;
+                    p.text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                    return p;
+                }
+                String lowct = ct.toLowerCase(java.util.Locale.ROOT);
+                String lowpre = prefix.toLowerCase(java.util.Locale.ROOT);
+                if (lowpre.startsWith("<mpd") || lowct.contains("dash+xml")) {
+                    return new SourceProbe("暂不支持 DASH（MPD）视频缓存");
+                }
+                if (lowpre.startsWith("<") || prefix.startsWith("{")
+                        || lowct.contains("text/html") || lowct.contains("application/json")) {
+                    return new SourceProbe("这不是 m3u8 或视频文件（源可能返回了网页或空内容）");
+                }
+                SourceProbe p = new SourceProbe();
+                p.file = true;
+                String[] gt = guessFileType(t.sourceUrl, ct);
+                p.ext = gt[0];
+                p.mime = gt[1];
+                return p;
+            }
+        } catch (Throwable e) {
+            return new SourceProbe("读取播放地址失败: " + e.getClass().getSimpleName());
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** 按 Content-Type / URL 后缀猜单文件媒体的扩展名与 MIME。 */
+    private static String[] guessFileType(String url, String ct) {
+        String c = ct == null ? "" : ct.toLowerCase(java.util.Locale.ROOT);
+        int semi = c.indexOf(';');
+        if (semi >= 0) c = c.substring(0, semi).trim();
+        String path = url == null ? "" : url.toLowerCase(java.util.Locale.ROOT);
+        int q = path.indexOf('?');
+        if (q >= 0) path = path.substring(0, q);
+        if (c.equals("video/mp4") || path.endsWith(".mp4") || path.endsWith(".m4v")) {
+            return new String[]{"mp4", "video/mp4"};
+        }
+        if (c.equals("video/mp2t") || path.endsWith(".ts")) {
+            return new String[]{"ts", "video/mp2t"};
+        }
+        if (c.equals("video/webm") || path.endsWith(".webm")) {
+            return new String[]{"webm", "video/webm"};
+        }
+        if (c.equals("video/x-matroska") || path.endsWith(".mkv")) {
+            return new String[]{"mkv", "video/x-matroska"};
+        }
+        if (c.startsWith("video/")) {
+            String sub = c.substring(6).replaceAll("[^a-z0-9]", "");
+            if (sub.isEmpty() || sub.length() > 5) sub = "mp4";
+            return new String[]{sub, c};
+        }
+        if (c.startsWith("audio/")) {
+            String sub = c.substring(6).replaceAll("[^a-z0-9]", "");
+            if (sub.isEmpty() || sub.length() > 5) sub = "m4a";
+            return new String[]{sub, c};
+        }
+        if (path.endsWith(".mov")) return new String[]{"mov", "video/quicktime"};
+        if (path.endsWith(".flv")) return new String[]{"flv", "video/x-flv"};
+        return new String[]{"bin", "application/octet-stream"};
+    }
+
+    /** 单文件直链视频（MP4 等）流式落盘，支持暂停/取消和 .part 续传。 */
+    private static boolean downloadDirectFile(Task t, SourceProbe probe, long token) {
+        Path dir = dirOf(t.id);
+        String finalName = "media." + probe.ext;
+        Path finalPath = dir.resolve(finalName);
+        Path part = dir.resolve(finalName + ".part");
+        t.kind = "file";
+        t.mediaFile = finalName;
+        t.mime = probe.mime;
+        t.total = 0;
+        t.done = 0;
+        HttpURLConnection c = null;
+        try {
+            long existing = Files.isRegularFile(part) ? Files.size(part) : 0L;
+            c = (HttpURLConnection) Outbound.open(URI.create(t.sourceUrl).toURL());
+            c.setConnectTimeout(10_000);
+            c.setReadTimeout(60_000);
+            applyHttpHeader(c, t.httpHeader);
+            if (existing > 0) c.setRequestProperty("Range", "bytes=" + existing + "-");
+            int code = c.getResponseCode();
+            boolean append;
+            long total;
+            if (existing > 0 && code == 206) {
+                append = true;
+                total = parseTotalFromRange(c.getHeaderField("Content-Range"),
+                        c.getContentLengthLong(), existing);
+            } else if (code == 200) {
+                append = false;
+                existing = 0;
+                total = c.getContentLengthLong();
+            } else {
+                return false;
+            }
+            long written = append ? existing : 0L;
+            t.bytes = written;
+            if (total > 0) t.percent = (int) Math.min(99L, written * 100L / total);
+            try (InputStream in = c.getInputStream();
+                 OutputStream os = append
+                         ? Files.newOutputStream(part, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+                         : Files.newOutputStream(part, StandardOpenOption.CREATE,
+                                 StandardOpenOption.TRUNCATE_EXISTING)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (stopped(t, token)) return false;
+                    os.write(buf, 0, n);
+                    written += n;
+                    t.bytes = written;
+                    if (total > 0) t.percent = (int) Math.min(99L, written * 100L / total);
+                    touchManifest(t);
+                }
+            }
+            if (written <= 0 || stopped(t, token)) return false;
+            Files.move(part, finalPath, StandardCopyOption.REPLACE_EXISTING);
+            t.bytes = written;
+            t.percent = 100;
+            writeDoneMeta(t);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static long parseTotalFromRange(String contentRange, long contentLength, long existing) {
+        try {
+            if (contentRange != null) {
+                int slash = contentRange.indexOf('/');
+                if (slash >= 0) {
+                    String t = contentRange.substring(slash + 1).trim();
+                    if (!t.equals("*")) return Long.parseLong(t);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (contentLength > 0) return existing + contentLength;
+        return -1;
+    }
+
+    private static boolean hasPartialMedia(String id) {
+        try {
+            Path d = dirOf(id);
+            if (!Files.isDirectory(d)) return false;
+            try (java.util.stream.Stream<Path> st = Files.list(d)) {
+                return st.anyMatch(p -> {
+                    String n = p.getFileName().toString();
+                    return n.startsWith("media.") && n.endsWith(".part") && Files.isRegularFile(p);
+                });
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 把一集完成后的 meta.json 落盘（HLS 与单文件共用）。 */
+    private static void writeDoneMeta(Task t) {
+        try {
             JSONObject meta = new JSONObject();
             meta.put("id", t.id);
             meta.put("site", t.site);
@@ -713,6 +1112,12 @@ public final class VideoCache {
             // 与 createdAt 分开：老片重看时 createdAt 不变，at 会刷新。
             meta.put("at", System.currentTimeMillis());
             meta.put("percent", t.percent);
+            meta.put("kind", t.kind == null ? "hls" : t.kind);
+            meta.put("file", t.mediaFile == null ? "" : t.mediaFile);
+            meta.put("mime", t.mime == null ? "" : t.mime);
+            meta.put("httpHeader", t.httpHeader == null ? "" : t.httpHeader);
+            meta.put("danmakuUrl", t.danmakuUrl == null ? "" : t.danmakuUrl);
+            meta.put("danmakuHeader", t.danmakuHeader == null ? "" : t.danmakuHeader);
             /*
              * 展示元数据一起落盘：离线打开缓存页时，源站和列表接口都够不着，
              * 海报地址/剧名/年份只能从这里读（见 Task 里新增字段的注释）。
@@ -724,24 +1129,33 @@ public final class VideoCache {
             meta.put("vodArea", t.vodArea);
             meta.put("vodRemarks", t.vodRemarks);
             writeMeta(t.id, meta);
+        } catch (Exception e) {
+            System.out.println("[cache] meta 写入失败: " + e);
+        }
+    }
 
-            if (t.done == 0) {
-                fail(t, "一个分片都没下到");
-                return;
-            }
-            /*
-             * 分片齐了再抓弹幕：弹幕请求要打平台接口（iqiyi/tencent/聚合站），
-             * 放在最前面会和分片抢带宽，也可能在 m3u8 都拉不到时白花时间。
-             * 这里失败不算缓存失败——没有弹幕的集照样能播。
-             */
-            prefetchDanmaku(t);
-            t.state = "done";
-            t.percent = 100;
-            t.resumable = false;
-            t.updatedAt = System.currentTimeMillis();
+    /** 标记任务完成前先预取本集弹幕；暂停/取消/被新运行取代时不要把状态改成 done。 */
+    private static void finishDone(Task t, long token) {
+        if (t.runId != token) return;
+        if (stopped(t, token)) {
+            t.resumable = hasAnySegment(t.id) || hasPartialMedia(t.id);
             saveManifest();
-        } catch (Throwable ex) {
-            fail(t, ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            return;
+        }
+        prefetchDanmaku(t);
+        if (t.runId != token || stopped(t, token)) {
+            t.resumable = hasAnySegment(t.id) || hasPartialMedia(t.id);
+            saveManifest();
+            return;
+        }
+        t.state = "done";
+        t.percent = 100;
+        t.resumable = false;
+        t.updatedAt = System.currentTimeMillis();
+        saveManifest();
+        try {
+            enforceQuota();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -821,19 +1235,58 @@ public final class VideoCache {
     }
 
     private static String fetch(String url) {
-        byte[] b = fetchBytes(url);
+        return fetch(url, null);
+    }
+
+    private static String fetch(String url, String headerJson) {
+        byte[] b = fetchBytes(url, headerJson);
         return b == null ? null : new String(b, StandardCharsets.UTF_8);
     }
 
     private static byte[] fetchBytes(String url) {
+        return fetchBytes(url, null);
+    }
+
+    private static HttpURLConnection openMediaConnection(String url, String headerJson) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) Outbound.open(URI.create(url).toURL());
+        c.setConnectTimeout(10_000);
+        c.setReadTimeout(30_000);
+        applyHttpHeader(c, headerJson);
+        return c;
+    }
+
+    /** 把播放页带来的 header JSON 里的 Referer/UA 透传到缓存请求。 */
+    private static void applyHttpHeader(HttpURLConnection c, String headerJson) {
+        boolean hasUa = false;
+        if (headerJson != null && !headerJson.trim().isEmpty()) {
+            try {
+                JSONObject h = new JSONObject(headerJson);
+                java.util.Iterator<String> it = h.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    String v = h.optString(k, "").trim();
+                    if (v.isEmpty() || v.indexOf('\r') >= 0 || v.indexOf('\n') >= 0) continue;
+                    if (k.equalsIgnoreCase("referer")) {
+                        c.setRequestProperty("Referer", v);
+                    } else if (k.equalsIgnoreCase("user-agent") || k.equalsIgnoreCase("ua")) {
+                        c.setRequestProperty("User-Agent", v);
+                        hasUa = true;
+                    } else if (k.equalsIgnoreCase("cookie")) {
+                        c.setRequestProperty("Cookie", v);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (!hasUa) c.setRequestProperty("User-Agent", "Mozilla/5.0");
+    }
+
+    private static byte[] fetchBytes(String url, String headerJson) {
+        HttpURLConnection c = null;
         try {
-            java.net.HttpURLConnection c = (java.net.HttpURLConnection) Outbound.open(java.net.URI.create(url).toURL());
-            c.setConnectTimeout(10_000);
-            c.setReadTimeout(30_000);
-            c.setRequestProperty("User-Agent", "Mozilla/5.0");
+            c = openMediaConnection(url, headerJson);
             int code = c.getResponseCode();
             if (code < 200 || code >= 300) {
-                c.disconnect();
                 return null;
             }
             try (InputStream in = c.getInputStream()) {
@@ -842,11 +1295,11 @@ public final class VideoCache {
                 int n;
                 while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
                 return bos.toByteArray();
-            } finally {
-                c.disconnect();
             }
         } catch (Exception e) {
             return null;
+        } finally {
+            if (c != null) c.disconnect();
         }
     }
 
@@ -931,6 +1384,12 @@ public final class VideoCache {
                 o.put("vodYear", t.vodYear);
                 o.put("vodArea", t.vodArea);
                 o.put("vodRemarks", t.vodRemarks);
+                o.put("kind", t.kind);
+                o.put("file", t.mediaFile);
+                o.put("mime", t.mime);
+                o.put("httpHeader", t.httpHeader);
+                o.put("danmakuUrl", t.danmakuUrl);
+                o.put("danmakuHeader", t.danmakuHeader);
                 tasks.put(o);
             }
             JSONArray batches = new JSONArray();
@@ -1037,6 +1496,12 @@ public final class VideoCache {
                     t.vodYear = o.optString("vodYear", "");
                     t.vodArea = o.optString("vodArea", "");
                     t.vodRemarks = o.optString("vodRemarks", "");
+                    t.kind = o.optString("kind", "hls");
+                    t.mediaFile = o.optString("file", "");
+                    t.mime = o.optString("mime", "");
+                    t.httpHeader = o.optString("httpHeader", "");
+                    t.danmakuUrl = o.optString("danmakuUrl", "");
+                    t.danmakuHeader = o.optString("danmakuHeader", "");
                     if ("running".equals(t.state) || "idle".equals(t.state)) {
                         // 进程重启打断的；有分片或至少有源地址就能续
                         t.state = "failed";
@@ -1110,10 +1575,11 @@ public final class VideoCache {
             // 期望的是"补齐缺的"，而不是把已经能播的集重下一遍
             // （重下还会把 state 短暂翻回 running，批次进度从 100% 跳回中间值）。
             Task prev = TASKS.get(id);
-            boolean alreadyDone = prev != null && "done".equals(prev.state);
+            boolean alreadyDone = prev != null && "done".equals(prev.state) && hasLocalMedia(id);
             boolean alreadyRunning = prev != null && "running".equals(prev.state);
             if (!alreadyDone && !alreadyRunning) {
                 accepted.add(it);
+                JSONObject im = metaOf(it);
                 // 占位任务：让批次进度在第一个分片下载前就能显示"排队中"
                 Task t = new Task();
                 t.id = id;
@@ -1124,6 +1590,7 @@ public final class VideoCache {
                 t.sourceUrl = url;
                 t.batchId = b.id;
                 t.state = "idle";
+                applyMetaFields(t, im);
                 // 已经有任务（失败过的）就复用实例，见 start() 的注释
                 if (prev == null) TASKS.put(id, t);
             } else if (prev != null && prev.batchId.isEmpty()) {
@@ -1138,9 +1605,10 @@ public final class VideoCache {
             String ep = it.optString("ep", "");
             String name = it.optString("name", "");
             String url = it.optString("url", "");
+            JSONObject im = metaOf(it);
             BATCH_POOL.submit(() -> {
                 try {
-                    Task t = start(site, vodId, ep, name, url, b.id);
+                    Task t = start(site, vodId, ep, name, url, b.id, im);
                     awaitTask(t);
                 } catch (Throwable th) {
                     System.out.println("[cache] 批次 " + b.id + " 的 " + ep + " 起不来: " + th);
@@ -1183,6 +1651,7 @@ public final class VideoCache {
         int doneCount = 0;
         int failCount = 0;
         int runningCount = 0;
+        int pausedCount = 0;
         int percentSum = 0;
         long bytes = 0;
         for (String id : b.ids) {
@@ -1200,11 +1669,13 @@ public final class VideoCache {
                 o.put("bytes", t == null ? 0 : t.bytes);
                 o.put("error", t == null ? "" : t.error);
                 o.put("resumable", t != null && t.resumable);
+                o.put("kind", t == null || t.kind == null || t.kind.isEmpty() ? "hls" : t.kind);
             } catch (Exception ignored) {
             }
             items.put(o);
             if ("done".equals(state)) doneCount++;
             else if ("failed".equals(state) || "canceled".equals(state)) failCount++;
+            else if ("paused".equals(state)) pausedCount++;
             else runningCount++;
             if (t != null) {
                 percentSum += t.percent;
@@ -1214,6 +1685,7 @@ public final class VideoCache {
         int n = b.ids.size();
         String state;
         if (runningCount > 0) state = "running";
+        else if (pausedCount > 0) state = "paused";
         else if (failCount == 0) state = "done";
         else if (doneCount == 0) state = "failed";
         else state = "partial";
@@ -1227,7 +1699,7 @@ public final class VideoCache {
             out.put("total", n);
             out.put("done", doneCount);
             out.put("failed", failCount);
-            out.put("pending", runningCount);
+            out.put("pending", runningCount + pausedCount);
             out.put("percent", n == 0 ? 0 : percentSum / n);
             out.put("bytes", bytes);
             out.put("items", items);
@@ -1258,6 +1730,7 @@ public final class VideoCache {
         all.sort((a, b) -> Long.compare(b.updatedAt, a.updatedAt));
         for (Task t : all) {
             boolean unfinishedState = "running".equals(t.state)
+                    || "paused".equals(t.state)
                     || "idle".equals(t.state)
                     || ("failed".equals(t.state) && t.resumable);
             if (!unfinishedState) continue;
@@ -1276,7 +1749,8 @@ public final class VideoCache {
                 o.put("error", t.error);
                 o.put("batchId", t.batchId);
                 o.put("resumable", t.resumable);
-                o.put("hasSegments", hasAnySegment(t.id));
+                o.put("kind", t.kind == null || t.kind.isEmpty() ? "hls" : t.kind);
+                o.put("hasSegments", hasAnySegment(t.id) || hasPartialMedia(t.id));
                 o.put("updatedAt", t.updatedAt);
             } catch (Exception ignored) {
             }
@@ -1304,7 +1778,14 @@ public final class VideoCache {
         if ("done".equals(t.state)) return t;
         if ("running".equals(t.state)) return t;
         if (t.sourceUrl == null || t.sourceUrl.isEmpty()) return null;
-        return start(t.site, t.vodId, t.ep, t.name, t.sourceUrl, t.batchId);
+        // 原地复用任务，保留首次下载时带来的海报/剧名/精确弹幕地址等元数据。
+        t.state = "running";
+        t.error = "";
+        t.resumable = false;
+        t.updatedAt = System.currentTimeMillis();
+        saveManifest();
+        launch(t);
+        return t;
     }
 
     // ------------------------------------------------------------ 查询与管理
@@ -1588,7 +2069,7 @@ public final class VideoCache {
 
     /** 缓存是否可用（清单与 meta 都在）。 */
     public static boolean has(String id) {
-        return Files.isRegularFile(dirOf(id).resolve("playlist.m3u8")) && readMeta(id) != null;
+        return hasLocalMedia(id) && readMeta(id) != null;
     }
 
     /**
@@ -1673,7 +2154,7 @@ public final class VideoCache {
                 ep.put("ep", meta.optString("ep", ""));
                 ep.put("name", meta.optString("name", ""));
                 ep.put("bytes", size);
-                boolean hasPlaylist = Files.isRegularFile(d.resolve("playlist.m3u8"));
+                boolean hasPlaylist = hasLocalMedia(id);
                 ep.put("playable", hasPlaylist);
                 // 内存任务表里的实时状态优先；没有任务（重启后重建）就按文件判
                 Task t = TASKS.get(id);
@@ -1756,7 +2237,7 @@ public final class VideoCache {
                 ep.put("ep", t.ep == null ? "" : t.ep);
                 ep.put("name", t.name == null ? "" : t.name);
                 ep.put("bytes", size);
-                ep.put("playable", Files.isRegularFile(dirOf(t.id).resolve("playlist.m3u8")));
+                ep.put("playable", hasLocalMedia(t.id));
                 ep.put("state", t.state);
                 ep.put("percent", t.percent);
                 eps.put(ep);
@@ -1924,12 +2405,28 @@ public final class VideoCache {
         s.total = m.optInt("segments", 0);
         s.done = s.total;
         s.bytes = m.optLong("bytes", 0);
+        s.kind = m.optString("kind", "hls");
+        s.mediaFile = m.optString("file", "");
+        s.mime = m.optString("mime", "");
+        s.httpHeader = m.optString("httpHeader", "");
+        s.danmakuUrl = m.optString("danmakuUrl", "");
+        s.danmakuHeader = m.optString("danmakuHeader", "");
+        s.poster = m.optString("poster", "");
+        s.posterFile = m.optString("posterFile", "");
+        s.vodName = m.optString("vodName", "");
+        s.vodYear = m.optString("vodYear", "");
+        s.vodArea = m.optString("vodArea", "");
+        s.vodRemarks = m.optString("vodRemarks", "");
         return s;
     }
 
     public static Task cancel(String id) {
         Task t = TASKS.get(id);
-        if (t != null) t.state = "canceled";
+        if (t != null) {
+            t.state = "canceled";
+            t.resumable = hasAnySegment(id) || hasPartialMedia(id);
+            touchManifest(t);
+        }
         return t;
     }
 
@@ -1948,7 +2445,7 @@ public final class VideoCache {
         if (t == null) return null;
         if ("done".equals(t.state)) return t;
         t.state = "paused";
-        t.resumable = hasAnySegment(id);
+        t.resumable = hasAnySegment(id) || hasPartialMedia(id);
         touchManifest(t);
         return t;
     }

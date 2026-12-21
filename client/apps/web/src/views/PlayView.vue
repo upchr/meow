@@ -23,7 +23,6 @@ import {
 } from '@/api'
 import {
   cacheIdFor,
-  cachedPlaylist,
   cancelTranscode,
   cancelTranscodeOnLeave,
   fetchMediaProbe,
@@ -237,6 +236,8 @@ const rawId = ref(safeDecode((route.query.id as string) || ''))
 const title = pickVodName(route.query.name as string)
 /** 年份：详情页透传，仅供弹幕后端挑候选（同名不同年的剧） */
 const titleYear = (route.query.year as string) || ''
+/** 离线命中缓存时从缓存元数据补回年份（路由里没带时用它挑弹幕候选） */
+const cachedYear = ref('')
 const epName = ref((route.query.ep as string) || '')
 /** 影片 id：从历史页直达播放时没有 list，靠它把剧集表补回来 */
 const vodId = (route.query.vod as string) || ''
@@ -1016,12 +1017,13 @@ function buildPlayDanmakuUrl(
   episode: string,
   opts?: { base?: string; token?: string },
 ): string {
+  const fallbackYear = titleYear || cachedYear.value
   const directDm = resolveDirectDanmakuTarget(pr, window.location.href)
   if (directDm) {
     return proxyDanmakuByUrl(directDm.url, {
       via: 'spider',
       header: directDm.header,
-      fallback: name ? { name, episode, year: titleYear } : undefined,
+      fallback: name ? { name, episode, year: fallbackYear } : undefined,
       base: opts?.base,
       token: opts?.token,
     })
@@ -1030,7 +1032,7 @@ function buildPlayDanmakuUrl(
   return proxyDanmaku(name, episode, {
     base: opts?.base,
     token: opts?.token,
-    year: titleYear,
+    year: fallbackYear,
   })
 }
 
@@ -1125,18 +1127,47 @@ function needsParse(r: PlayResult): boolean {
  *
  * <p>任何异常都返回空串——查缓存失败不该挡住正常播放。
  */
-async function pickCachedPlaylist(): Promise<string> {
-  if (!site || !vodId || !epName.value) return ''
+interface CachedPlay {
+  url: string
+  kind?: 'hls' | 'file'
+  danmaku?: string
+  header?: string | Record<string, string>
+  year?: string
+}
+
+async function pickCachedPlay(): Promise<CachedPlay | null> {
+  if (!site || !vodId || !epName.value) return null
   const id = cacheIdFor(site, vodId, epName.value)
   try {
     const r = await fetch(`${apiBase()}/api/cache?id=${encodeURIComponent(id)}`)
-    if (!r.ok) return ''
-    const j = (await r.json()) as { state?: string; playlist?: string }
-    if (j.state === 'done' && j.playlist) return cachedPlaylist(id)
+    if (!r.ok) return null
+    const j = (await r.json()) as {
+      state?: string
+      playlist?: string
+      kind?: 'hls' | 'file'
+      danmakuUrl?: string
+      danmakuHeader?: string
+      vodYear?: string
+    }
+    if (j.state !== 'done' || !j.playlist) return null
+    // 播放地址以后端返回的 playlist 为准：HLS 是 playlist.m3u8，
+    // 直链单文件（MP4 等）是 media.mp4，不能固定拼 m3u8。
+    const b = apiBase()
+    const rel = j.playlist.startsWith('/') ? j.playlist : '/' + j.playlist
+    const url = /^https?:/i.test(j.playlist) ? j.playlist : b + rel
+    const out: CachedPlay = { url, kind: j.kind || 'hls' }
+    // 精确弹幕地址随缓存一起落盘：离线时直接复用预取好的 `dmu|md5(url)`
+    // 缓存，不再回退按片名搜索（搜索不到或搜到同名别的剧）。
+    if (j.danmakuUrl) {
+      out.danmaku = j.danmakuUrl
+      if (j.danmakuHeader) out.header = j.danmakuHeader
+    }
+    if (j.vodYear) out.year = j.vodYear
+    return out
   } catch {
     /* 后端不可达：断网时它也可能已经挂了，此时只能靠在线路径报错 */
   }
-  return ''
+  return null
 }
 
 /** 错误页上的链路一句话（由 load/player 失败时写入）。 */
@@ -1203,6 +1234,7 @@ async function load() {
   // 自动换线会重新进入 load()：从 sessionStorage 恢复本轮尝试记录
   lineAttempts.value = readAttempts()
   loadingText.value = '正在获取播放地址…'
+  cachedYear.value = ''
   // 换线路/换集都是新的尝试，允许原生再兜一次
     libraryStrmUrl.value = ''
   /*
@@ -1335,10 +1367,16 @@ async function load() {
   // 离线优先：这一集完整缓存过就直接播本地清单，不再打源站。
   // 断网时 fetchPlay 必然失败，而磁盘上的分片其实齐全——不先查本地的话
   // 用户看到的是"源站挂了"，而片子明明已经下好了。
-  const cached = await pickCachedPlaylist()
+  const cached = await pickCachedPlay()
   if (myEpoch !== playEpoch) return
   if (cached) {
-    play.value = { url: cached } as PlayResult
+    if (cached.year) cachedYear.value = cached.year
+    const cachedPlay: PlayResult = { url: cached.url }
+    if (cached.danmaku) {
+      cachedPlay.danmaku = cached.danmaku
+      if (cached.header) cachedPlay.header = cached.header
+    }
+    play.value = cachedPlay
     loading.value = false
     offlinePlay.value = true
     return
@@ -1611,6 +1649,9 @@ function switchEpisode(i: number) {
       name: title,
       ep: target.name,
       vod: vodId || undefined,
+      year: titleYear || cachedYear.value || undefined,
+      area: (route.query.area as string) || undefined,
+      pic: metaPic.value || undefined,
       // 有 list 就继续带，避免每次切集都要重新拉 detail
       list: playlist.value.length ? JSON.stringify(playlist.value) : undefined,
     },
@@ -4496,23 +4537,61 @@ async function syncCacheState() {
   }
 }
 
+/** 可直接交给后端缓存器的源地址：http(s)，或自家网关的相对 /api/ 代理地址。 */
+function isCacheablePlayUrl(u: string): boolean {
+  if (!u) return false
+  // 本地缓存自身不能再当源去下载
+  if (u.startsWith('/api/cache/')) return false
+  return /^https?:/i.test(u) || u.startsWith('/api/')
+}
+
+function isDashPlayUrl(u: string, pr?: PlayResult | null): boolean {
+  const fmt = String(pr?.format || '').toLowerCase()
+  if (fmt.includes('dash') || fmt.includes('mpd')) return true
+  return /(?:[?&](?:type|format)=mpd(?:&|$))|\.mpd(?:[?#]|$)/i.test(u)
+}
+
+/** header 字段后端约定的 JSON 字符串；对象形式也兼容转一层。 */
+function headerJsonOf(h: unknown): string {
+  if (!h) return ''
+  if (typeof h === 'string') {
+    const s = h.trim()
+    return s.startsWith('{') ? s : ''
+  }
+  if (typeof h === 'object') {
+    try {
+      return JSON.stringify(h)
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
+/** 当前播放结果对应的精确弹幕地址/请求头（B 站/红果），缓存时一并落盘。 */
+function directDanmakuOf(pr?: PlayResult | null): { url: string; header: string } {
+  const t = resolveDirectDanmakuTarget(pr, window.location.href)
+  if (!t) return { url: '', header: '' }
+  return { url: t.url, header: headerJsonOf(t.header) }
+}
+
 /** 这一集能不能下载到本机（片库直链、需解析器的源都不能） */
 const canDownloadCurrent = computed(() => {
   if (isLibraryPlay.value) return false
   if (!site || !vodId || !epName.value) return false
   const raw = play.value?.url
   const u = typeof raw === 'string' ? raw : ''
-  return !!u && /^https?:/i.test(u)
+  return isCacheablePlayUrl(u)
 })
 
-/** 能不能批量下载整季：要有多集，且当前线路的地址是可直接抓的 http */
+/** 能不能批量下载整季：要有多集，且当前线路的地址是可直接抓的 http 或自家 /api 代理 */
 const canDownloadAll = computed(() => {
   if (isLibraryPlay.value) return false
   if (!site || !vodId) return false
   if (playlist.value.length < 2) return false
   const raw = play.value?.url
   const u = typeof raw === 'string' ? raw : ''
-  return !!u && /^https?:/i.test(u)
+  return isCacheablePlayUrl(u)
 })
 
 /**
@@ -4522,32 +4601,72 @@ const canDownloadAll = computed(() => {
  * 是带签名的独立地址），拿当前集的地址批量请求只会下出同一个文件。
  * 所以必须逐集走一次播放接口取地址——这也是为什么这个操作要先确认：
  * 12 集就是 12 次 play 请求。
+ *
+ * <p>改走 `startBatchCache`（全局 2 路队列）：旧 `cacheBatch` 会把整季所有集
+ * 一次性起线程、每集再 4 路分片，整季 20 集 = 80 条并发连接打同一源站，
+ * 实测会 429 / 断流。
  */
 async function downloadAll() {
   if (!site || !vodId) return
   const eps = playlist.value
   if (!eps.length) return
   cacheHint.value = `正在获取 ${eps.length} 集的地址…`
-  const items: Array<{ site: string; vodId: string; ep: string; name: string; url: string }> = []
+  const items: Array<{
+    ep: string
+    name: string
+    url: string
+    httpHeader?: string
+    danmakuUrl?: string
+    danmakuHeader?: string
+  }> = []
   for (const ep of eps) {
     try {
       const r = await fetchPlay(site, flag.value, ep.url)
       const u = typeof r.url === 'string' ? r.url : ''
       // 需要解析器的集跳过：解析出的地址通常带时效，存下来很快就失效
-      if (!u || !/^https?:/i.test(u)) continue
-      items.push({ site: site, vodId, ep: ep.name, name: title || '', url: u })
+      if (!isCacheablePlayUrl(u)) continue
+      if (isDashPlayUrl(u, r)) continue
+      const dm = directDanmakuOf(r)
+      const item: (typeof items)[number] = {
+        ep: ep.name,
+        name: title || '',
+        url: u,
+      }
+      const hh = headerJsonOf(r.header)
+      if (hh) item.httpHeader = hh
+      if (dm.url) {
+        item.danmakuUrl = dm.url
+        if (dm.header) item.danmakuHeader = dm.header
+      }
+      items.push(item)
     } catch {
       /* 单集取不到就跳过，不要把整季拖死 */
     }
   }
   if (!items.length) {
-    flashCacheHint('没有可下载的集（可能需要解析器）')
+    flashCacheHint('没有可下载的集（可能需要解析器，或当前仅支持 DASH 格式）')
     return
   }
   try {
-    const { cacheBatch } = await import('@/api/library')
-    const r = await cacheBatch(items)
-    flashCacheHint(`已加入 ${r.startedCount} 集到下载队列` + (r.skipped.length ? `，跳过 ${r.skipped.length} 集` : ''), 8000)
+    const { startBatchCache } = await import('@/api/library')
+    const r = await startBatchCache({
+      site,
+      vodId,
+      poster: posterPic(),
+      vodName: title || '',
+      vodYear: titleYear || cachedYear.value || undefined,
+      vodArea: (route.query.area as string) || undefined,
+      vodRemarks: metaRemarks.value || undefined,
+      items,
+    })
+    if (!r.count) {
+      flashCacheHint(r.msg || '没有可下载的集', 8000)
+      return
+    }
+    flashCacheHint(
+      `已加入 ${r.count} 集到下载队列` + (r.skipped.length ? `，跳过 ${r.skipped.length} 集` : ''),
+      8000,
+    )
     cacheState.value = 'running'
     syncCacheState()
   } catch (e) {
@@ -4557,15 +4676,19 @@ async function downloadAll() {
 
 /** 下载本集到后端缓存目录，供断网观看。
  *
- * <p>要的是**当前线路当前的播放地址**：缓存是按 URL 抓分片的，
+ * <p>要的是**当前线路当前的播放地址**：缓存是按 URL 抓分片/整文件的，
  * 拿不到 url 就没法下（比如走了解析器、地址是加密串的情况）。
  */
 async function downloadCurrent() {
   if (cacheState.value === 'running') return
   const raw = play.value?.url
   const url = typeof raw === 'string' ? raw : ''
-  if (!url || !/^https?:/i.test(url)) {
+  if (!isCacheablePlayUrl(url)) {
     flashCacheHint('这一集没有可直接下载的地址（需要解析器的源不支持缓存）')
+    return
+  }
+  if (isDashPlayUrl(url, play.value)) {
+    flashCacheHint('当前线路是 DASH（MPD）格式，暂不支持离线缓存', 8000)
     return
   }
   if (!site || !vodId || !epName.value) return
@@ -4573,6 +4696,8 @@ async function downloadCurrent() {
   cachePercent.value = 0
   try {
     const { cacheEpisode } = await import('@/api/library')
+    const dm = directDanmakuOf(play.value)
+    const hh = headerJsonOf(play.value?.header)
     const t = await cacheEpisode({
       site: site,
       vodId,
@@ -4580,13 +4705,19 @@ async function downloadCurrent() {
       name: title || '',
       url,
       /*
-       * 展示元数据一并存下：离线时「我的缓存」靠它出海报和片名。
-       * 播放页只能拿到历史里记过的封面（详情页会补），拿不到就给空 ——
-       * 后端对空值不覆盖已有值，之后从详情页发起缓存时会补上。
+       * 展示元数据 + 播放头 + 精确弹幕地址一并存下：离线时「我的缓存」
+       * 靠它出海报/片名，弹幕靠精确地址直接命中预取缓存；防盗链源
+       * 则要在缓存请求里带上 Referer/UA。
        */
       poster: posterPic(),
       // title 可能带"第N集"后缀，聚合时后端会再 stripEpSuffix 一次
       vodName: title || '',
+      vodYear: titleYear || cachedYear.value || undefined,
+      vodArea: (route.query.area as string) || undefined,
+      vodRemarks: metaRemarks.value || undefined,
+      httpHeader: hh || undefined,
+      danmakuUrl: dm.url || undefined,
+      danmakuHeader: dm.header || undefined,
     })
     cachePercent.value = t.percent || 0
     if (t.state === 'done') cacheState.value = 'done'

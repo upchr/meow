@@ -872,6 +872,27 @@ async function selectEpPage(p: number) {
   if (first && typeof focus === 'function') focus(first, true)
 }
 
+function headerJsonOf(h: unknown): string {
+  if (!h) return ''
+  if (typeof h === 'string') {
+    const s = h.trim()
+    return s.startsWith('{') ? s : ''
+  }
+  if (typeof h === 'object') {
+    try {
+      return JSON.stringify(h)
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
+function isCacheablePlayUrl(u: string): boolean {
+  if (!u || u.startsWith('/api/cache/')) return false
+  return /^https?:/i.test(u) || u.startsWith('/api/')
+}
+
 async function cacheSeason() {
   const v = item.value
   const line = lines.value[activeLine.value]
@@ -880,8 +901,16 @@ async function cacheSeason() {
   cacheMsg.value = ''
   cacheBatchId.value = ''
   let needParse = 0
+  let needDash = 0
   try {
-    const items: Array<{ ep: string; name: string; url: string }> = []
+    const items: Array<{
+      ep: string
+      name: string
+      url: string
+      httpHeader?: string
+      danmakuUrl?: string
+      danmakuHeader?: string
+    }> = []
     const total = line.episodes.length
     let done = 0
     for (const ep of line.episodes) {
@@ -891,11 +920,26 @@ async function cacheSeason() {
         // 要解析器（parse=1）的集也跳过：它给的是播放页地址而不是媒体清单，
         // 缓存下来后端会在「这不是 m3u8 清单」处失败，而解析出的真实地址带时效，
         // 存几小时后就播不了。宁可少下几集，也不要塞一批注定失败的任务。
-        if (r.parse === 1 || !u || !/^https?:/i.test(u)) {
+        if (r.parse === 1 || !isCacheablePlayUrl(u)) {
           needParse++
           continue
         }
-        items.push({ ep: ep.name, name: v.vod_name || '', url: u })
+        const fmt = String(r.format || '').toLowerCase()
+        if (fmt.includes('dash') || fmt.includes('mpd')
+            || /(?:[?&](?:type|format)=mpd(?:&|$))|\.mpd(?:[?#]|$)/i.test(u)) {
+          needDash++
+          continue
+        }
+        const it: (typeof items)[number] = { ep: ep.name, name: v.vod_name || '', url: u }
+        const hh = headerJsonOf(r.header)
+        if (hh) it.httpHeader = hh
+        const dm = resolveDirectDanmakuTarget(r, window.location.href)
+        if (dm?.url) {
+          it.danmakuUrl = dm.url
+          const dh = headerJsonOf(dm.header)
+          if (dh) it.danmakuHeader = dh
+        }
+        items.push(it)
       } catch {
         /* 单集取不到就跳过，不要把整季拖死 */
       } finally {
@@ -904,10 +948,21 @@ async function cacheSeason() {
       }
     }
     if (!items.length) {
-      cacheMsg.value = '没有可直接下载的集（该线路需要解析器，解析出的地址带时效，存下来很快失效）'
+      cacheMsg.value = needDash
+        ? '没有可直接下载的集（该线路仅提供 DASH 格式，暂不支持离线缓存）'
+        : '没有可直接下载的集（该线路需要解析器，解析出的地址带时效，存下来很快失效）'
       return
     }
-    const r = await startBatchCache({ site, vodId: v.vod_id || id, items })
+    const r = await startBatchCache({
+      site,
+      vodId: v.vod_id || id,
+      poster: v.vod_pic || '',
+      vodName: v.vod_name || '',
+      vodYear: v.vod_year || '',
+      vodArea: v.vod_area || '',
+      vodRemarks: v.vod_remarks || '',
+      items,
+    })
     if (!r.ok) {
       cacheMsg.value = r.msg || '后端没有接受任何一集'
       return
@@ -916,6 +971,7 @@ async function cacheSeason() {
     const parts = [`已加入 ${r.count} 集到下载队列`]
     if (r.skipped.length) parts.push(`后端跳过 ${r.skipped.length} 集（${r.skipped[0].reason}）`)
     if (needParse) parts.push(`${needParse} 集需解析器未加入`)
+    if (needDash) parts.push(`${needDash} 集为 DASH 格式暂不支持`)
     cacheMsg.value = parts.join('，')
   } catch (e: any) {
     cacheMsg.value = `加入下载队列失败：${e?.message || String(e)}`
