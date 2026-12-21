@@ -18,6 +18,7 @@ import {
   logEvent,
   readClientLogs,
   readEvents,
+  refreshNativeLogs,
   type LogItem,
   type LogLevel,
   type LogsFetchState,
@@ -29,6 +30,7 @@ import { uaText } from '@/compat/ua'
 import PillSelect from '@/components/common/PillSelect.vue'
 
 const route = useRoute()
+const queryStr = (v: unknown): string => (typeof v === 'string' ? v : Array.isArray(v) ? String(v[0] || '') : '')
 const items = ref<LogItem[]>([])
 /**
  * 服务端统计。
@@ -57,8 +59,23 @@ const lastId = ref(0)
 
 type Tab = 'all' | LogLevel | 'net'
 const tab = ref<Tab>('all')
-const keyword = ref('')
-const tagFilter = ref('')
+const keyword = ref(queryStr(route.query.keyword))
+const tagFilter = ref(queryStr(route.query.tag))
+
+/** AI/诊断页跳转可带 ?tag=update&keyword=xxx 直接过滤；路由 query 变化时跟随。 */
+function applyQueryFilter(): void {
+  const tag = queryStr(route.query.tag)
+  const kw = queryStr(route.query.keyword)
+  if (tag) tagFilter.value = tag
+  if (kw) keyword.value = kw
+  const lv = queryStr(route.query.level)
+  if (lv === 'info' || lv === 'warn' || lv === 'error' || lv === 'net') tab.value = lv
+}
+applyQueryFilter()
+watch(
+  () => [route.query.tag, route.query.keyword, route.query.level],
+  () => applyQueryFilter(),
+)
 /** 实时轮询开关（默认开，面板里可关掉方便看历史） */
 const live = ref(true)
 /**
@@ -197,6 +214,7 @@ function merge(serverItems: LogItem[], keepFrom = 0): LogItem[] {
 
 async function refresh(quiet = false) {
   if (!quiet) loading.value = true
+  await refreshNativeLogs()
   const r = await fetchServerLogs({ limit: 500 })
   serverState.value = r.state
   serverDetail.value = r.detail || ''
@@ -239,6 +257,7 @@ async function refresh(quiet = false) {
 /** 增量：只拉 id 更大的服务端条目，并顺带取队尾快照刷新重复计数 */
 async function poll() {
   if (!live.value || paused.value) return
+  await refreshNativeLogs()
   {
     const resp = await fetchServerLogs({ since: lastId.value, limit: 200, tail: 40 })
     serverState.value = resp.state

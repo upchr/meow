@@ -12,6 +12,7 @@
 
 import { reactive, ref } from 'vue'
 import { isDesktop } from '@/api'
+import { logEvent } from '@/api/logs'
 import {
   checkAppUpdate,
   currentPlatform,
@@ -262,6 +263,7 @@ export function markChecked(kind: UpdateKind): void {
 function setError(kind: UpdateKind, e: unknown, silent: boolean): void {
   const msg = e instanceof Error ? e.message : String(e || '未知错误')
   errors[kind] = msg
+  logEvent('warn', 'update', `检查 ${kind} 更新失败：${msg}`)
   if (!silent) console.warn(`[update] ${kind} 检查失败：`, msg)
 }
 

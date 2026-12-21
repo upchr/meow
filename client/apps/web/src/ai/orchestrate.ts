@@ -35,6 +35,9 @@ import {
   meowCacheStart,
   meowTrace,
   meowDoctor,
+  meowNetwork,
+  meowUpdate,
+  meowDocs,
   meowAct,
 } from './tools'
 
@@ -138,7 +141,7 @@ function noteAiFailure(msg: string): void {
 
 const TOOLS: Record<string, ToolSpec> = {
   meow_state: {
-    desc: '建立上下文：版本、站点数、降级源、日志概况（各级别条数、有哪些模块）。任何任务开始前先调它。要看具体日志正文再调 meow_logs。',
+    desc: '建立上下文：版本、站点数、降级源、日志概况（各级别条数、有哪些模块），以及客户端/后端部署形态、环境文本、插件与时钟偏差（envText）。任何任务开始前先调它。要看具体日志正文再调 meow_logs。',
     params: {},
     run: () => meowState(),
   },
@@ -148,11 +151,12 @@ const TOOLS: Record<string, ToolSpec> = {
     //   （正常时全是 info req，真出事时 warn/error 才有信息），
     //   硬编码采样规则等于替模型做它更该做的判断。
     desc:
-      '查后端日志（2000 条环形缓冲；source="file" 时读落盘文件，含重启前的记录）。' +
-      '用户问「刚才报什么错」「为什么失败」「后端怎么了」，或 meow_diagnose 的证据不够、' +
+      '统一日志查询：默认合并后端日志 + 客户端/壳日志（TV process.log/crash.log、PC shell.log、插件 stderr、更新器/安装器/插件安装器事件）。' +
+      '用户问「刚才报什么错」「为什么失败」「更新/插件安装为什么失败」「后端怎么了」，或 meow_diagnose 的证据不够、' +
       '需要按级别 / 模块 / 时间窗确认时用它。' +
       '**筛选条件由你决定**：拿不准就先不带条件取 50 条看全局（先看 level 分布，' +
-      '再决定是否只看 warn 以上）；已知模块就用 meow_state 的 logTags 里的 tag 精确过滤。' +
+      '再决定是否只看 warn 以上）；已知模块就用 meow_state 的 logTags 里的 tag 精确过滤（如 req/search/update/installer/plugin/shell/crash/process）。' +
+      '可用 source 选 all（默认）/ ring / file / client；file 读后端落盘文件含重启前记录。' +
       '返回 matched 与 scanned，命中很多时用 limit 取最新的那批，不要一次拉满。' +
       '一条日志带 ×N 表示同一内容 5 秒内重复了 N 次（后端已合并），按 N 判断优先级。',
     params: {
@@ -163,7 +167,7 @@ const TOOLS: Record<string, ToolSpec> = {
       limit: { type: 'number', desc: '最多返回多少条（默认 50，上限 500），取最新的' },
       source: {
         type: 'string',
-        desc: 'ring（默认）读内存环形缓冲；file 读后端落盘文件（含**重启前**的记录）',
+        desc: 'all（默认，合并后端+客户端/壳）/ ring（仅后端内存）/ file（后端落盘文件，含重启前）/ client（仅客户端与壳、更新/安装器日志）',
       },
       sinceId: { type: 'number', desc: '只看 id 比它大的（增量；用上一轮结果里最大的 id）' },
     },
@@ -177,7 +181,10 @@ const TOOLS: Record<string, ToolSpec> = {
         keyword: a.keyword ? String(a.keyword) : undefined,
         minutes: typeof a.minutes === 'number' ? a.minutes : undefined,
         limit: typeof a.limit === 'number' ? a.limit : undefined,
-        source: a.source === 'file' ? 'file' : undefined,
+        source:
+          a.source === 'ring' || a.source === 'file' || a.source === 'client' || a.source === 'all'
+            ? (a.source as 'ring' | 'file' | 'client' | 'all')
+            : undefined,
         sinceId: typeof a.sinceId === 'number' ? a.sinceId : undefined,
       }),
   },
@@ -287,19 +294,50 @@ const TOOLS: Record<string, ToolSpec> = {
   },
   meow_doctor: {
     desc:
-      '体检：后端可达 / 请求池 / 内存 / 源健康 / 脚本运行时 / 转码 / 弹幕能力 / 日志 / 链路，' +
-      '一次给出每项 pass/fail 与证据。用户问「整体是不是坏了」「帮我检查一下」' +
-      '「为什么都用不了」时先用它，比逐个工具快且结论稳定。',
+      '体检：后端可达 / 请求池 / 内存 / 源可用性 / JVM转换 / 脚本运行时 / 转码 / 弹幕能力 / 日志 / 链路 / 时钟偏差 / 加密源熔断 / 网络画像，' +
+      '一次给出每项 pass/fail 与证据。用户问「整体是不是坏了」「帮我检查一下」「为什么都用不了」时先用它，比逐个工具快且结论稳定。',
     params: {},
     run: () => meowDoctor(),
   },
+  meow_network: {
+    desc:
+      '查网络：读取后端代理/DNS/播放是否走代理，以及最近本机安全策略拦截次数；' +
+      'probe=1 时额外执行 DNS 与出网探测（较慢）。用户问「为什么搜索能通播放不能」「解析正常吗」「是不是代理/DNS 有问题」时用它。',
+    params: {
+      probe: { type: 'string', desc: '传 "1" 时额外执行 DNS/出网探测（较慢）；默认只读网络画像' },
+    },
+    run: (a) => meowNetwork({ probe: String(a.probe || '') === '1' || a.probe === true }),
+  },
+  meow_update: {
+    desc:
+      '查更新与插件状态：应用/模块/Python/载荷/插件/fpk 的当前版本、是否有新版本、上次检查错误与安装阶段；' +
+      '只读，不会触发安装或联网检查。用户问「有没有新版本」「更新失败」「插件要不要升级」时用它。',
+    params: {},
+    run: () => meowUpdate(),
+  },
+  meow_docs: {
+    desc:
+      '查官方指南主题：按关键词或主题 id 返回标题、一句话说明与文档链接（只读本地主题表，不抓外网）。' +
+      '用户问「怎么安装/怎么更新/飞牛或各端怎么配置/某功能怎么用」时先用它，给出对应官方步骤链接。',
+    params: {
+      query: { type: 'string', desc: '关键词，如「飞牛」「转码」「在线更新」「SMB」' },
+      id: { type: 'string', desc: '主题 id（可选），已知时精确取一条' },
+    },
+    run: (a) =>
+      meowDocs({
+        query: a.query ? String(a.query) : undefined,
+        id: a.id ? String(a.id) : undefined,
+      }),
+  },
   meow_act: {
     desc:
-      '执行界面动作（唯一写工具，只含可逆动作）。不传 action 时列出当前可用动作；' +
+      '执行界面动作（唯一写工具）。不传 action 时列出当前可用动作；' +
       '传 action 执行。播放页可用：play.switch_line（换线，参数 line 可选）、' +
       'play.retry（重试）、play.switch_episode（切集，参数 ep）。' +
-      '带 verify 的动作会复测是否真的起播；needsConfirm 表示要用户点确认，' +
-      '**不得当成已成功**。不要凭猜测编 action id。',
+      '全局确认动作：sys.clear_guard（解禁单个加密源，参数 site）、' +
+      'sys.clear_guard_all（清除全部加密源熔断）、sys.export_diagnostics（导出诊断包）。' +
+      '带 verify 的动作会复测；needsConfirm 表示已弹确认卡、要用户点确认，' +
+      '**不得当成已成功**，也不要连续重复调用。不要凭猜测编 action id。',
     params: {
       action: { type: 'string', desc: '动作 id，如 play.switch_line；不填则列出' },
       argsJson: { type: 'string', desc: '参数的 JSON 字符串，如 {"line":"线路2"}；可不填' },
@@ -389,6 +427,12 @@ export interface OrchestrateResult {
   stopReason: 'done' | 'max_rounds' | 'timeout' | 'loop' | 'error'
   /** 累计 token（成本可见，§4.9 纪律四） */
   usage: { promptTokens: number; completionTokens: number }
+  /** 实际回答过的模型（最后一次成功调用） */
+  model?: string
+  /** 本轮是否发生过主模型→备用模型降级 */
+  fallback?: boolean
+  /** 降级原因（主模型最后一次失败信息） */
+  fallbackReason?: string
   error?: string
 }
 
@@ -436,6 +480,21 @@ export async function orchestrate(
   const startedAt = Date.now()
   const calls: OrchestrateResult['calls'] = []
   const usage = { promptTokens: 0, completionTokens: 0 }
+  let modelUsed = ''
+  let fallbackUsed = false
+  let fallbackReason = ''
+  const noteReplyMeta = (reply: { model?: string; fallback?: boolean; fallbackReason?: string }) => {
+    if (reply.model) modelUsed = reply.model
+    if (reply.fallback) {
+      fallbackUsed = true
+      fallbackReason = reply.fallbackReason || fallbackReason || '主模型调用失败'
+    }
+  }
+  const modelMeta = () => ({
+    ...(modelUsed ? { model: modelUsed } : {}),
+    ...(fallbackUsed ? { fallback: true } : {}),
+    ...(fallbackReason ? { fallbackReason } : {}),
+  })
 
   /**
    * 流式已产出的正文。超时时把它当作"部分回答"返回——
@@ -477,11 +536,11 @@ export async function orchestrate(
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
     if (Date.now() - startedAt > TOTAL_TIMEOUT_MS) {
-      return { ok: true, answer: '', calls, stopReason: 'timeout', usage }
+      return { ok: true, answer: '', calls, stopReason: 'timeout', usage, ...modelMeta() }
     }
 
     // ---- 调模型 ----
-    let reply: { text: string; toolCalls: any[] }
+    let reply: { text: string; toolCalls: any[]; model?: string; fallback?: boolean; fallbackReason?: string }
     try {
       opts.onProgress?.(round === 0 ? '正在分析…' : '正在思考下一步…')
       reply = await withTimeout(
@@ -489,6 +548,7 @@ export async function orchestrate(
         ROUND_TIMEOUT_MS,
         '模型调用',
       )
+      noteReplyMeta(reply)
     } catch (e) {
       // 429 / 超时 → 静默降级（返回已有结论，不报错给用户），但要留痕
       noteAiFailure(e instanceof Error ? e.message : String(e))
@@ -502,13 +562,14 @@ export async function orchestrate(
         calls,
         stopReason: 'timeout',
         usage,
+        ...modelMeta(),
         error: e instanceof Error ? e.message : String(e),
       }
     }
 
     // 模型没调工具 = 给出最终回答
     if (!reply.toolCalls.length) {
-      return { ok: true, answer: reply.text, calls, stopReason: 'done', usage }
+      return { ok: true, answer: reply.text, calls, stopReason: 'done', usage, ...modelMeta() }
     }
 
     // ---- 执行工具（本轮所有调用串行，避免并发打后端）----
@@ -546,6 +607,7 @@ export async function orchestrate(
             calls,
             stopReason: 'loop',
             usage,
+            ...modelMeta(),
             error: `检测到重复调用：${s}`,
           }
         }
@@ -584,6 +646,7 @@ export async function orchestrate(
             calls,
             stopReason: 'loop',
             usage,
+            ...modelMeta(),
             error: `工具 ${name} 连续失败 ${failCount} 次：${(result as { error?: string })?.error || summary}`,
           }
         }
@@ -623,7 +686,8 @@ export async function orchestrate(
       ROUND_TIMEOUT_MS,
       '收尾',
     )
-    return { ok: true, answer: final.text, calls, stopReason: 'max_rounds', usage }
+    noteReplyMeta(final)
+    return { ok: true, answer: final.text, calls, stopReason: 'max_rounds', usage, ...modelMeta() }
   } catch (e) {
     noteAiFailure('收尾调用失败：' + (e instanceof Error ? e.message : String(e)))
     const partial = streamedText.trim()
@@ -635,6 +699,7 @@ export async function orchestrate(
       calls,
       stopReason: 'max_rounds',
       usage,
+      ...modelMeta(),
     }
   }
 }
@@ -648,7 +713,7 @@ export async function orchestrate(
 async function chatWithTools(
   messages: ChatMessage[],
   onDelta?: (text: string) => void,
-): Promise<{ text: string; toolCalls: any[] }> {
+): Promise<{ text: string; toolCalls: any[]; model?: string; fallback?: boolean; fallbackReason?: string }> {
   const { chatWithTools: impl } = await import('./llm')
   return impl(messages, toolSchemas(), {
     timeoutMs: MODEL_ABORT_MS,

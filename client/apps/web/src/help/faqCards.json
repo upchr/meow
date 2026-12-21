@@ -1,0 +1,332 @@
+[
+  {
+    "id": "update-check-fail",
+    "title": "检查更新失败",
+    "keywords": ["检查更新", "更新失败", "获取版本", "packages.json", "github", "加速", "超时"],
+    "platforms": ["PC", "TV", "Web", "iOS", "fnOS"],
+    "symptom": "设置/更新中心提示检查更新失败、请求超时或拿不到 packages.json。",
+    "steps": [
+      "先到「设置 → 网络」看代理与 DNS 是否异常，再点「网络 → 探测」确认能否访问 GitHub。",
+      "检查「设置 → 更新中心」里的更新源与加速地址是否被改错；本机插件需确认更新令牌未过期。",
+      "看「日志」页筛选 update 标签，找到具体 HTTP 状态；GitHub 限流/超时通常换加速线路即可。",
+      "仍失败时导出诊断包，带上版本号与失败时间再排查。"
+    ],
+    "tools": ["meow_update", "meow_network", "meow_logs", "meow_act:sys.export_diagnostics"],
+    "docPath": "/guide/upgrade"
+  },
+  {
+    "id": "update-install-fail",
+    "title": "更新下载/安装失败",
+    "keywords": ["安装失败", "更新失败", "安装器", "下载中断", "签名", "校验", "重启", "升级"],
+    "platforms": ["PC", "TV", "iOS", "fnOS"],
+    "symptom": "已经发现新版本，但下载中断、安装器报错或重启后还是旧版本。",
+    "steps": [
+      "先看「日志」页的 update / installer 标签，确认是下载、校验还是安装阶段失败。",
+      "确认设备剩余空间足够，并检查平台是否正确（PC/TV 不能混装，iOS 走签名重装）。",
+      "PC 本机更新失败时查看 shell 日志与插件日志；TV 可尝试重新下载 APK 覆盖安装。",
+      "安装器报错后不要连续重试，先导出诊断包，记录失败版本与错误码。"
+    ],
+    "tools": ["meow_update", "meow_doctor", "meow_logs", "meow_act:sys.export_diagnostics"],
+    "docPath": "/guide/upgrade"
+  },
+  {
+    "id": "plugin-install-fail",
+    "title": "本机插件安装失败",
+    "keywords": ["插件", "plugin", "安装插件", "插件安装", "zip", "stderr", "启动失败", "MCP"],
+    "platforms": ["PC", "TV", "Web"],
+    "symptom": "安装本机插件失败、插件启动后立刻退出，或 AI/更新拿不到插件能力。",
+    "steps": [
+      "到插件管理确认插件状态与版本，卸载残留目录后重新安装。",
+      "看「日志」页的 installer / plugin 标签及 PC 原生日志里的插件 stderr。",
+      "确认本机运行时（Node/Python）可用，且插件与当前应用平台、架构匹配。",
+      "把失败日志与插件 id 一起导出诊断包，避免只截一行报错。"
+    ],
+    "tools": ["meow_logs", "meow_state", "meow_act:sys.export_diagnostics"],
+    "docPath": "/guide/plugins"
+  },
+  {
+    "id": "runtime-missing",
+    "title": "脚本运行时不可用",
+    "keywords": ["运行时", "runtime", "python", "node", "py", "熔断", "jsRuntime", "pyRuntime", "脚本"],
+    "platforms": ["PC", "TV", "Web", "fnOS"],
+    "symptom": "源提示需要 py/js 运行时、运行时状态不可用，或运行时熔断后源大面积失效。",
+    "steps": [
+      "先跑一次体检，看「脚本运行时」项的地址、py 支持与熔断状态。",
+      "到设置页运行时分区确认地址可访问；PC/TV 可检查本地运行时是否已安装并启动。",
+      "如果只是熔断但进程正常，让 AI 提议清除熔断并在确认卡点确认。",
+      "仍失败时看日志里的 runtime/py 报错，确认缺的是 Python 模块还是 Node 版本。"
+    ],
+    "tools": ["meow_doctor", "meow_state", "meow_logs", "meow_act:sys.clear_guard_all"],
+    "docPath": "/guide/plugins"
+  },
+  {
+    "id": "encrypted-guard",
+    "title": "加密源熔断/崩溃",
+    "keywords": ["加密源", "熔断", "guard", "崩溃", "解禁", "被暂停", "clear_guard"],
+    "platforms": ["PC", "TV", "Web", "fnOS"],
+    "symptom": "某些源不再参与搜索，诊断中心显示加密源熔断或上次进程异常退出。",
+    "steps": [
+      "在诊断中心体检页签看熔断站点名与上次崩溃动作，确认不是反复崩溃的坏源。",
+      "只解禁确认可用的源：让 AI 调 meow_act 的 sys.clear_guard（需要用户在确认卡确认）。",
+      "多个源同时被暂停时才用 sys.clear_guard_all；解禁后重新搜索验证。",
+      "若同一源再次触发熔断，先停用该源并保留日志，不要无限解禁。"
+    ],
+    "tools": ["meow_doctor", "meow_act:sys.clear_guard", "meow_act:sys.clear_guard_all"],
+    "docPath": "/guide/faq"
+  },
+  {
+    "id": "no-sources",
+    "title": "导入源成功但站点为空",
+    "keywords": ["导入", "源包", "站点为空", "dex2jar", "jar", "dex", "JVM", "配置"],
+    "platforms": ["PC", "TV", "Web", "fnOS"],
+    "symptom": "配置导入提示成功，但站点列表为空、所有源都不支持或首页无内容。",
+    "steps": [
+      "先跑体检看「源可用性」与「JVM 转换」：removedClasses>0 或 partial 都说明 dex 转换不完整。",
+      "确认源包类型与后端匹配（jar/dex），尝试重新导入原始包而不是二次加工包。",
+      "看日志里是否有 NoClassDefFoundError 或站点解析报错，按站点名确认问题源。",
+      "导入前保留配置快照，失败时可在设置页撤回；仍为空时导出诊断包。"
+    ],
+    "tools": ["meow_doctor", "meow_state", "meow_logs", "meow_act:sys.export_diagnostics"],
+    "docPath": "/guide/source-pack"
+  },
+  {
+    "id": "sources-degraded",
+    "title": "源降级或全部搜不到",
+    "keywords": ["源降级", "源健康", "搜不到", "无结果", "停用", "重置健康", "全部失败"],
+    "platforms": ["PC", "TV", "Web", "fnOS"],
+    "symptom": "搜索没结果、可用源数量很少，或健康状态里大量源降级/停用。",
+    "steps": [
+      "用「源健康」看降级与停用名单，区分用户主动停用和失败降级。",
+      "看最近 warn/error 日志确认是源站失效、网络问题还是时钟偏差。",
+      "确认源站恢复后，可重置源健康让降级源立刻重新参与搜索（不需要重启）。",
+      "单个源坏不影响其它源时优先换源，不要反复重置掩盖根因。"
+    ],
+    "tools": ["meow_sources", "meow_logs", "meow_doctor", "meow_act:sys.reset_health"],
+    "docPath": "/guide/faq"
+  },
+  {
+    "id": "search-slow",
+    "title": "搜索很慢或卡住",
+    "keywords": ["搜索慢", "卡住", "请求池", "闸门", "超时", "pool", "gateWait", "缓存"],
+    "platforms": ["PC", "TV", "Web", "fnOS"],
+    "symptom": "点搜索后长时间转圈、结果回来很慢，或搜索池排队/闸门等待不下降。",
+    "steps": [
+      "看体检/状态里的请求池 active/max、queue、搜索闸门等待与慢源许可。",
+      "若 gateWait 持续大于 0，先取消当前搜索并减少并发或停用慢源。",
+      "确认搜索缓存是否过大或命中异常；需要时清空搜索缓存，让下次重新请求。",
+      "看日志中 search 标签的超时/慢源记录，判断是网络还是某个源拖慢。"
+    ],
+    "tools": ["meow_state", "meow_doctor", "meow_logs", "meow_act:sys.clear_search_cache"],
+    "docPath": "/guide/faq"
+  },
+  {
+    "id": "play-fail",
+    "title": "播放失败/没有播放源",
+    "keywords": ["播放失败", "播不了", "没有播放源", "换线", "解析失败", "黑屏", "卡顿", "lines"],
+    "platforms": ["PC", "TV", "Web", "iOS"],
+    "symptom": "搜索能出结果，但点播放提示没有线路、解析失败、黑屏或一直缓冲。",
+    "steps": [
+      "先看最近失败链路（trace）断在详情、解析还是播放代理哪一段。",
+      "在播放页换线/重试，排除单条线路失效；仍失败再用诊断工具看源与网络。",
+      "检查代理/DNS 是否只影响播放域名，必要时查看网络画像与播放是否走代理。",
+      "若所有源都失败且网络正常，多半是源站变更或需要转码，查看转码状态。"
+    ],
+    "tools": ["meow_trace", "meow_diagnose", "meow_network", "meow_transcode"],
+    "docPath": "/guide/playback"
+  },
+  {
+    "id": "transcode-missing",
+    "title": "转码不可用/没有 ffmpeg",
+    "keywords": ["转码", "ffmpeg", "mkv", "dts", "音轨", "字幕", "transcode", "黑屏"],
+    "platforms": ["PC", "TV", "Web", "fnOS"],
+    "symptom": "特定格式无法播放，体检显示转码 ffmpeg 缺失，或转码任务一直排队/失败。",
+    "steps": [
+      "看转码任务清单与最近错误，确认是 ffmpeg 缺失、任务卡住还是输出失败。",
+      "到部署环境确认 ffmpeg 已安装且后端能访问；Docker/fpk 检查挂载与镜像版本。",
+      "确认磁盘空间足够后重试单个任务，避免一次排很多大任务。",
+      "先尝试换线路或较低码率源，排除片源本身问题。"
+    ],
+    "tools": ["meow_transcode", "meow_doctor", "meow_logs"],
+    "docPath": "/guide/playback"
+  },
+  {
+    "id": "network-proxy",
+    "title": "网络/代理/DNS 问题",
+    "keywords": ["网络", "代理", "proxy", "dns", "doh", "连不上", "超时", "fake-ip", "出网"],
+    "platforms": ["PC", "TV", "Web", "iOS", "fnOS"],
+    "symptom": "应用连不上后端、搜索/播放超时，或代理开启后部分地址打不开。",
+    "steps": [
+      "先用网络画像确认代理是否启用、DNS 提供方与播放是否走代理。",
+      "需要时跑 DNS/出网探测，区分系统 DNS 失败、DoH 兜底与 fake-ip 环境。",
+      "检查日志里是否有安全策略拦截（blocked）或代理端口写错。",
+      "临时关闭代理、切换 DNS 后重试一次，确认是否为网络策略问题。"
+    ],
+    "tools": ["meow_network", "meow_logs", "meow_state"],
+    "docPath": "/guide/network"
+  },
+  {
+    "id": "clock-skew",
+    "title": "时钟偏差导致签名/播放失败",
+    "keywords": ["时钟", "时间", "偏差", "签名", "timestamp", "clock", "系统时间"],
+    "platforms": ["PC", "TV", "iOS", "Web", "fnOS"],
+    "symptom": "体检显示后端与客户端时间相差较大，或源站签名/时间戳校验失败。",
+    "steps": [
+      "先看体检「时钟偏差」项的差值，确认是设备时间还是服务端时间不准。",
+      "把客户端/设备与后端主机时间校准到同一 NTP，再重试播放或搜索。",
+      "TV/机顶盒长期断电后时间容易漂移，校准后重启应用再试。",
+      "校准后仍失败再看日志里的 403/签名错误，确认不是源站策略。"
+    ],
+    "tools": ["meow_doctor", "meow_logs"],
+    "docPath": "/guide/faq"
+  },
+  {
+    "id": "auth-401",
+    "title": "鉴权失败/写操作被拒",
+    "keywords": ["鉴权", "401", "403", "token", "authToken", "X-Meow-Token", "反向代理", "令牌"],
+    "platforms": ["PC", "TV", "Web", "iOS", "fnOS"],
+    "symptom": "读接口正常但写操作失败、更新/诊断包返回 401/403，或反代后提示无权限。",
+    "steps": [
+      "看体检/环境快照里的鉴权状态与来源，确认后端是否开启了 authToken。",
+      "检查当前端设置里的访问令牌是否与后端一致，反代要透传 X-Meow-Token 头。",
+      "确认反向代理没有过滤 /api 路径或改写 Host/Origin。",
+      "不要把令牌发到聊天或日志里；重新填写后再测一次写操作。"
+    ],
+    "tools": ["meow_state", "meow_doctor", "meow_logs"],
+    "docPath": "/guide/web-docker"
+  },
+  {
+    "id": "cache-disk",
+    "title": "缓存占用高/磁盘空间不足",
+    "keywords": ["缓存", "磁盘", "空间不足", "存储", "cache", "清理", "占用", "下载失败"],
+    "platforms": ["PC", "TV", "iOS", "fnOS", "Web"],
+    "symptom": "缓存任务失败、更新下载失败，或设备存储空间不足/缓存占用异常。",
+    "steps": [
+      "看缓存状态与搜索缓存统计，确认是离线视频缓存还是搜索结果缓存占用。",
+      "到缓存页清理不需要的片集；只需释放搜索缓存时可清空搜索缓存。",
+      "检查设备剩余空间与缓存目录权限，磁盘接近满时先清理系统空间。",
+      "导出诊断包前不要删日志文件，便于确认空间不足发生在哪一步。"
+    ],
+    "tools": ["meow_cache", "meow_transcode", "meow_act:sys.clear_search_cache", "meow_act:sys.export_diagnostics"],
+    "docPath": "/guide/faq"
+  },
+  {
+    "id": "fnos-fpk",
+    "title": "飞牛 fnOS fpk 安装/升级",
+    "keywords": ["飞牛", "fnos", "fpk", "nas", "升级失败", "安装失败", "套件"],
+    "platforms": ["fnOS"],
+    "symptom": "飞牛 NAS 上 fpk 安装失败、更新后无法启动或端口/目录权限异常。",
+    "steps": [
+      "确认 fpk 与当前 fnOS 架构、系统版本匹配，且从官方发布页下载完整包。",
+      "到诊断中心看部署方式与后端是否可达，确认日志里是否有目录权限/端口占用报错。",
+      "升级失败时先停掉旧套件再安装，保留配置目录；必要时按文档回退旧版。",
+      "导出诊断包并注明 fnOS 版本、套件版本与失败阶段。"
+    ],
+    "tools": ["meow_state", "meow_doctor", "meow_logs", "meow_act:sys.export_diagnostics"],
+    "docPath": "/guide/fnos"
+  },
+  {
+    "id": "docker-web",
+    "title": "Docker/Web 后端连不上",
+    "keywords": ["docker", "web", "后端", "连不上", "端口", "反向代理", "自建", "nginx"],
+    "platforms": ["Web", "Docker"],
+    "symptom": "浏览器能打开页面但提示后端不可达、502/404，或自建地址连不上。",
+    "steps": [
+      "确认容器/后端进程在运行，宿主机端口与前端填写的「后端地址」一致。",
+      "检查反向代理是否转发 /api、/api/logs、/api/diagnostics 等路径并保留请求头。",
+      "看浏览器网络记录与日志页的 net 标签，区分跨域、404 与连接拒绝。",
+      "确认后端版本支持新端点（旧版会返回 unsupported 而不是不可达）。"
+    ],
+    "tools": ["meow_network", "meow_logs", "meow_state"],
+    "docPath": "/guide/web-docker"
+  },
+  {
+    "id": "ios-update",
+    "title": "iOS 安装/更新与下载",
+    "keywords": ["ios", "iphone", "ipad", "ipa", "签名", "更新", "下载", "文件"],
+    "platforms": ["iOS"],
+    "symptom": "iOS 更新无法安装、下载后找不到文件，或签名过期导致无法打开。",
+    "steps": [
+      "确认当前安装方式（TestFlight/自签/企业签名）与更新说明，不要跨签名方式直接覆盖。",
+      "下载完成后到「文件」或系统下载列表打开；iOS 的诊断包通过系统下载保存。",
+      "签名过期需重新签名安装，配置可先导出备份；升级前确认系统版本兼容。",
+      "仍失败时记录报错页面与版本号，导出诊断包反馈。"
+    ],
+    "tools": ["meow_update", "meow_state", "meow_act:sys.export_diagnostics"],
+    "docPath": "/guide/ios"
+  },
+  {
+    "id": "tv-control",
+    "title": "TV 遥控器/扫码推送设置",
+    "keywords": ["tv", "电视", "遥控器", "扫码", "推送", "设置", "调试", "连不上"],
+    "platforms": ["TV"],
+    "symptom": "电视端遥控器操作不灵、手机扫码推送设置失败，或电视端与手机显示不一致。",
+    "steps": [
+      "确认手机与电视在同一局域网，电视端设置页显示的推送地址可被手机访问。",
+      "扫码后如果设置没变，先在设置页刷新一次或重新打开推送页；保存后会实时同步。",
+      "检查 TV 后端地址是否指向正确主机，避免冷启动被旧地址覆盖。",
+      "调试服务只应在排查时临时开启，测完恢复关闭并移除临时令牌。"
+    ],
+    "tools": ["meow_state", "meow_network"],
+    "docPath": "/guide/tv"
+  },
+  {
+    "id": "logs-export",
+    "title": "怎么导出日志/诊断包给排查",
+    "keywords": ["日志", "诊断包", "导出", "排查", "反馈", "zip", "meow_logs"],
+    "platforms": ["PC", "TV", "Web", "iOS", "fnOS"],
+    "symptom": "需要把现场交给 AI 或开发者，但不知道从哪里拿日志/诊断包。",
+    "steps": [
+      "先用 /日志 或日志页按级别、模块、关键词收窄，再点「在日志页打开」定位。",
+      "AI 可调用 meow_logs（默认合并后端+客户端/壳日志）并按标签筛选。",
+      "需要完整现场时导出诊断包；导出前说明大致时间点和复现步骤。",
+      "日志与诊断包离开设备前已统一脱敏 URL query、令牌与请求头，但仍请勿手动贴密钥。"
+    ],
+    "tools": ["meow_logs", "meow_act:sys.export_diagnostics"],
+    "docPath": "/guide/ai"
+  },
+  {
+    "id": "ai-model-fail",
+    "title": "AI 模型不可用/已降级",
+    "keywords": ["ai", "模型", "llm", "备用模型", "降级", "401", "429", "baseurl", "api key", "relay"],
+    "platforms": ["PC", "TV", "Web", "iOS"],
+    "symptom": "AI 面板回答失败、提示模型调用超时，或答案显示使用了备用模型。",
+    "steps": [
+      "到设置页测试主模型连接，确认 Base URL、模型名与 API Key 正确。",
+      "Web/TV 还需确认后端 policy 的 llmRelay 已开启，否则请求会被中继拒绝。",
+      "配置备用模型后，主模型 429/超时/5xx 会自动切换；面板会标注降级原因。",
+      "不想用模型时可用零模型命令 /体检 /日志 /环境 /诊断包 排查。"
+    ],
+    "tools": ["meow_state", "meow_logs", "meow_docs"],
+    "docPath": "/guide/ai"
+  },
+  {
+    "id": "danmaku-missing",
+    "title": "弹幕加载失败/不同步",
+    "keywords": ["弹幕", "danmaku", "加载失败", "偏移", "弹幕源", "时间轴"],
+    "platforms": ["PC", "TV", "Web", "iOS"],
+    "symptom": "播放正常但弹幕空白、加载失败、与画面不同步或弹幕源报错。",
+    "steps": [
+      "确认后端 capabilities 包含 danmaku，以及设置里的弹幕源/开关已开启。",
+      "换一集或换一条线路重试，排除单集弹幕缺失；调整弹幕时间偏移。",
+      "看日志里 danmaku/proxy 标签的请求失败与超时。",
+      "网络受限时检查代理对弹幕域名的访问。"
+    ],
+    "tools": ["meow_danmaku", "meow_state", "meow_logs", "meow_network"],
+    "docPath": "/guide/vod-live"
+  },
+  {
+    "id": "backup-restore",
+    "title": "备份/恢复/撤回配置快照",
+    "keywords": ["备份", "恢复", "撤回", "快照", "webdav", "配置", "同步"],
+    "platforms": ["PC", "TV", "Web", "iOS", "fnOS"],
+    "symptom": "换设备或误操作后想恢复设置/配置，或 WebDAV 同步失败。",
+    "steps": [
+      "先在设置页确认 WebDAV 已启用且测试连接成功，再手动触发一次备份。",
+      "导入配置前会生成快照，可在配置历史里撤回；误删源时优先用快照恢复。",
+      "同步异常时看日志里 webdav/update 标签的 HTTP 状态与鉴权信息。",
+      "恢复后重启应用并确认源、片库与设置都已生效。"
+    ],
+    "tools": ["meow_state", "meow_logs"],
+    "docPath": "/guide/backup"
+  }
+]

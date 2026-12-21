@@ -32,6 +32,7 @@ const poster = read('server', 'host', 'src', 'shared', 'core', 'PosterStore.java
 const logsTs = read('client', 'apps', 'web', 'src', 'api', 'logs.ts')
 const searchView = read('client', 'apps', 'web', 'src', 'views', 'SearchView.vue')
 const aiTools = read('client', 'apps', 'web', 'src', 'ai', 'tools.ts')
+const diagExport = read('client', 'apps', 'web', 'src', 'utils', 'diagnosticsExport.ts')
 
 describe('搜索慢源闸门：申请与归还必须是同一个', () => {
   it('acquire(siteGate) 必须配 siteGate.release()，不能释放主闸门', () => {
@@ -272,7 +273,8 @@ describe('挂起 trace 的超时看门狗', () => {
 
 describe('诊断包包含客户端现场', () => {
   it('前端先 POST /api/diagnostics/client，后端随 zip 写 client.json', () => {
-    expect(diagView).toContain('/api/diagnostics/client')
+    expect(diagView).toContain('exportDiagnosticsBundle')
+    expect(diagExport).toContain('/api/diagnostics/client')
     expect(traceRoutes).toContain('handleClientBundle')
     expect(traceRoutes).toContain('put(zip, "client.json", client)')
     expect(traceRoutes).toContain('10 * 60_000L')

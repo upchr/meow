@@ -1,6 +1,7 @@
 mod appupdate;
 mod download_plan;
 mod egress;
+mod hostlog;
 mod installer;
 mod mcp;
 mod plugins;
@@ -133,12 +134,36 @@ fn plugin_start(
     mgr: tauri::State<'_, Arc<PluginManager>>,
     id: String,
 ) -> Result<PluginState, String> {
-    mgr.start(&id)
+    match mgr.start(&id) {
+        Ok(st) => {
+            hostlog::log("info", "plugin", &format!("启动插件 {id} 成功（port={}）", st.port));
+            Ok(st)
+        }
+        Err(e) => {
+            hostlog::log("error", "plugin", &format!("启动插件 {id} 失败：{e}"));
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command]
 fn plugin_stop(mgr: tauri::State<'_, Arc<PluginManager>>, id: String) -> Result<(), String> {
-    mgr.stop(&id)
+    match mgr.stop(&id) {
+        Ok(()) => {
+            hostlog::log("info", "plugin", &format!("停止插件 {id}"));
+            Ok(())
+        }
+        Err(e) => {
+            hostlog::log("error", "plugin", &format!("停止插件 {id} 失败：{e}"));
+            Err(e)
+        }
+    }
+}
+
+/// 读 PC 壳原生日志（shell / 更新器 / 安装器 / 插件安装器 / 插件 stderr）。
+#[tauri::command]
+fn host_logs(limit: Option<usize>) -> String {
+    hostlog::read(limit.unwrap_or(300))
 }
 
 /// 切换"随应用启动"并持久化到 {appData}/enabled.json。
@@ -878,9 +903,13 @@ async fn app_update_manifest_text(
     token: String,
 ) -> Result<String, String> {
     let upd = upd.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || upd.manifest_text(&url, &token))
+    let res = tauri::async_runtime::spawn_blocking(move || upd.manifest_text(&url, &token))
         .await
-        .map_err(|e| format!("读清单任务失败：{e}"))?
+        .map_err(|e| format!("读清单任务失败：{e}"))?;
+    if let Err(e) = &res {
+        hostlog::log("warn", "update", &format!("拉取更新清单失败：{e}"));
+    }
+    res
 }
 
 /// 读清单并取出指定条目的信息（供前端比版本）。
@@ -911,7 +940,12 @@ async fn app_update_download(
     file_name: String,
 ) -> Result<(), String> {
     let u = upd.inner().clone();
-    u.start_download(&urls, &sha256, size, &token, &file_name)
+    let res = u.start_download(&urls, &sha256, size, &token, &file_name);
+    match &res {
+        Ok(()) => hostlog::log("info", "update", &format!("开始下载更新包 {file_name}")),
+        Err(e) => hostlog::log("error", "update", &format!("启动更新下载失败：{e}")),
+    }
+    res
 }
 
 /// 当前下载进度。
@@ -936,7 +970,16 @@ fn app_update_install(
     upd: tauri::State<'_, Arc<appupdate::AppUpdater>>,
     path: String,
 ) -> Result<String, String> {
-    let msg = upd.install(&path)?;
+    let msg = match upd.install(&path) {
+        Ok(m) => {
+            hostlog::log("info", "installer", &format!("已拉起应用更新安装器：{m}"));
+            m
+        }
+        Err(e) => {
+            hostlog::log("error", "installer", &format!("拉起应用更新安装器失败：{e}"));
+            return Err(e);
+        }
+    };
     /*
      * ★ 拉起安装器后**主进程自己退出**（2026-11-13 用户明确要求）。
      *
@@ -1056,8 +1099,10 @@ async fn plugin_install(
 ) -> Result<serde_json::Value, String> {
     let inst = inst.inner().clone();
     let mgr = mgr.inner().clone();
+    let log_id = id.clone();
     // 清掉上一次残留的取消意图；之后的取消（含准备阶段）都记在这次任务上
     inst.begin_install();
+    hostlog::log("info", "installer", &format!("开始安装/更新插件 {id}"));
     // 放到阻塞线程池：下载可能几分钟，不能占 async runtime
     let res = tauri::async_runtime::spawn_blocking(move || {
         // ★ 升级前必须先停掉旧进程。
@@ -1118,6 +1163,10 @@ async fn plugin_install(
     })
     .await
     .map_err(|e| format!("任务异常: {e}"))?;
+    match &res {
+        Ok(_) => hostlog::log("info", "installer", &format!("插件 {log_id} 安装/更新成功")),
+        Err(e) => hostlog::log("error", "installer", &format!("插件 {log_id} 安装/更新失败：{e}")),
+    }
     res
 }
 
@@ -1147,6 +1196,7 @@ async fn plugin_import(
     tauri::async_runtime::spawn_blocking(move || {
         let id = inst.import_zip(std::path::Path::new(&path))?;
         let _ = mgr.start(&id);
+        hostlog::log("info", "plugin", &format!("离线导入插件包成功：{id}"));
         Ok(id)
     })
     .await
@@ -1164,7 +1214,16 @@ async fn plugin_uninstall(
     tauri::async_runtime::spawn_blocking(move || {
         // 先停进程再删目录，否则 Windows 会锁文件
         let _ = mgr.stop(&id);
-        inst.uninstall(&id)
+        match inst.uninstall(&id) {
+            Ok(()) => {
+                hostlog::log("info", "plugin", &format!("已卸载插件 {id}"));
+                Ok(())
+            }
+            Err(e) => {
+                hostlog::log("error", "plugin", &format!("卸载插件 {id} 失败：{e}"));
+                Err(e)
+            }
+        }
     })
     .await
     .map_err(|e| format!("卸载任务失败：{e}"))?
@@ -1457,6 +1516,7 @@ pub fn run() {
             // curl 子进程（更新/插件下载）跟随应用内代理；与后端共用 policy.json
             egress::init(app_data.join("data").join("policy.json"));
             let root = resolve_plugins_root(&app_data);
+            hostlog::init(&root, &app_data);
             println!("[plugin] root = {}", root.display());
             println!("[plugin] data = {}", app_data.display());
 
@@ -1562,6 +1622,7 @@ pub fn run() {
             desktop_open_url,
             desktop_restart_backend,
             boot_info,
+            host_logs,
             mcp_status,
             // 电源
             system_sleep,

@@ -45,6 +45,20 @@ export interface ActionDef {
 }
 
 const REGISTRY = new Map<string, ActionDef>()
+const PENDING_CONFIRMS = new Map<string, number>()
+const PENDING_TTL_MS = 10 * 60_000
+
+function stableArgs(args: Record<string, unknown>): string {
+  return JSON.stringify(
+    Object.keys(args || {})
+      .sort()
+      .map((k) => [k, args[k]]),
+  )
+}
+
+export function confirmKey(id: string, args: Record<string, unknown> = {}): string {
+  return `${id}:${stableArgs(args)}`
+}
 
 export function registerAction(def: ActionDef): void {
   if (!def || !def.id) return
@@ -93,14 +107,28 @@ export async function runAction(
     return { ok: false, detail: `动作 ${id} 属于高危操作，AI 不可执行` }
   }
   // approved 只能由界面在"用户点过确认"之后传；模型/外部调用拿不到这个入口
+  const missing = (def.params || []).filter(
+    (p) => p.required && (args[p.name] === undefined || args[p.name] === null || String(args[p.name]).trim() === ''),
+  )
+  if (missing.length) {
+    return { ok: false, detail: `缺少参数：${missing.map((p) => `${p.name}（${p.desc}）`).join('、')}` }
+  }
   if (def.danger === 'confirm' && !opts.approved) {
+    const key = confirmKey(id, args)
+    const now = Date.now()
+    for (const [k, at] of PENDING_CONFIRMS) if (now - at > PENDING_TTL_MS) PENDING_CONFIRMS.delete(k)
+    const duplicate = PENDING_CONFIRMS.has(key)
+    PENDING_CONFIRMS.set(key, now)
     return {
       ok: false,
       needsConfirm: true,
-      detail: `「${def.title}」会改动配置/数据，需要用户在界面上确认后执行`,
-      data: { id: def.id, title: def.title, args },
+      detail: duplicate
+        ? `「${def.title}」的确认卡已经生成过，正在等用户在界面上处理，不要重复发起`
+        : `「${def.title}」会改动配置/数据，需要用户在界面上确认后执行`,
+      data: { id: def.id, title: def.title, args, desc: def.desc, duplicate },
     }
   }
+  if (def.danger === 'confirm' && opts.approved) PENDING_CONFIRMS.delete(confirmKey(id, args))
   let res: ActionResult
   try {
     res = await def.run(args)
@@ -188,4 +216,5 @@ export async function waitPlaying(ms = 6000): Promise<{ ok: boolean; evidence: s
 /** 测试用：清空注册表。 */
 export function __resetActionsForTest(): void {
   REGISTRY.clear()
+  PENDING_CONFIRMS.clear()
 }

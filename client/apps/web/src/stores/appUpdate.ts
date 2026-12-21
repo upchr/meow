@@ -30,6 +30,7 @@
 
 import { computed, ref } from 'vue'
 import { markShell } from '@/compat/deviceProfile'
+import { logEvent } from '@/api/logs'
 import {
   checkAppUpdate,
   checkIosAppUpdate,
@@ -234,8 +235,10 @@ export async function runCheck(opts: { silent?: boolean } = {}): Promise<AppUpda
     }
     found.value = up
     checked.value = true
+    if (up) logEvent('info', 'update', `发现应用更新 v${up.version}（当前 v${currentVersion()}）`)
     return up
   } catch (e: any) {
+    logEvent('warn', 'update', `检查应用更新失败：${e?.message || String(e)}`)
     // 静默模式的失败只留在控制台：启动时用户没在等结果
     if (opts.silent) {
       console.warn('[update] 自动检查失败：', e?.message || e)
@@ -268,8 +271,10 @@ async function runCheckIos(opts: { silent?: boolean }): Promise<AppUpdate | null
     }
     found.value = up
     checked.value = true
+    if (up) logEvent('info', 'update', `发现 iOS 更新 v${up.version}（当前 v${currentVersion()}）`)
     return up
   } catch (e: any) {
+    logEvent('warn', 'update', `检查 iOS 更新失败：${e?.message || String(e)}`)
     if (opts.silent) {
       console.warn('[update] iOS 侧载源检查失败：', e?.message || e)
       return null
@@ -323,8 +328,10 @@ async function runCheckFpk(opts: { silent?: boolean }): Promise<AppUpdate | null
     }
     found.value = up
     checked.value = true
+    if (up) logEvent('info', 'update', `发现 fnOS 更新 v${up.version}（当前 v${res.current || currentVersion()}）`)
     return up
   } catch (e: any) {
+    logEvent('warn', 'update', `检查 fnOS 更新失败：${e?.message || String(e)}`)
     if (opts.silent) {
       console.warn('[update] fpk 自动检查失败：', e?.message || e)
       return null
@@ -359,6 +366,7 @@ export async function runDownloadAndInstall(): Promise<void> {
   stage.value = '下载中…'
   error.value = ''
   stopPoll()
+  logEvent('info', 'update', `开始下载更新 v${up.version}（${kind.value}）`)
   try {
     await startDownload(up)
     // 每 300ms 读一次进度。1s 太钝（TV 上 11MB 几秒就完了，看不到进度条动）
@@ -400,10 +408,12 @@ export async function runDownloadAndInstall(): Promise<void> {
     }
     phase.value = 'done'
     stage.value = msg || '安装程序已启动'
+    logEvent('info', 'installer', `应用更新 v${up.version} 已交给安装器：${stage.value}`)
   } catch (e: any) {
     error.value = e?.message || String(e)
     stage.value = ''
     phase.value = 'idle'
+    logEvent('error', 'update', `应用更新 v${up.version} 失败：${error.value}`)
   } finally {
     stopPoll()
     busy.value = false
@@ -430,6 +440,7 @@ async function runFpkDownloadAndInstall(): Promise<void> {
   percent.value = 0
   stage.value = '正在下载安装包…'
   error.value = ''
+  logEvent('info', 'installer', `开始 fnOS 更新 v${latest.version}`)
   try {
     await runFpkUpgrade(latest, fpkInstalled.value, info, (p: FpkProgress) => {
       percent.value = Math.max(0, Math.min(100, p.percent || 0))
@@ -442,6 +453,7 @@ async function runFpkDownloadAndInstall(): Promise<void> {
     stage.value = '正在等待服务恢复…'
     const ok = await waitForRestart(120_000)
     if (ok) {
+      logEvent('info', 'installer', `fnOS 更新 v${latest.version} 完成，服务已恢复`)
       // 直接刷新，让页面与新载荷同版本（不清缓存会把旧 index.html 拉回来）
       location.reload()
       return
@@ -451,6 +463,7 @@ async function runFpkDownloadAndInstall(): Promise<void> {
     error.value = e?.message || String(e)
     stage.value = ''
     phase.value = 'idle'
+    logEvent('error', 'update', `fnOS 更新 v${latest.version} 失败：${error.value}`)
   } finally {
     busy.value = false
   }
@@ -472,10 +485,12 @@ export async function runInstall(): Promise<void> {
   try {
     stage.value = await installDownloaded()
     phase.value = 'done'
+    logEvent('info', 'installer', `已调起安装器：${stage.value || 'ok'}`)
   } catch (e: any) {
     error.value = e?.message || String(e)
     stage.value = ''
     phase.value = 'idle'
+    logEvent('error', 'installer', `调起安装器失败：${error.value}`)
   } finally {
     ready.value = false
     busy.value = false
@@ -484,6 +499,7 @@ export async function runInstall(): Promise<void> {
 
 /** 取消下载（TV 上没有鼠标指针，误点要能退出来） */
 export async function runCancel(): Promise<void> {
+  logEvent('info', 'installer', '用户取消更新下载')
   try {
     await cancelDownload()
   } catch {

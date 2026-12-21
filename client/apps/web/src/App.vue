@@ -20,6 +20,7 @@ import TvActionSheet from '@/components/common/TvActionSheet.vue'
 import UpdateDialog from '@/components/common/UpdateDialog.vue'
 import TrayHintDialog from '@/components/common/TrayHintDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import ToastHost from '@/components/common/ToastHost.vue'
 import { confirmDialog, settleDialog } from '@/composables/useConfirm'
 import { installTvMenuBridge } from '@/stores/tvMenu'
 import {
@@ -1316,5 +1317,8 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
 
     <!-- 全局确认 / 提示弹框：替代原生 confirm/alert（见 composables/useConfirm.ts） -->
     <ConfirmDialog />
+
+    <!-- 全局轻提示：设置页「已保存」等短暂反馈，底部居中，不占布局 -->
+    <ToastHost />
   </div>
 </template>

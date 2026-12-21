@@ -67,6 +67,8 @@ interface StateLike {
   logCounts?: Record<string, number>
   logTags?: string[]
   logHint?: string
+  envText?: string
+  route?: string
 }
 
 /** 版本 + 站点计数 + 降级源名单（最多 10 个）+ 日志概况 */
@@ -91,6 +93,8 @@ export function summarizeState(data: StateLike | undefined): unknown {
     日志条数: data.logCounts || undefined,
     日志模块: (data.logTags || []).slice(0, 12),
     日志不可用: data.logHint || undefined,
+    运行环境: data.envText ? data.envText.slice(0, 1200) : undefined,
+    当前页面: data.route || undefined,
   }
 }
 
@@ -98,6 +102,11 @@ interface LogsLike {
   items: Array<{ at: number; level: string; tag: string; text: string }>
   matched: number
   scanned: number
+  dropped?: number
+  file?: string
+  availableTags?: string[]
+  sources?: { server: number; client: number }
+  backendError?: string
 }
 
 /**
@@ -118,6 +127,11 @@ export function summarizeLogs(data: LogsLike | undefined): unknown {
     命中: data.matched,
     扫描: data.scanned,
     本批条数: items.length,
+    ...(data.dropped ? { 已丢弃: data.dropped } : {}),
+    ...(data.sources ? { 来源: data.sources } : {}),
+    ...(data.backendError ? { 后端错误: data.backendError } : {}),
+    ...(data.availableTags?.length ? { 可用模块: data.availableTags.slice(0, 20) } : {}),
+    ...(data.file ? { 后端日志文件: data.file } : {}),
     日志: items,
   }
 }
@@ -216,6 +230,49 @@ const SUMMARY: Record<string, (data: unknown) => unknown> = {
       bad: list.filter((c) => !c.ok).map((c) => `${c.title}: ${c.detail}`),
       ok: list.filter((c) => c.ok).map((c) => c.title),
     }
+  },
+  meow_network: (d) => {
+    const o = d as Record<string, unknown>
+    return {
+      profile: o?.profile ?? null,
+      blockedPolicy: o?.blockedPolicy ?? 0,
+      probes: o?.probes ?? undefined,
+      egress: o?.egress ?? undefined,
+      probeHint: o?.probeHint || undefined,
+    }
+  },
+  meow_update: (d) => {
+    const o = d as Record<string, any>
+    const out: Record<string, unknown> = {
+      应用: o?.app,
+      模块: o?.module,
+      Python: o?.python,
+      载荷: o?.payload,
+      插件: o?.plugins,
+      fpk: o?.fpk,
+      能力: o?.capability,
+      平台: o?.platform,
+    }
+    if (o?.statusNote) out.备注 = o.statusNote
+    if (o?.history?.length) out.最近操作 = o.history.slice(0, 8)
+    return out
+  },
+  meow_docs: (d) => {
+    const o = d as {
+      items?: Array<{ title: string; desc: string; url: string }>
+      cards?: Array<{ id?: string; title: string; symptom?: string; steps?: string[]; tools?: string[]; url?: string; markdown?: string }>
+    }
+    const lines: string[] = []
+    for (const c of (o?.cards || []).slice(0, 3)) {
+      lines.push(
+        c.markdown ||
+          `【${c.title}】${c.symptom || ''} 步骤：${(c.steps || []).slice(0, 3).join('；')} 工具：${(c.tools || []).join('、')} ${c.url || ''}`,
+      )
+    }
+    if (!lines.length) {
+      for (const t of (o?.items || []).slice(0, 5)) lines.push(`${t.title}：${t.desc} ${t.url}`)
+    }
+    return lines
   },
   meow_act: (d) => d,
 }

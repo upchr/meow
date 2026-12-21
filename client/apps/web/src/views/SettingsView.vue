@@ -7,13 +7,15 @@ import GithubIcon from '@/components/common/GithubIcon.vue'
 import TileSelect from '@/components/common/TileSelect.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
 import { useCardCols } from '@/composables/useCardCols'
+import { useSavedFlash } from '@/composables/useSavedFlash'
+import { showToast } from '@/stores/toast'
 import WallpaperPicker from '@/components/common/WallpaperPicker.vue'
 import { THEME_MODES, THEME_STYLES, resolveMode } from '@/stores/theme'
 // iOS 壳：后端是 App 进程内的 JVM 网关，地址由壳写死 —— 设置页要能认出它，
 // 把「后端地址」那行换成只读展示（改了就等于把 App 指向别人的后端）。
 import { currentShell, isIosShell, iosShellInfo } from '@/compat/shell'
 import { uaText } from '@/compat/ua'
-import { fetchServerLogs } from '@/api/logs'
+import { fetchServerLogs, logEvent } from '@/api/logs'
 import { fetchPanStatus, type PanSiteStatus } from '@/api/pan'
 import { detectFpkShell } from '@/api/fpkUpgrade'
 import type { TileAction } from '@/components/common/tile'
@@ -71,7 +73,8 @@ import {
   uninstallPlugin,
   updatePluginSource,
 } from '@/api'
-import { LLM_PRESETS, chat, llmConfig, saveLlmConfig } from '@/ai/llm'
+import { LLM_PRESETS, llmConfig, llmKeyPlaceholderFor, llmNeedsApiKey, probeModel, saveLlmConfig } from '@/ai/llm'
+import { clearLlmStats, getLlmStats, llmStatsVersion } from '@/ai/llmStats'
 import { scanLanBackends, type LanHit } from '@/utils/lanScanWeb'
 import { bootMask } from '@/utils/bootMask'
 import { useAppStore } from '@/stores/app'
@@ -242,6 +245,12 @@ import { alertDialog, confirmDialog } from '@/composables/useConfirm'
 const store = useAppStore()
 const router = useRouter()
 const route = useRoute()
+
+/** 单行输入回车保存；中文输入法组词态不触发，避免选词回车误保存。 */
+function onEnterSave(e: KeyboardEvent, fn: () => unknown): void {
+  if (e.isComposing || e.keyCode === 229) return
+  void fn()
+}
 const prefs = ref<Prefs>(getPrefs())
 
 function update<K extends keyof Prefs>(key: K, value: Prefs[K]) {
@@ -691,7 +700,7 @@ const SCAN_PUSH_ITEMS: Array<{ group: string; items: string[] }> = [
       '备份片库配置',
     ],
   },
-  { group: 'AI', items: ['启用', '接口地址', '模型', 'API Key', '上下文轮数', '超时', '最大输出'] },
+  { group: 'AI', items: ['启用', '接口地址', '模型', 'API Key', '备用地址', '备用模型', '备用 Key', '上下文轮数', '超时', '最大输出'] },
   {
     group: '网络与加速',
     items: ['GitHub 加速', '直连优先', '当前线路', '安全 DNS', 'DNS 服务商'],
@@ -1015,18 +1024,16 @@ function closeConnDialog() {
  *
  * 存在本设备 localStorage，**不进备份也不跨端同步**——它是凭据，跟着
  * WebDAV 同步等于把钥匙放进备份文件里。
+ *
+ * ★ 敏感凭据例外：保留显式「保存」按钮（失焦不自动落盘），与截图规则一致。
  */
 const authToken = ref(localStorage.getItem('meow.authToken') || '')
-const authSaved = ref(false)
-let authSavedTimer: number | undefined
 
 function saveAuthToken() {
   const v = authToken.value.trim()
   if (v) localStorage.setItem('meow.authToken', v)
   else localStorage.removeItem('meow.authToken')
-  authSaved.value = true
-  clearTimeout(authSavedTimer)
-  authSavedTimer = window.setTimeout(() => (authSaved.value = false), 2000)
+  showToast('已保存')
 }
 
 /**
@@ -1119,6 +1126,7 @@ const proxyPending = computed(() => proxyEnabled.value && !proxyUrl.value.trim()
 const proxyStash = ref('')
 const proxyMsg = ref('')
 const proxyMsgOk = ref(false)
+const { show: showProxySaved, clear: clearProxySaved } = useSavedFlash()
 /** Docker 部署提示：Java 与应用内代理已生效，但 drpy/pyrt 仍需容器 env */
 const dockerMode = ref(false)
 const proxyEnvOn = ref(false)
@@ -1144,31 +1152,47 @@ function toggleProxy(on: boolean): void {
   }
 }
 
-async function saveProxy() {
+async function saveProxy(): Promise<boolean> {
   const url = proxyUrl.value.trim()
   // 脱敏值原样回来 = 用户没改代理（含只改了别的设置），不覆盖真实密码
-  if (url && url === proxyMasked.value) return
-  await savePolicy({ proxy: url ? { url } : null })
-  proxyMasked.value = url
-  // 后端在代理启用时会让 safeDns 让位；这里同步 UI，避免"两个开关同时亮"。
-  if (url && safeDns.value) {
-    safeDns.value = false
-    await savePolicy({ safeDns: false })
+  if (url && url === proxyMasked.value) return true
+  try {
+    await savePolicy({ proxy: url ? { url } : null })
+    proxyMasked.value = url
+    // 后端在代理启用时会让 safeDns 让位；这里同步 UI，避免"两个开关同时亮"。
+    if (url && safeDns.value) {
+      safeDns.value = false
+      await savePolicy({ safeDns: false })
+    }
+    // 代理清空后播放中转没有意义，一起关掉，避免留下"开了但没代理"的假状态
+    if (!url && playViaProxy.value) {
+      playViaProxy.value = false
+      await savePolicy({ playViaProxy: false })
+    }
+    proxyEnabled.value = Boolean(url)
+    proxyMsg.value = ''
+    proxyMsgOk.value = true
+    showProxySaved(url ? '已保存' : '已关闭代理')
+    return true
+  } catch (e: any) {
+    proxyMsgOk.value = false
+    proxyMsg.value = '保存失败：' + (e?.message || String(e))
+    clearProxySaved()
+    return false
   }
-  // 代理清空后播放中转没有意义，一起关掉，避免留下"开了但没代理"的假状态
-  if (!url && playViaProxy.value) {
-    playViaProxy.value = false
-    await savePolicy({ playViaProxy: false })
-  }
-  proxyEnabled.value = Boolean(url)
-  proxyMsgOk.value = true
-  proxyMsg.value = url ? '已保存，下一次请求生效' : '已关闭代理'
 }
 
 async function testProxy() {
   proxyBusy.value = true
   proxyMsg.value = ''
   try {
+    // 测试读的是后端已保存的代理：先把刚输入的新地址落盘，否则会测到旧配置
+    const pending = proxyUrl.value.trim()
+    if (pending && pending !== proxyMasked.value) {
+      if (!(await saveProxy())) return
+      proxyMsg.value = ''
+    }
+    clearProxySaved()
     const res = await fetch(`${apiBase()}/api/proxy/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1278,11 +1302,24 @@ const orderFirst = ref<'builtin' | 'aggregator'>('builtin')
 const prefetchOn = ref(true)
 const prefetchLead = ref(180)
 const danmakuSaving = ref(false)
-const danmakuMsg = ref('')
+const danmakuSavedSnap = ref('')
+
+function danmakuSnap(): string {
+  return JSON.stringify({
+    api: danmakuApi.value.trim(),
+    order: orderFirst.value,
+    prefetchOn: prefetchOn.value,
+    prefetchLead: Number(prefetchLead.value) || 0,
+  })
+}
+/** 弹幕来源是批量字段：显式保存，但把「有未保存修改」说清楚。 */
+const danmakuDirty = computed(
+  () => !!danmakuSavedSnap.value && danmakuSnap() !== danmakuSavedSnap.value,
+)
 
 async function saveDanmakuApi() {
+  const snap = danmakuSnap()
   danmakuSaving.value = true
-  danmakuMsg.value = ''
   try {
     const order =
       orderFirst.value === 'aggregator'
@@ -1295,9 +1332,10 @@ async function saveDanmakuApi() {
       danmakuPrefetch: prefetchOn.value,
       danmakuPrefetchLead: prefetchLead.value,
     })
-    danmakuMsg.value = '已保存'
+    danmakuSavedSnap.value = snap
+    showToast('已保存')
   } catch (e: any) {
-    danmakuMsg.value = e?.message || String(e)
+    showToast('保存失败：' + (e?.message || String(e)), { duration: 3000, kind: 'error' })
   } finally {
     danmakuSaving.value = false
   }
@@ -1467,6 +1505,27 @@ const autoDelayOptions = [3, 5, 8, 10, 15].map((v) => ({ value: v, label: `${v} 
 const dav = ref<WebdavConfig>(getWebdav())
 const davBusy = ref(false)
 const davMsg = ref<{ ok: boolean; text: string } | null>(null)
+const { show: showDavSaved, clear: clearDavSaved } = useSavedFlash()
+
+/**
+ * 凭据先编辑草稿，点「保存」才落盘：地址/目录/用户名/密码属于敏感多字段配置，
+ * 不能像开关那样每输入一个字符就写 localStorage。同步开关仍即时生效。
+ */
+const davDraft = ref({
+  url: dav.value.url || '',
+  dir: dav.value.dir || '',
+  user: dav.value.user || '',
+  pass: dav.value.pass || '',
+})
+const davDraftDirty = computed(() => {
+  const d = davDraft.value
+  return (
+    d.url !== (dav.value.url || '') ||
+    d.dir !== (dav.value.dir || '') ||
+    d.user !== (dav.value.user || '') ||
+    d.pass !== (dav.value.pass || '')
+  )
+})
 
 /**
  * 更新 WebDAV 配置。
@@ -1480,11 +1539,40 @@ function patchDav(patch: Partial<WebdavConfig>) {
   saveWebdav(dav.value)
 }
 
+function saveDavCredentials() {
+  if (!davDraftDirty.value) return
+  const d = davDraft.value
+  patchDav({
+    url: d.url.trim(),
+    dir: d.dir.trim(),
+    user: d.user.trim(),
+    pass: d.pass,
+  })
+  davDraft.value = {
+    url: dav.value.url || '',
+    dir: dav.value.dir || '',
+    user: dav.value.user || '',
+    pass: dav.value.pass || '',
+  }
+  davMsg.value = null
+  clearDavSaved()
+  showDavSaved('已保存')
+}
+
 async function testDav() {
   davBusy.value = true
   davMsg.value = null
+  clearDavSaved()
   try {
-    const r = await webdavPing(apiBase(), dav.value)
+    // 测试当前草稿（未保存也可先测试），点「保存」后同步任务才会使用新凭据
+    const target: WebdavConfig = {
+      ...dav.value,
+      url: davDraft.value.url.trim(),
+      dir: davDraft.value.dir.trim(),
+      user: davDraft.value.user.trim(),
+      pass: davDraft.value.pass,
+    }
+    const r = await webdavPing(apiBase(), target)
     // 直接用 webdavPing 的文案：成功时它数了目录里已有几个文件
     // （「连接成功（3 个文件）」），比裸的 HTTP 207 更有用；失败时的
     // 401/404/连不上也都是它区分好的。
@@ -3147,10 +3235,9 @@ function fmtBytes(n: number | null): string {
 
 // ---------------------------------------------------------------- 弹幕屏蔽词
 const dmBlockInput = ref(getPrefs().danmakuBlock || '')
-const dmBlockMsg = ref('')
 
 /**
- * 保存屏蔽词。
+ * 保存屏蔽词（失焦 / Ctrl+Enter 自动保存，不再单独放保存按钮）。
  *
  * <p>写进 prefs 而不是只存组件里：屏蔽词是跨集生效的偏好，
  * 存组件里换一集就回默认了（用户会以为"设了没用"）。
@@ -3159,8 +3246,7 @@ function saveDmBlock() {
   const v = dmBlockInput.value.trim()
   if (v === (getPrefs().danmakuBlock || '')) return
   update('danmakuBlock', v)
-  dmBlockMsg.value = '已保存'
-  window.setTimeout(() => (dmBlockMsg.value = ''), 2000)
+  showToast('已保存')
 }
 
 void loadCache()
@@ -4089,14 +4175,19 @@ const jsEngineOptions = [
   { value: 'quickjs', label: 'QuickJS 优先', hint: '省内存；复杂源自动用 Node' },
 ]
 const advBusy = ref(false)
-const advMsg = ref('')
-let advTimer: number | undefined
+let advSaveChain: Promise<void> = Promise.resolve()
+
+function advSnap(): string {
+  return JSON.stringify([jsRuntime.value.trim(), filterAds.value])
+}
+let lastAdvSnap: string | null = null
 
 async function loadAdvanced() {
   const p = await fetchPolicy()
   jsRuntime.value = String(p.jsRuntime || '')
   filterAds.value = p.filterAds === true
   jsPrefer.value = p.jsRuntimePrefer === 'quickjs' ? 'quickjs' : 'node'
+  lastAdvSnap = advSnap()
 }
 void loadAdvanced()
 
@@ -4120,18 +4211,24 @@ async function saveJsPrefer() {
   }
 }
 
-async function saveAdvanced() {
-  advBusy.value = true
-  try {
-    await savePolicy({ jsRuntime: jsRuntime.value.trim(), filterAds: filterAds.value })
-    advMsg.value = '已保存'
-  } catch (e: any) {
-    advMsg.value = '保存失败：' + (e?.message || String(e))
-  } finally {
-    advBusy.value = false
-    clearTimeout(advTimer)
-    advTimer = window.setTimeout(() => (advMsg.value = ''), 3000)
-  }
+function saveAdvanced(): Promise<void> {
+  const snap = advSnap()
+  if (lastAdvSnap !== null && snap === lastAdvSnap) return Promise.resolve()
+  // 失焦保存与磁贴切换可能连续触发：串行写入，避免旧请求晚到覆盖新值
+  const payload = { jsRuntime: jsRuntime.value.trim(), filterAds: filterAds.value }
+  advSaveChain = advSaveChain.then(async () => {
+    advBusy.value = true
+    try {
+      await savePolicy(payload)
+      lastAdvSnap = snap
+      showToast('已保存')
+    } catch (e: any) {
+      showToast('保存失败：' + (e?.message || String(e)), { duration: 3000, kind: 'error' })
+    } finally {
+      advBusy.value = false
+    }
+  })
+  return advSaveChain
 }
 
 // ---------------------------------------------------------------- 噪音过滤
@@ -4140,7 +4237,6 @@ async function saveAdvanced() {
 // 为什么不存前端 prefs：过滤发生在**后端聚合**里，存前端只有当前设备生效，
 // TV 上扫码改的词表到了 PC 就没了。
 const noiseInput = ref('')
-const noiseMsg = ref('')
 /**
  * 词表的作用方式。
  *   filter —— 命中即隐藏（默认）
@@ -4160,7 +4256,12 @@ const noiseCount = computed(() => {
     .map((s) => s.trim())
     .filter((s) => s.length >= 2).length
 })
-let noiseTimer: number | undefined
+let noiseSaveChain: Promise<void> = Promise.resolve()
+
+function noiseSnap(): string {
+  return JSON.stringify([noiseInput.value.trim(), noiseMode.value])
+}
+let lastNoiseSnap: string | null = null
 
 /**
  * 推荐词表。取自前端 searchRank.ts 的 UGC_RE，但只保留**明确是 UGC 搬运**的词：
@@ -4185,25 +4286,31 @@ async function loadNoise() {
     const p = await fetchPolicy()
     noiseInput.value = String(p.searchNoise || '')
     noiseMode.value = p.searchNoiseMode === 'rank' ? 'rank' : 'filter'
+    lastNoiseSnap = noiseSnap()
   } catch {
     /* 读不到就留空，用户仍可填 */
   }
 }
 void loadNoise()
 
-async function saveNoise() {
-  try {
-    await savePolicy({
-      searchNoise: noiseInput.value.trim(),
-      searchNoiseMode: noiseMode.value,
-    })
-    noiseMsg.value = noiseInput.value.trim() ? '已保存，下次搜索生效' : '已关闭噪音过滤'
-  } catch (e: any) {
-    noiseMsg.value = '保存失败：' + (e?.message || String(e))
-  } finally {
-    clearTimeout(noiseTimer)
-    noiseTimer = window.setTimeout(() => (noiseMsg.value = ''), 3000)
+function saveNoise(): Promise<void> {
+  const snap = noiseSnap()
+  if (lastNoiseSnap !== null && snap === lastNoiseSnap) return Promise.resolve()
+  // 点磁贴 / 清空时可能先失焦再变更：串行写入，保证最后一次输入生效
+  const payload = {
+    searchNoise: noiseInput.value.trim(),
+    searchNoiseMode: noiseMode.value,
   }
+  noiseSaveChain = noiseSaveChain.then(async () => {
+    try {
+      await savePolicy(payload)
+      lastNoiseSnap = snap
+      showToast('已保存')
+    } catch (e: any) {
+      showToast('保存失败：' + (e?.message || String(e)), { duration: 3000, kind: 'error' })
+    }
+  })
+  return noiseSaveChain
 }
 
 function fillNoisePreset() {
@@ -4990,37 +5097,91 @@ const appVersion = ref<string>(__APP_VERSION__)
 // ★ 未配置时诊断功能照常工作（规则层零 LLM 依赖），只是少了人话解释。
 //   所以本分区不做成必填，也不在未填时禁用任何东西。
 const llm = ref({ ...llmConfig() })
+const fallbackConfigured = computed(() => {
+  const f = llm.value
+  const base = (f.fallbackBaseUrl || '').trim()
+  const model = (f.fallbackModel || '').trim()
+  const key = (f.fallbackApiKey || '').trim()
+  return !!(base && model && (key || !llmNeedsApiKey(base)))
+})
+const fallbackPartial = computed(() => {
+  const f = llm.value
+  const any = !!(f.fallbackBaseUrl?.trim() || f.fallbackModel?.trim() || f.fallbackApiKey?.trim())
+  return any && !fallbackConfigured.value
+})
+/** 折叠标题旁的摘要，样式与「高级XXX设置」的 hint 一致 */
+const fallbackHint = computed(() => {
+  if (fallbackConfigured.value) return `已配置 · ${llm.value.fallbackModel}`
+  if (fallbackPartial.value) return '未配置完整'
+  return '主模型失败时自动降级'
+})
+/** Key 输入框占位符随当前接口地址变化，避免一律 sk-... 误导；本地 Ollama 明确提示可留空 */
+const llmKeyPlaceholder = computed(() => llmKeyPlaceholderFor(llm.value.baseUrl.trim()))
+const llmFallbackKeyPlaceholder = computed(() => llmKeyPlaceholderFor((llm.value.fallbackBaseUrl || '').trim()))
+const llmCanTest = computed(() => {
+  const base = llm.value.baseUrl.trim()
+  const model = llm.value.model.trim()
+  const key = (llm.value.apiKey || '').trim()
+  return !!(base && model && (key || !llmNeedsApiKey(base)))
+})
 const llmMsg = ref('')
 const llmMsgOk = ref(true)
+const { show: showLlmSaved, clear: clearLlmSaved } = useSavedFlash()
 /** 正在测连通性 */
 const llmBusy = ref(false)
 
-/** 拉一个预设（省去手抄地址；model 仍可自改） */
-function pickPreset(id: string) {
-  const p = LLM_PRESETS.find((x) => x.id === id)
-  if (!p) return
-  llm.value.baseUrl = p.baseUrl
-  llm.value.model = p.model
-  if (!llm.value.apiKey) llm.value.apiKey = ''
-  persistLlm()
-}
-
-function persistLlm() {
-  saveLlmConfig({
+function llmSavePayload() {
+  return {
     enabled: llm.value.enabled,
     baseUrl: llm.value.baseUrl.trim(),
     apiKey: llm.value.apiKey.trim(),
     model: llm.value.model.trim(),
+    fallbackBaseUrl: (llm.value.fallbackBaseUrl || '').trim(),
+    fallbackApiKey: (llm.value.fallbackApiKey || '').trim(),
+    fallbackModel: (llm.value.fallbackModel || '').trim(),
     maxTokens: llm.value.maxTokens,
     historyRounds: Math.max(0, Math.min(10, Number(llm.value.historyRounds) || 0)),
-  })
+  }
+}
+let lastLlmSaved = JSON.stringify(llmSavePayload())
+
+/**
+ * 拉一个预设（省去手抄地址；model 仍可自改）。
+ * target='fallback' 时填入备用模型区，主模型配置保持不变。
+ */
+function pickPreset(id: string, target: 'primary' | 'fallback' = 'primary') {
+  const p = LLM_PRESETS.find((x) => x.id === id)
+  if (!p) return
+  if (target === 'fallback') {
+    llm.value.fallbackBaseUrl = p.baseUrl
+    llm.value.fallbackModel = p.model
+    if (!llm.value.fallbackApiKey) llm.value.fallbackApiKey = ''
+  } else {
+    llm.value.baseUrl = p.baseUrl
+    llm.value.model = p.model
+    if (!llm.value.apiKey) llm.value.apiKey = ''
+  }
+  persistLlm()
+}
+
+function persistLlm(showSaved = true) {
+  const payload = llmSavePayload()
+  const snap = JSON.stringify(payload)
+  saveLlmConfig(payload)
   // ★ 开关一开就把后端的模型转发也打开（见 syncRelaySwitch 的注释）
   void syncRelaySwitch()
+  if (snap !== lastLlmSaved) {
+    lastLlmSaved = snap
+    // 配置已变化，旧的「连通/失败」测试结果立即作废（toast 由 useSavedFlash 统一弹出）
+    llmMsg.value = ''
+    if (showSaved) showLlmSaved('已保存')
+    else clearLlmSaved()
+  }
 }
 
 function setLlmEnabled(v: boolean) {
   llm.value.enabled = v
-  persistLlm()
+  persistLlm(false)
 }
 
 /**
@@ -5053,16 +5214,15 @@ async function syncRelaySwitch() {
 
 /** 真发一次最小请求，比"保存成功"有用得多 */
 async function testLlm() {
-  persistLlm()
+  persistLlm(false)
   llmBusy.value = true
   llmMsg.value = ''
   try {
-    const r = await chat([
-      { role: 'user', content: '只回复两个字：可用' },
-    ])
+    const r = await probeModel()
     if (r.ok) {
       llmMsgOk.value = true
-      llmMsg.value = `连通（模型回复：${r.text.slice(0, 20)}）`
+      llmMsg.value =
+        `连通（${r.model || llm.value.model}${r.fallback ? '，已降级到备用模型' : ''}，${r.latencyMs}ms；回复：${r.text.slice(0, 20)}）`
     } else {
       llmMsgOk.value = false
       llmMsg.value = r.error
@@ -5070,6 +5230,36 @@ async function testLlm() {
   } finally {
     llmBusy.value = false
   }
+}
+
+const llmToolBusy = ref(false)
+/** 额外验证一次 function calling：有些免费模型能聊天但不会带工具调用 */
+async function testLlmTools() {
+  persistLlm(false)
+  llmToolBusy.value = true
+  llmMsg.value = ''
+  try {
+    const r = await probeModel({ testTools: true })
+    if (r.ok) {
+      llmMsgOk.value = r.toolCalls > 0
+      llmMsg.value = r.toolCalls > 0
+        ? `工具调用可用（${r.model || llm.value.model}${r.fallback ? '，备用模型' : ''}，${r.latencyMs}ms，返回 ${r.toolCalls} 个调用）`
+        : `能连通但模型没有发起工具调用（${r.model || llm.value.model}，${r.latencyMs}ms）；换更适合 function calling 的模型`
+    } else {
+      llmMsgOk.value = false
+      llmMsg.value = r.error
+    }
+  } finally {
+    llmToolBusy.value = false
+  }
+}
+
+function modelStats() {
+  void llmStatsVersion.value
+  return getLlmStats()
+}
+function formatMs(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`
 }
 
 
@@ -5271,6 +5461,7 @@ async function pyModInstall() {
   if (!b || pyModBusy.value || typeof b.pyModuleCheck !== 'function') return
   pyModBusy.value = true
   pyModMsg.value = '检查清单…'
+  logEvent('info', 'installer', '开始检查/安装 Python 运行时模块')
   try {
     const src = (await getUpdateSource()) || ''
     const tok = getUpdateToken()
@@ -5348,17 +5539,21 @@ async function pyModInstall() {
         // 与 modInstall（Node 模块）一致：下载/校验完成后必须拉起系统安装器，
         // 只改一句提示不会弹安装框（投影仪实测：停在「请在系统弹窗确认安装」）。
         pyModMsg.value = '下载完成，拉起安装器…'
+        logEvent('info', 'installer', 'Python 运行时下载校验完成，调起系统安装器')
         b.appUpdateInstall()
         return
       }
       if (st.state === 'failed' || st.state === 'cancelled') {
         pyModMsg.value = '下载失败：' + (st.error || st.state)
+        logEvent('error', 'installer', `Python 运行时下载失败：${st.error || st.state}`)
         return
       }
     }
     pyModMsg.value = '下载超时'
+    logEvent('warn', 'installer', 'Python 运行时下载超时')
   } catch (e) {
     pyModMsg.value = '安装失败：' + String(e)
+    logEvent('error', 'installer', `Python 运行时安装失败：${String(e)}`)
   } finally {
     pyModBusy.value = false
     setTimeout(refreshPyModule, 3000)
@@ -5546,6 +5741,7 @@ async function modInstall() {
   if (!b || modBusy.value) return
   modBusy.value = true
   modMsg.value = '检查清单…'
+  logEvent('info', 'installer', '开始检查/安装 Node 运行时模块')
   try {
     // 与「在线更新」共用同一份源/令牌（都在 Prefs 里，手机推送也会带过来）
     const src = (await getUpdateSource()) || ''
@@ -5639,12 +5835,14 @@ async function modInstall() {
       //   的 stage === 'ready' 保持同一套词表。
       if (st.state === 'ready') {
         modMsg.value = '下载完成，拉起安装器…'
+        logEvent('info', 'installer', 'Node 运行时下载校验完成，调起系统安装器')
         b.appUpdateInstall()
         settled = true
         break
       }
       if (st.state === 'failed') {
         modMsg.value = '下载失败：' + st.message
+        logEvent('error', 'installer', `Node 运行时下载失败：${st.message}`)
         settled = true
         break
       }
@@ -5654,9 +5852,13 @@ async function modInstall() {
           : `下载中 ${st.percent}%（${fmtSize(st.received || 0)} / ${fmtSize(st.total || 0)}）`
     }
     // 轮询超时也必须给结论，否则界面停在「下载中 100%」看起来像卡死
-    if (!settled) modMsg.value = '安装超时：下载未完成（网络太慢或被拦截），可再点一次重试'
+    if (!settled) {
+      modMsg.value = '安装超时：下载未完成（网络太慢或被拦截），可再点一次重试'
+      logEvent('warn', 'installer', 'Node 运行时下载超时')
+    }
   } catch (e) {
     modMsg.value = '安装失败：' + String(e)
+    logEvent('error', 'installer', `Node 运行时安装失败：${String(e)}`)
   } finally {
     modBusy.value = false
     refreshModule()
@@ -5703,6 +5905,7 @@ async function payloadInstall() {
   }
   payBusy.value = true
   payMsg.value = '检查清单…'
+  logEvent('info', 'installer', '开始检查/安装弹幕组件载荷')
   try {
     const src = (await getUpdateSource()) || ''
     const tok = getUpdateToken()
@@ -5770,12 +5973,14 @@ async function payloadInstall() {
         const applied = JSON.parse(String(b.payloadApply() || '{}')) as Record<string, unknown>
         if (applied.ok === false) throw new Error(String(applied.error || '安装失败'))
         payMsg.value = '已装好 v' + String(applied.version || '')
+        logEvent('info', 'installer', `弹幕组件载荷已安装 v${String(applied.version || '')}`)
         settled = true
         break
       }
       if (st.state === 'failed') {
         console.error('[payload] download failed', JSON.stringify(st))
         payMsg.value = '下载失败：' + st.message
+        logEvent('error', 'installer', `弹幕组件载荷下载失败：${st.message}`)
         settled = true
         break
       }
@@ -5784,10 +5989,14 @@ async function payloadInstall() {
           ? '校验中…'
           : `下载中 ${st.percent}%（${fmtSize(st.received || 0)} / ${fmtSize(st.total || 0)}）`
     }
-    if (!settled) payMsg.value = '下载超时（网络太慢或被拦截），可再点一次重试'
+    if (!settled) {
+      payMsg.value = '下载超时（网络太慢或被拦截），可再点一次重试'
+      logEvent('warn', 'installer', '弹幕组件载荷下载超时')
+    }
   } catch (e) {
     console.error('[payload] error', e instanceof Error ? e.stack || e.message : String(e))
     payMsg.value = '安装失败：' + String(e)
+    logEvent('error', 'installer', `弹幕组件载荷安装失败：${String(e)}`)
   } finally {
     payBusy.value = false
     refreshPayload()
@@ -6250,6 +6459,8 @@ const updNoteLines = computed<string[]>(() => {
 const updSourceInput = ref<string>(getUpdateSourceSync())
 /** 显式备用源（空 = 不启用；不会自动回落官方源） */
 const updBackupInput = ref<string>(getBackupUpdateSource())
+const { show: showUpdateSourceSaved } = useSavedFlash()
+let lastUpdateSourceSnap = JSON.stringify([updSourceInput.value.trim(), updBackupInput.value.trim()])
 /**
  * 占位提示。
  *
@@ -6269,6 +6480,9 @@ function getUpdateSourceSync(): string {
 }
 
 function saveUpdateSource(): void {
+  const snap = JSON.stringify([updSourceInput.value.trim(), updBackupInput.value.trim()])
+  if (snap === lastUpdateSourceSnap) return
+  lastUpdateSourceSnap = snap
   setUpdateSource(updSourceInput.value)
   setBackupUpdateSource(updBackupInput.value)
   // 换了源就把上次的检查结果作废，避免显示旧版本号误导
@@ -6280,6 +6494,7 @@ function saveUpdateSource(): void {
   void syncPluginAppSource()
     .then(() => loadIndex(true))
     .catch(() => {})
+  showUpdateSourceSaved('已保存')
 }
 
 function clearUpdateSource(): void {
@@ -6778,6 +6993,7 @@ async function importManifest() {
 async function install(id: string) {
   busy.value = id
   progress.value = { id, stage: 'downloading', percent: 0, received: 0, total: 0, message: '准备中…' }
+  logEvent('info', 'plugin', `开始安装/更新插件 ${id}`)
   // 每 400ms 问一次进度
   progressTimer = window.setInterval(async () => {
     try {
@@ -6805,10 +7021,14 @@ async function install(id: string) {
      * 用户装完回到播放页仍然看到"本端不支持转码"——明明已经装好了。
      */
     invalidateTranscodeProbe()
+    logEvent('info', 'plugin', `插件 ${id} 安装/更新成功`)
   } catch (e: any) {
     const msg = e?.message || String(e)
     // 取消不算错误
-    if (!/取消/.test(msg)) await alertDialog(`安装失败：${msg}`)
+    if (!/取消/.test(msg)) {
+      logEvent('error', 'plugin', `插件 ${id} 安装/更新失败：${msg}`)
+      await alertDialog(`安装失败：${msg}`)
+    }
   } finally {
     if (progressTimer) window.clearInterval(progressTimer)
     progressTimer = undefined
@@ -6839,8 +7059,10 @@ async function pickAndImport() {
     await refreshDesktopBase()
     syncApiUrlFromRuntime()
     await store.boot()
+    logEvent('info', 'plugin', `离线导入插件包成功：${id}`)
     console.info('[plugin] imported', id)
   } catch (e: any) {
+    logEvent('error', 'plugin', `离线导入插件包失败：${e?.message || String(e)}`)
     await alertDialog(`导入失败：${e?.message || String(e)}`)
   } finally {
     busy.value = ''
@@ -6876,9 +7098,11 @@ async function removePlugin(id: string) {
   busy.value = id
   try {
     await uninstallPlugin(id)
+    logEvent('info', 'plugin', `已卸载插件 ${id}`)
     await refreshPlugins()
     await loadIndex(true)
   } catch (e: any) {
+    logEvent('error', 'plugin', `卸载插件 ${id} 失败：${e?.message || String(e)}`)
     await alertDialog(e?.message || String(e))
   } finally {
     busy.value = ''
@@ -6905,7 +7129,9 @@ async function startPlugin(p: PluginInfo) {
     syncApiUrlFromRuntime()
     // 后端刚起来时站点表可能还是空的，重连一次
     await store.boot()
+    logEvent('info', 'plugin', `已启动插件 ${p.id}`)
   } catch (e: any) {
+    logEvent('error', 'plugin', `启动插件 ${p.id} 失败：${e?.message || String(e)}`)
     await alertDialog(e?.message || String(e))
   } finally {
     busy.value = ''
@@ -6997,6 +7223,7 @@ onMounted(async () => {
   window.addEventListener('meow:sync-pull-error', onPullErrorChanged)
   searchWordCount.value = listSearchHistory().length
   await loadPolicy()
+  danmakuSavedSnap.value = danmakuSnap()
   void refreshBackendAuth()
   void refreshPanStatus()
   // 直播源改到进入该分区时才拉（见 ensureLives 的注释）
@@ -8399,7 +8626,7 @@ onBeforeUnmount(() => {
             class="rounded-md bg-card px-3 py-1.5 text-xs transition hover:bg-card-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent/60"
             @click="saveAuthToken"
           >
-            {{ authSaved ? '已保存' : '保存' }}
+            保存
           </button>
         </div>
         <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
@@ -9913,14 +10140,9 @@ onBeforeUnmount(() => {
           placeholder="http://127.0.0.1:9330（留空 = 未装 drpy 插件）"
           class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
           title="drpy / pyrt 的地址；PC 插件启动时会自动写入，手动部署时填它的地址"
+          @change="saveAdvanced()"
+          @keyup.enter="onEnterSave($event, saveAdvanced)"
         />
-        <button
-          class="set-btn"
-          :disabled="advBusy"
-          @click="saveAdvanced"
-        >
-          保存
-        </button>
       </div>
       <div class="set-grid mt-2">
         <!--
@@ -9940,8 +10162,12 @@ onBeforeUnmount(() => {
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
         按 <code class="rounded bg-field px-1">ads</code> 表丢弃 m3u8 分片；配错会误杀整条 CDN，默认关闭。
       </p>
-      <p v-if="advMsg" class="mt-1 text-[11px]" :class="advMsg.startsWith('已') ? 'text-ok' : 'text-hot'">
-        {{ advMsg }}
+      <p
+        v-if="advBusy"
+        class="mt-1 text-[11px] text-ink-3"
+        role="status"
+      >
+        保存中…
       </p>
 
       <!-- 运行时状态已收口到独立「运行时」分区（运行时是执行环境，不是源）。
@@ -9975,6 +10201,7 @@ onBeforeUnmount(() => {
           </span>
           <span class="text-[11px] text-ink-3">播放页遇到未登录也会自动弹出对应的登录框</span>
         </div>
+      </template>
 
       <div class="mt-3 border-t border-line pt-3">
         <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px]">
@@ -10032,7 +10259,7 @@ onBeforeUnmount(() => {
             :model-value="noiseMode"
             label="命中后"
             :options="noiseModeOptions"
-            @update:model-value="(v) => (noiseMode = v as 'filter' | 'rank')"
+            @update:model-value="(v) => { noiseMode = v as 'filter' | 'rank'; saveNoise() }"
           />
         </div>
         <textarea
@@ -10041,17 +10268,13 @@ onBeforeUnmount(() => {
           placeholder="留空 = 不过滤。例：解说, 混剪, 预告, 花絮, 影评, 片段, reaction"
           class="w-full resize-y rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs leading-relaxed text-ink outline-none transition placeholder:text-ink-3 focus:border-accent"
           title="逗号 / 分号 / 换行分隔，大小写不敏感；单字会被忽略（太容易误伤）"
-          @keyup.ctrl.enter="saveNoise"
+          @blur="saveNoise"
+          @keyup.ctrl.enter="onEnterSave($event, saveNoise)"
         />
         <div class="mt-2 flex flex-wrap items-center gap-2">
           <button
             class="rounded-md bg-card px-3 py-1 text-xs transition hover:bg-card-hover"
-            @click="saveNoise"
-          >
-            保存
-          </button>
-          <button
-            class="rounded-md bg-card px-3 py-1 text-xs transition hover:bg-card-hover"
+            @mousedown.prevent
             @click="fillNoisePreset"
           >
             填入推荐词
@@ -10059,6 +10282,7 @@ onBeforeUnmount(() => {
           <button
             v-if="noiseInput.trim()"
             class="rounded-md px-2 py-1 text-xs text-ink-3 transition hover:bg-card-hover hover:text-hot"
+            @mousedown.prevent
             @click="clearNoise"
           >
             清空
@@ -10066,7 +10290,6 @@ onBeforeUnmount(() => {
           <span v-if="noiseCount" class="text-[11px] text-ink-3">
             当前 {{ noiseCount }} 个词生效
           </span>
-          <span v-if="noiseMsg" class="text-[11px] text-ok">{{ noiseMsg }}</span>
         </div>
         <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
           命中词不显示；「降级」只排到后面。逗号/换行分隔，不区分大小写，匹配片名与备注；
@@ -10115,8 +10338,6 @@ onBeforeUnmount(() => {
         {{ searchCacheMsg }}
       </p>
       </SettingsAdvanced>
-
-      </template>
 
       </template>
       </section>
@@ -10548,13 +10769,12 @@ onBeforeUnmount(() => {
             placeholder="例如：引战词, 剧透, /引流|加群/i"
             class="w-full resize-y rounded-md border border-line bg-card-sunken px-3 py-2 text-sm text-ink outline-none focus:border-accent/60"
             @blur="saveDmBlock"
+            @keyup.ctrl.enter="onEnterSave($event, saveDmBlock)"
           />
           <div class="mt-1.5 flex flex-wrap items-center gap-2 max-sm:items-start">
-            <button class="set-btn" @click="saveDmBlock">保存</button>
             <span class="text-[11px] text-ink-3 max-sm:basis-full">
-              另外自动过滤纯符号和 1.5 秒内重复刷屏的弹幕
+              失焦自动保存（Ctrl+Enter 也可）；另外自动过滤纯符号和 1.5 秒内重复刷屏的弹幕
             </span>
-            <span v-if="dmBlockMsg" class="text-[11px] text-ok">{{ dmBlockMsg }}</span>
           </div>
         </div>
       </div>
@@ -10670,7 +10890,7 @@ onBeforeUnmount(() => {
             {{ danmakuSaving ? '保存中…' : '保存来源设置' }}
           </button>
           <span class="text-[11px] text-ink-3">保存 API、腾讯抓取、优先级与下集预取</span>
-          <span v-if="danmakuMsg" class="text-[11px] text-ok">{{ danmakuMsg }}</span>
+          <span v-if="danmakuDirty" class="text-[11px] text-warn">有未保存修改</span>
         </div>
       </div>
       <!-- 本地弹幕：后端那份在 Web 部署时够不着，浏览器这份才是真离线 -->
@@ -11118,10 +11338,9 @@ onBeforeUnmount(() => {
       <div class="mt-2 flex flex-wrap items-center gap-2.5">
         <span class="w-20 shrink-0 text-xs text-ink-3">服务地址</span>
         <input
-          v-model="dav.url"
+          v-model="davDraft.url"
           class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
           placeholder="http://192.168.1.10:5005/meow"
-          @input="patchDav({ url: dav.url })"
         />
       </div>
       <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
@@ -11132,41 +11351,46 @@ onBeforeUnmount(() => {
         <label class="flex items-center gap-2">
           <span class="w-12 shrink-0 text-xs text-ink-3">目录</span>
           <input
-            v-model="dav.dir"
+            v-model="davDraft.dir"
             class="min-w-0 flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
             placeholder="meow"
-            @input="patchDav({ dir: dav.dir })"
           />
         </label>
         <label class="flex items-center gap-2">
           <span class="w-14 shrink-0 text-xs text-ink-3">用户名</span>
           <input
-            v-model="dav.user"
+            v-model="davDraft.user"
             class="min-w-0 flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 text-xs outline-none transition focus:border-accent"
             placeholder="可选"
-            @input="patchDav({ user: dav.user })"
           />
         </label>
         <label class="flex items-center gap-2">
           <span class="w-12 shrink-0 text-xs text-ink-3">密码</span>
           <input
-            v-model="dav.pass"
+            v-model="davDraft.pass"
             type="password"
             class="min-w-0 flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 text-xs outline-none transition focus:border-accent"
             placeholder="可选"
-            @input="patchDav({ pass: dav.pass })"
           />
         </label>
       </div>
 
       <div class="mt-2 flex flex-wrap items-center gap-2">
         <button
+          class="set-btn set-btn--primary"
+          :disabled="davBusy || !davDraftDirty"
+          @click="saveDavCredentials"
+        >
+          保存
+        </button>
+        <button
           class="rounded-md bg-card px-2.5 py-1 text-[11px] hover:bg-card-hover disabled:opacity-40"
-          :disabled="davBusy || !dav.url"
+          :disabled="davBusy || !davDraft.url.trim()"
           @click="testDav"
         >
           测试连接
         </button>
+        <span v-if="davDraftDirty" class="text-[11px] text-warn">有未保存修改</span>
         <span
           class="text-[11px]"
           :class="
@@ -11422,7 +11646,8 @@ onBeforeUnmount(() => {
         <span class="text-[11px] text-ink-3">快速填入</span>
         <button
           v-for="p in LLM_PRESETS"
-          :key="p.id"
+          :key="'primary-' + p.id"
+          type="button"
           class="set-chip"
           :title="p.note"
           @click="pickPreset(p.id)"
@@ -11430,24 +11655,29 @@ onBeforeUnmount(() => {
           {{ p.label }}
         </button>
       </div>
+      <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
+        「免费」指免费额度或免费模型：DeepSeek、Groq、OpenRouter、Google AI Studio、Z.ai、NVIDIA NIM 都需到对应平台申请 API Key；本地 Ollama 无需 Key。
+      </p>
 
       <div class="mt-3 space-y-2">
         <div class="flex flex-wrap items-center gap-2.5">
           <span class="w-16 shrink-0 text-xs text-ink-3">接口地址</span>
           <input
             v-model="llm.baseUrl"
-            placeholder="http://host:8788/v1 （OpenAI 兼容端点）"
+            placeholder="https://api.example.com/v1 （OpenAI 兼容端点）"
             class="min-w-[18rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
-            @change="persistLlm"
+            @change="persistLlm()"
+            @keyup.enter="onEnterSave($event, persistLlm)"
           />
         </div>
         <div class="flex flex-wrap items-center gap-2.5">
           <span class="w-16 shrink-0 text-xs text-ink-3">模型</span>
           <input
             v-model="llm.model"
-            placeholder="deepseek-v4.1-flash"
+            placeholder="例如 deepseek-chat"
             class="min-w-[12rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
-            @change="persistLlm"
+            @change="persistLlm()"
+            @keyup.enter="onEnterSave($event, persistLlm)"
           />
           <span class="text-[11px] text-ink-3">可自填，不限定厂商</span>
         </div>
@@ -11456,12 +11686,65 @@ onBeforeUnmount(() => {
           <input
             v-model="llm.apiKey"
             type="password"
-            placeholder="sk-... 或自建网关的 key"
+            :placeholder="llmKeyPlaceholder"
             class="min-w-[18rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
-            @change="persistLlm"
+            @change="persistLlm()"
+            @keyup.enter="onEnterSave($event, persistLlm)"
           />
         </div>
       </div>
+
+      <SettingsAdvanced title="备用模型（可选）" :hint="fallbackHint">
+        <div class="space-y-2">
+          <div class="text-[11px] text-ink-3">
+            主模型超时、限流或报错时自动降级；地址、模型、Key 都填才生效（本地回环地址可免 Key）。
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[11px] text-ink-3">快速填入到备用</span>
+            <button
+              v-for="p in LLM_PRESETS"
+              :key="'fallback-' + p.id"
+              type="button"
+              class="set-chip"
+              :title="p.note"
+              @click="pickPreset(p.id, 'fallback')"
+            >
+              {{ p.label }}
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <span class="w-16 shrink-0 text-xs text-ink-3">备用地址</span>
+            <input
+              v-model="llm.fallbackBaseUrl"
+              placeholder="https://api.example.com/v1"
+              class="min-w-[18rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
+              @change="persistLlm()"
+            @keyup.enter="onEnterSave($event, persistLlm)"
+            />
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <span class="w-16 shrink-0 text-xs text-ink-3">备用模型</span>
+            <input
+              v-model="llm.fallbackModel"
+              placeholder="例如 qwen/qwen3.8-27b"
+              class="min-w-[12rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
+              @change="persistLlm()"
+            @keyup.enter="onEnterSave($event, persistLlm)"
+            />
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <span class="w-16 shrink-0 text-xs text-ink-3">备用 Key</span>
+            <input
+              v-model="llm.fallbackApiKey"
+              type="password"
+              :placeholder="llmFallbackKeyPlaceholder"
+              class="min-w-[18rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
+              @change="persistLlm()"
+            @keyup.enter="onEnterSave($event, persistLlm)"
+            />
+          </div>
+        </div>
+      </SettingsAdvanced>
 
       <div class="mt-3 flex flex-wrap items-center gap-2.5">
         <span class="w-16 shrink-0 text-xs text-ink-3">上下文</span>
@@ -11471,7 +11754,8 @@ onBeforeUnmount(() => {
           min="0"
           max="10"
           class="w-20 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 text-xs outline-none transition focus:border-accent"
-          @change="persistLlm"
+          @change="persistLlm()"
+            @keyup.enter="onEnterSave($event, persistLlm)"
         />
         <span class="text-[11px] text-ink-3">
           保留最近几轮问答（0–10，0 = 不带历史）。
@@ -11482,14 +11766,38 @@ onBeforeUnmount(() => {
       <div class="mt-2.5 flex flex-wrap items-center gap-2">
         <button
           class="set-btn"
-          :disabled="llmBusy || !llm.baseUrl || !llm.apiKey"
+          :disabled="llmBusy || !llmCanTest"
           @click="testLlm"
         >
           {{ llmBusy ? '测试中…' : '测试连接' }}
         </button>
-        <span v-if="llmMsg" class="text-[11px]" :class="llmMsgOk ? 'text-ok' : 'text-hot'">
+        <button
+          class="set-btn"
+          :disabled="llmToolBusy || !llmCanTest"
+          @click="testLlmTools"
+        >
+          {{ llmToolBusy ? '测试中…' : '测试工具调用' }}
+        </button>
+        <span v-if="llmMsg" class="text-[11px]" :class="llmMsgOk ? 'text-ok' : 'text-hot'" role="status">
           {{ llmMsg }}
         </span>
+      </div>
+      <div
+        v-if="Object.keys(modelStats().models).length"
+        class="mt-2 rounded-md border border-line bg-field/30 px-2.5 py-2 text-[10px] leading-relaxed text-ink-3"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-medium text-ink-2">近期模型调用：</span>
+          <span>降级 {{ modelStats().fallbackTotal }} 次</span>
+          <button class="underline hover:text-ink" @click="clearLlmStats()">清空统计</button>
+        </div>
+        <div v-for="(st, name) in modelStats().models" :key="name" class="mt-0.5 break-all">
+          {{ name }}：成功 {{ st.ok }}/{{ st.calls }} · 失败 {{ st.failed }} · 降级 {{ st.fallbacks }} · 上次 {{ formatMs(st.lastLatencyMs) }}
+          <template v-if="st.lastError"> · 最近错误：{{ st.lastError.slice(0, 80) }}</template>
+        </div>
+        <div v-if="modelStats().lastFallback" class="mt-0.5 text-warn">
+          最近降级：{{ modelStats().lastFallback?.from }} → {{ modelStats().lastFallback?.to }}（{{ modelStats().lastFallback?.reason }}）
+        </div>
       </div>
 
       <p class="mt-2 text-[11px] leading-relaxed text-ink-3">
@@ -11541,6 +11849,7 @@ onBeforeUnmount(() => {
           placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
           class="min-w-[18rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
           @change="saveProxy"
+          @keyup.enter="onEnterSave($event, saveProxy)"
         />
         <button
           class="set-btn"
@@ -11549,7 +11858,7 @@ onBeforeUnmount(() => {
         >
           {{ proxyBusy ? '测试中…' : '测试' }}
         </button>
-        <span v-if="proxyMsg" class="text-[11px]" :class="proxyMsgOk ? 'text-ok' : 'text-hot'">
+        <span v-if="proxyMsg" class="text-[11px]" :class="proxyMsgOk ? 'text-ok' : 'text-hot'" role="status">
           {{ proxyMsg }}
         </span>
       </div>
@@ -11762,6 +12071,7 @@ onBeforeUnmount(() => {
             data-tv-input-owner
             @click="editUpdateSource"
             @change="saveUpdateSource()"
+            @keyup.enter="onEnterSave($event, saveUpdateSource)"
           />
           <button
             v-if="updSourceInput"
@@ -11781,6 +12091,7 @@ onBeforeUnmount(() => {
             data-tv-input-owner
             @click="editBackupSource"
             @change="saveUpdateSource()"
+            @keyup.enter="onEnterSave($event, saveUpdateSource)"
           />
         </div>
         <p v-if="!ios" class="mt-1 text-[11px] text-ink-3">

@@ -537,7 +537,7 @@ async function loadHome(retry = 0, silent = false) {
       activeTid.value = classes.value.some((c) => c.type_id === want)
         ? want
         : classes.value[0].type_id
-      await fillFirstScreen(silent)
+      await fillFirstScreen(silent, retry)
     } else if (h.list?.length) {
       /*
        * ★ 分类为空但列表有数据（2026-11-25 用户报「首页分类胶囊偶现不显示，
@@ -598,7 +598,7 @@ async function loadHome(retry = 0, silent = false) {
  *
  * @param silent 不清空已有列表、锁着不出骨架；结果攒齐后一次性替换
  */
-async function fillFirstScreen(silent = false) {
+async function fillFirstScreen(silent = false, retry = 0) {
   if (!silent) {
     loading.value = true
     list.value = []
@@ -622,6 +622,17 @@ async function fillFirstScreen(silent = false) {
       if (pg >= 20) break
     }
     if (!acc.length) {
+      /*
+       * 冷启动竞态第二轮：/home 在端内网关就绪后立刻返回了分类，
+       * 但 Node 源服务（drpy）还要约 1 秒才监听，/category 此时返回
+       * HTTP 200 + 空列表（不是 reject，catch 里的退避接不到），
+       * 直接落成"该分类暂无数据"。首屏短暂退避重拉，保持骨架，
+       * 等源服务就绪后一次铺满。
+       */
+      if (!silent && retry < 3) {
+        await sleep(retry === 0 ? 500 : retry === 1 ? 800 : 1200)
+        return loadHome(retry + 1, silent)
+      }
       if (!silent) error.value = '该分类暂无数据'
       return
     }

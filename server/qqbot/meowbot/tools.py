@@ -568,13 +568,25 @@ class Toolbox:
         top_k = max(int(getattr(self.config, "top_k", 4)) * 2, 6)
         hits = self.store.search(query, top_k=top_k)
         faq_hits = [c for c in hits if c.source.startswith("faq/")][: max(2, top_k // 2)]
-        if not faq_hits:
-            return ToolResult("FAQ 里没有查到这个问题的沉淀记录。")
         blocks = []
         sources = []
-        for c in faq_hits:
-            blocks.append(f"【{c.source} · {c.title}】\n{c.body[:900]}")
-            sources.append((c.source, c.doc_title or c.title))
+        if faq_hits:
+            for c in faq_hits:
+                blocks.append(f"【{c.source} · {c.title}】\n{c.body[:900]}")
+                sources.append((c.source, c.doc_title or c.title))
+        # 没有人工 FAQ 命中时复用 App 的结构化排障卡片（与 AI 面板同一份 JSON）
+        if not blocks:
+            try:
+                from .faq_cards import format_card, search_cards
+
+                for card in search_cards(query, limit=3):
+                    body, title = format_card(card)
+                    blocks.append(f"【排障卡片 · {title}】\n{body[:900]}")
+                    sources.append((f"shared-faq/{card.get('id')}", title))
+            except Exception:
+                pass
+        if not blocks:
+            return ToolResult("FAQ 里没有查到这个问题的沉淀记录。")
         return ToolResult(_clip("\n\n".join(blocks)), sources)
 
     def _search_known_issues(self, query: str) -> ToolResult:

@@ -51,8 +51,11 @@ const TOOL_IMPL = {
       keyword: a.keyword ? String(a.keyword) : undefined,
       minutes: typeof a.minutes === 'number' ? a.minutes : undefined,
       limit: typeof a.limit === 'number' ? a.limit : undefined,
-      // source=file：读后端落盘文件（含重启前的记录），环形缓冲里没有那段时间
-      source: a.source === 'file' ? 'file' : undefined,
+      // source：all（默认合并后端+客户端/壳）/ ring / file / client
+      source:
+        a.source === 'ring' || a.source === 'file' || a.source === 'client' || a.source === 'all'
+          ? a.source
+          : undefined,
       sinceId: typeof a.sinceId === 'number' ? a.sinceId : undefined,
     }),
   // 转码任务清单：只读（不会起/停任务），外部 AI 查"为什么一直转不完"用
@@ -90,6 +93,14 @@ const TOOL_IMPL = {
       detail: a.detail === 'full' ? 'full' : undefined,
     }),
   meow_doctor: () => tools.meowDoctor(),
+  meow_network: (a: Record<string, unknown>) =>
+    tools.meowNetwork({ probe: String(a.probe || '') === '1' || a.probe === true }),
+  meow_update: () => tools.meowUpdate(),
+  meow_docs: (a: Record<string, unknown>) =>
+    tools.meowDocs({
+      query: a.query ? String(a.query) : undefined,
+      id: a.id ? String(a.id) : undefined,
+    }),
   /*
    * meow_act 只暴露可逆动作；confirm 级在 runAction 里就被拦下（返回
    * needsConfirm），外部客户端拿不到"替用户点确认"的能力。

@@ -467,7 +467,7 @@ play 只回 `{ok, url 是否 http, format, 失败原因}` **不回完整地址**
 | 401/403 | 提示"密钥无效"，**不重试** |
 | 429/超时 | 静默降级（返回已有结论，`stopReason` 区分 done/max_rounds/timeout/loop/error，各给对应文案——"试了 8 轮没搞定"不能说成"网络慢"） |
 
-**token 预算的坑**：推理模型（含名字里没有 r1/reasoner 的自建网关模型）会把
+**token 预算的坑**：推理模型（含名字里没有 r1/reasoner 的模型）会把
 maxTokens 全烧在思维链上，`finish_reason=length` 且 content 与 tool_calls 都空。
 **不能靠模型名判断**（正则 `REASONING_MODEL_RE` 兜底 token 下限 3000 只是第一层），
 真正的判据是 `finish_reason=length` 且两样皆空 → 预算翻 4 倍重试一次（上限 8000）。

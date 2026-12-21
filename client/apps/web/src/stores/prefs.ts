@@ -242,10 +242,14 @@ export interface Prefs {
   // 安全水位与 WebDAV 密码相同（都是 localStorage 明文），不是新增风险。
   /** 是否启用模型；关掉时诊断照常工作，只是没有人话解释 */
   llmEnabled?: boolean
-  /** OpenAI 兼容端点，如 https://api.deepseek.com/v1 */
+  /** OpenAI 兼容端点，如 https://api.example.com/v1 */
   llmBaseUrl?: string
   llmApiKey?: string
   llmModel?: string
+  /** 可选备用模型：主模型失败时降级使用 */
+  llmFallbackBaseUrl?: string
+  llmFallbackApiKey?: string
+  llmFallbackModel?: string
   llmTimeoutMs?: number
   llmMaxTokens?: number
   /**
@@ -430,6 +434,9 @@ export const DEFAULTS: Prefs = {
   llmBaseUrl: '',
   llmApiKey: '',
   llmModel: '',
+  llmFallbackBaseUrl: '',
+  llmFallbackApiKey: '',
+  llmFallbackModel: '',
   llmTimeoutMs: 8000,
   /*
    * 300 是"单句解释"的量，装不下编排的一轮：推理模型会把 300 全烧在思维链上，
@@ -486,7 +493,12 @@ const LEGACY: Record<string, keyof Prefs> = {
 function readRaw(): Record<string, unknown> {
   try {
     const s = localStorage.getItem(KEY)
-    return s ? JSON.parse(s) : {}
+    if (!s) return {}
+    const parsed: unknown = JSON.parse(s)
+    // 旧版本/外部脚本可能把值二次编码成字符串（例如 "\"\""）或 null：
+    // 不能直接当对象用，否则 `in` 检查会抛异常，启动阶段整页白/黑屏。
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, unknown>
   } catch {
     return {}
   }
@@ -829,7 +841,7 @@ export interface Backup {
  * 是 PAT，写进 NAS/云盘上的快照等于把仓库读写能力交给存储方。用户能接受
  * “备份丢了重填”，不能接受“备份泄露”。
  */
-const SECRET_PREF_KEYS = ['llmApiKey', 'updateToken'] as const
+const SECRET_PREF_KEYS = ['llmApiKey', 'llmFallbackApiKey', 'updateToken'] as const
 
 /** 剥掉敏感字段，其余原样返回（导出/上传的唯一入口）。 */
 export function redactPrefs(p: Prefs): Prefs {
@@ -893,6 +905,7 @@ export function applyBackup(
      */
     const patch = { ...(b.prefs as Partial<Prefs>) }
     delete (patch as Record<string, unknown>).llmApiKey
+    delete (patch as Record<string, unknown>).llmFallbackApiKey
     delete (patch as Record<string, unknown>).updateToken
     savePrefs(patch)
   }

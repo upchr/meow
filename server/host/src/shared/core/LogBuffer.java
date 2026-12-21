@@ -144,10 +144,59 @@ public final class LogBuffer {
      * @param level debug | info | warn | error
      * @param tag   模块标签，如 req / cache / danmaku / proxy / search / import / transcode
      */
+    private static final java.util.regex.Pattern URL_RE =
+            java.util.regex.Pattern.compile("https?://[^\\s\"'<>）)】\\]]+");
+    private static final java.util.regex.Pattern URL_PARTS_RE =
+            java.util.regex.Pattern.compile("^([a-zA-Z]+://)([^/@]+@)?([^/?#]+)([^?#]*).*$");
+    private static final java.util.regex.Pattern HEADER_RE =
+            java.util.regex.Pattern.compile(
+                    "(?i)((?:proxy-)?authorization|cookie|set-cookie|x-meow-token|x-update-token)\\s*[:=]\\s*[^\\r\\n]+");
+    private static final java.util.regex.Pattern KV_RE =
+            java.util.regex.Pattern.compile(
+                    "(?i)(\\b(?:access_token|refresh_token|id_token|token|api[_-]?key|apikey|secret|password|passwd|pwd|signature|sig|auth|key)\\b\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s&,;'\"<>]+)");
+    private static final java.util.regex.Pattern BEARER_RE =
+            java.util.regex.Pattern.compile("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]{8,}");
+    private static final java.util.regex.Pattern TOKEN_RE =
+            java.util.regex.Pattern.compile(
+                    "\\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{16,}|nvapi-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,})\\b");
+
+    /** 日志落盘/入环前的统一脱敏（与前端 utils/redact.ts 同规则，避免 token 进文件）。 */
+    public static String scrubSensitive(String input) {
+        if (input == null || input.isEmpty()) return input == null ? "" : input;
+        String s = input;
+        java.util.regex.Matcher um = URL_RE.matcher(s);
+        StringBuffer usb = new StringBuffer();
+        while (um.find()) {
+            String u = um.group();
+            String clean = u;
+            try {
+                java.util.regex.Matcher pm = URL_PARTS_RE.matcher(u);
+                if (pm.matches()) {
+                    clean = pm.group(1) + pm.group(3) + pm.group(4);
+                } else {
+                    int cut = u.indexOf('?');
+                    clean = cut >= 0 ? u.substring(0, cut) : u;
+                }
+            } catch (RuntimeException ignored) {
+                int cut = u.indexOf('?');
+                clean = cut >= 0 ? u.substring(0, cut) : u;
+            }
+            um.appendReplacement(usb, java.util.regex.Matcher.quoteReplacement(clean));
+        }
+        um.appendTail(usb);
+        s = usb.toString();
+        s = HEADER_RE.matcher(s).replaceAll("$1: ***");
+        s = KV_RE.matcher(s).replaceAll("$1***");
+        s = BEARER_RE.matcher(s).replaceAll("Bearer ***");
+        s = TOKEN_RE.matcher(s).replaceAll("***");
+        return s;
+    }
+
     public static void add(String level, String tag, String text) {
         if (text == null) return;
         String lv = level == null || level.isEmpty() ? "info" : level;
         if (rankOf(lv, 20) < minRank) return;
+        text = scrubSensitive(text);
         String norm = text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) + "…" : text;
         synchronized (RING) {
             long now = System.currentTimeMillis();

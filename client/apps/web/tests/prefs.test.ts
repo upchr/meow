@@ -344,3 +344,27 @@ describe('主题风格迁移（2026-11-09 移除 miuix）', () => {
     expect(getPrefs().themeStyle).toBe('nord')
   })
 })
+
+describe('损坏的 meow.prefs 容错', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    __resetPrefsCache()
+  })
+
+  it('二次编码成字符串时回落到默认值，而不是抛 TypeError', () => {
+    localStorage.setItem('meow.prefs', JSON.stringify(''))
+    __resetPrefsCache()
+    expect(() => getPrefs()).not.toThrow()
+    expect(getPrefs().themeStyle).toBe(DEFAULTS.themeStyle)
+    expect(getPrefs().wallpaperOpacity).toBe(DEFAULTS.wallpaperOpacity)
+  })
+
+  it('数组/数字/null 等非对象值也不会让启动崩溃', () => {
+    for (const bad of ['[]', '123', 'null', 'true']) {
+      localStorage.setItem('meow.prefs', bad)
+      __resetPrefsCache()
+      expect(() => getPrefs()).not.toThrow()
+      expect(getPrefs().themeStyle).toBe(DEFAULTS.themeStyle)
+    }
+  })
+})

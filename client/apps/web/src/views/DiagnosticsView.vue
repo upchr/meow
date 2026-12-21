@@ -11,17 +11,19 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { apiBase, getLastConfigImport } from '@/api'
+import { apiBase } from '@/api'
 import { listTraces, type TraceRecord } from '@/trace'
 import { meowDoctor, type DoctorCheck } from '@/ai/traceTools'
-import { readClientLogs, readEvents } from '@/api/logs'
-import { iosCopyText, iosSaveUrl } from '@/api/nativeBridge'
+import { iosCopyText } from '@/api/nativeBridge'
 import {
   buildDiagnosticSnapshot,
   envGroups,
   formatDiagnosticEnvText,
   type DiagnosticSnapshot,
 } from '@/utils/diagnosticEnv'
+import { exportDiagnosticsBundle } from '@/utils/diagnosticsExport'
+import { setAiPageContext } from '@/stores/aiContext'
+import { getUpdateHistory } from '@/stores/updateHistory'
 
 const router = useRouter()
 const route = useRoute()
@@ -263,195 +265,21 @@ async function loadMetrics(): Promise<void> {
 async function runDoctor(): Promise<void> {
   doctorBusy.value = true
   try {
+    // 体检口径唯一真源在 traceTools.meowDoctor（含源可用性 / dex2jvm / 熔断 / 时钟 / 网络画像）
     const r = await meowDoctor()
-    const base = (r.data?.checks || []) as DoctorCheck[]
-    // 源健康是本地口径（/api/sites + 上次导入的 dex2jvm 摘要），
-    // 后端 meowDoctor 不查这两个端点，所以在这里合并进同一张表。
-    checks.value = [...base, ...(await sourceHealthChecks())]
+    checks.value = ((r.data?.checks || []) as DoctorCheck[])
   } finally {
     doctorBusy.value = false
   }
 }
 
-/**
- * 「源健康」两项体检：站点可用性 + JVM 转换降级。
- *
- * <p>为什么必须加：2026-12-15 的 20623（初忆 kstore）源导入后 66 站全空，
- * 根因是 dex2jar 写坏了混淆类的常量池，坏类又是字符串解码器，被剔掉后
- * 40 多个站全 NoClassDefFoundError。这种"导入成功、站点全空"在旧体检里
- * 一路绿灯 —— 因为旧体检只问"后端活没活、网通不通"，不问"源还能不能用"。
- */
-async function sourceHealthChecks(): Promise<DoctorCheck[]> {
-  const out: DoctorCheck[] = []
-  type SiteRow = {
-    key?: string
-    name?: string
-    health?: { ok?: number; fail?: number; degraded?: boolean; disabled?: boolean; unsupported?: boolean }
-  }
-  try {
-    const r = await fetch(`${apiBase()}/api/sites`)
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    const j = (await r.json()) as { sites?: SiteRow[] }
-    const rows = j.sites || []
-    const degraded: string[] = []
-    const disabled: string[] = []
-    let unsupported = 0
-    let usable = 0
-    for (const s of rows) {
-      const h = s.health
-      const label = s.name || s.key || '?'
-      if (!h) {
-        // 从没跑过 = 视为未知，不算可用也不算坏（新鲜装的用户不该被红点吓到）
-        continue
-      }
-      if (h.disabled) disabled.push(label)
-      if (h.degraded) degraded.push(label)
-      if (h.unsupported) unsupported++
-      if ((h.ok || 0) > 0 && !h.disabled && !h.unsupported) usable++
-    }
-    if (!rows.length) {
-      out.push({ id: 'sites', title: '源可用性', ok: false, detail: '一个源都没有：先去设置页导入配置（或本机插件指向后端）' })
-    } else if (!usable && rows.length) {
-      out.push({
-        id: 'sites',
-        title: '源可用性',
-        ok: false,
-        detail: `${rows.length} 个源没有一个成功返回过内容${disabled.length ? `（${disabled.length} 个已停用）` : ''}，先看「运行日志」里的站点报错`,
-      })
-    } else {
-      out.push({
-        id: 'sites',
-        title: '源可用性',
-        ok: degraded.length === 0,
-        detail:
-          `${rows.length} 个源，${usable} 个正常` +
-          (degraded.length ? `，${degraded.length} 个降级（${degraded.slice(0, 3).join('、')}${degraded.length > 3 ? ' 等' : ''}）：连续失败被暂时跳过` : '') +
-          (disabled.length ? `，${disabled.length} 个已停用` : '') +
-          (unsupported ? `，${unsupported} 个不支持` : ''),
-      })
-    }
-  } catch (e) {
-    /*
-     * 读不到 ≠ 源有问题：自建/远端后端版本较旧时没有 /api/sites 或鉴权被拒，
-     * 这里给「未知」而不是红点，否则老后端用户一进体检就满屏异常。
-     */
-    out.push({ id: 'sites', title: '源可用性', ok: true, detail: `读不到源列表（后端版本可能较旧）：${e instanceof Error ? e.message : String(e)}` })
-  }
-
-  /*
-   * JVM 转换降级：removedClasses > 0 = d2j 剔过坏类。
-   * 现在坏类会被 DexStub 补上占位（XOR 解码器/守卫计数器按引用方反推），
-   * 所以剔了不等于挂；但它是"这个 jar 踩过 d2j 缺陷"的唯一痕迹，必须露出来，
-   * 否则下次换个源再挂，用户还是只能看到"站点全空"。
-   */
-  try {
-    const last = await getLastConfigImport()
-    const d = last?.dex2jvm
-    if (!d) {
-      out.push({ id: 'dex2jvm', title: 'JVM 转换', ok: true, detail: '还没有导入过 dex 包（或后端不支持 dex2jvm 摘要）' })
-    } else if (d.removedClasses && d.removedClasses > 0) {
-      out.push({
-        id: 'dex2jvm',
-        title: 'JVM 转换',
-        ok: true,
-        detail: `本次导入有 ${d.removedClasses} 个类 d2j 转坏，已用占位实现补回（XOR 解码器/守卫计数按调用方反推）；若这批站点仍打不开，先在「运行日志」搜 NoClassDefFoundError`,
-      })
-    } else if (d.partial || d.failed) {
-      out.push({ id: 'dex2jvm', title: 'JVM 转换', ok: false, detail: `转换不完整（partial=${d.partial || 0} failed=${d.failed || 0}）${d.lastError ? `：${d.lastError}` : ''}` })
-    } else {
-      out.push({ id: 'dex2jvm', title: 'JVM 转换', ok: true, detail: `上次导入转换正常（converted=${d.converted || 0}，无坏类）` })
-    }
-  } catch {
-    out.push({ id: 'dex2jvm', title: 'JVM 转换', ok: true, detail: '读不到导入摘要（不影响其它体检项）' })
-  }
-  return out
-}
-
-/** 诊断包下载：带写令牌（自部署设了 authToken 时 GET 也要带）。 */
-/** 诊断包里的 URL 去掉 query（可能有 token），只留 origin+path。 */
-function redactText(s: string): string {
-  return String(s || '').replace(/https?:\/\/[^\s"'<>]+/g, (u) => {
-    try {
-      const x = new URL(u)
-      return x.origin + x.pathname
-    } catch {
-      return u.split('?')[0]
-    }
-  })
-}
-
-/** 前端现场：客户端事件、网络失败、原生网关状态/崩溃记录。 */
-function clientSnapshot(): Record<string, unknown> {
-  const events = [...readClientLogs(), ...readEvents()]
-    .sort((a, b) => a.at - b.at)
-    .slice(-300)
-    .map((e) => ({
-      at: e.at,
-      level: e.level,
-      tag: e.tag,
-      text: redactText(String(e.text || '')).slice(0, 800),
-    }))
-  let native: Record<string, unknown> | null = null
-  try {
-    const tv = (window as unknown as {
-      meowTv?: { connState?: () => string; crashLog?: () => string }
-    }).meowTv
-    const raw = tv?.connState?.()
-    native = {
-      conn: raw ? JSON.parse(raw) : null,
-      crash: redactText(String(tv?.crashLog?.() || '')).slice(0, 4000),
-    }
-  } catch {
-    native = null
-  }
-  // 运行环境诊断是客户端与后端环境的联合摘要；snapshot 内地址已脱敏、不含 token。
-  const env = envSnapshot.value
-  return {
-    generatedAt: Date.now(),
-    route: location.hash,
-    events,
-    native,
-    env: env ? { ...env, envText: formatDiagnosticEnvText(env) } : null,
-  }
-}
-
-/**
- * 诊断包下载：先把客户端现场 POST 给后端，再取 zip（包内含 client.json）。
- *
- * <p><b>iOS 必须走原生</b>：WKWebView 默认不支持 `<a download>`，blob URL 点击
- * 完全没反应（这也是「导出按钮点了没反应」的根因之一）。壳里用
- * {@code meowIos.saveUrl} 交给 URLSession 下载并弹分享面板。
- */
+/** 诊断包下载：先把客户端现场 POST 给后端，再取 zip（包内含 client.json）。 */
 async function downloadBundle(): Promise<void> {
   bundleMsg.value = ''
   try {
     if (!envSnapshot.value) await loadEnv()
-    const token = localStorage.getItem('meow.authToken') || ''
-    const headers: Record<string, string> = {}
-    if (token) headers['X-Meow-Token'] = token
-    try {
-      await fetch(`${apiBase()}/api/diagnostics/client`, {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify(clientSnapshot()),
-      })
-    } catch {
-      /* 旧后端没有这个端点：仍然下载服务端部分 */
-    }
-    if (iosSaveUrl(`${apiBase()}/api/diagnostics/bundle`, 'meow-diagnostics.zip', headers)) {
-      bundleMsg.value = '已交给系统下载，完成后可存到「文件」或用其它 App 打开。'
-      return
-    }
-    const r = await fetch(`${apiBase()}/api/diagnostics/bundle`, { headers })
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    const blob = await r.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'meow-diagnostics.zip'
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(url), 5000)
-    bundleMsg.value = '已开始下载。'
+    const r = await exportDiagnosticsBundle(envSnapshot.value)
+    bundleMsg.value = r.message
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     error.value = msg
@@ -869,6 +697,49 @@ async function copyDoctor(): Promise<void> {
     ? `已复制 ${checks.value.length} 项`
     : '复制失败，请到「运行日志」页导出'
 }
+
+/**
+ * 把当前诊断现场（页签结论/体检/环境/网络/熔断）塞给 AI 面板，
+ * 让模型不必从零再跑一遍工具就能开始判断；有模型时直接提交问题。
+ */
+function recentUpdateHistory() {
+  return getUpdateHistory().slice(-5).reverse()
+}
+
+function askAiWithContext(): void {
+  const lines: string[] = [`当前页签：${TAB_LABELS[tab.value]}`]
+  if (summary.value) lines.push(`一键排查结论：${summary.value}`)
+  if (envText.value) lines.push(`本机环境：\n${envText.value}`)
+  if (checks.value.length) {
+    const bad = checks.value.filter((c) => !c.ok)
+    lines.push(
+      `体检（共 ${checks.value.length} 项，异常 ${bad.length} 项）：\n` +
+        checks.value
+          .map((c) => `${c.ok ? '[OK]' : '[异常]'} ${c.title}：${c.detail}`)
+          .join('\n'),
+    )
+  } else {
+    lines.push('体检尚未运行（用户可先点重新体检）。')
+  }
+  if (traces.value.length) lines.push(`链路结论：${traceConclusion.value}`)
+  if (netInfo.value || netProbes.value.length) lines.push(`网络结论：${netConclusion.value}`)
+  if (guardState.value?.blocked) lines.push(`加密源熔断：${guardState.value.blocked} 个源被暂停`)
+  setAiPageContext({
+    page: '诊断中心',
+    tab: TAB_LABELS[tab.value],
+    summary: lines.join('\n\n'),
+  })
+  const w = window as unknown as {
+    __meowAiAsk?: (text?: string, autoSubmit?: boolean) => boolean
+  }
+  const asked = w.__meowAiAsk?.(
+    '请根据我当前诊断中心的现场，判断问题在哪、下一步怎么处理；需要写操作先给我确认卡。',
+    true,
+  )
+  if (!asked) {
+    void router.push('/ai')
+  }
+}
 </script>
 
 <template>
@@ -889,6 +760,13 @@ async function copyDoctor(): Promise<void> {
           @click="checkAll"
         >
           {{ checkAllBusy ? '排查中…' : '一键排查' }}
+        </button>
+        <button
+          class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover"
+          title="把当前页签的结论、体检与环境发到 AI 面板"
+          @click="askAiWithContext"
+        >
+          让 AI 看当前现场
         </button>
         <button
           class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover"
@@ -1360,6 +1238,19 @@ async function copyDoctor(): Promise<void> {
       <p class="mt-1 text-[11px] text-ink-3">
         链路只保留 stage/耗时/失败码/源 key，URL 只留 host，片名只留 hash；token 与完整媒体地址不会进包。
       </p>
+      <div v-if="recentUpdateHistory().length" class="mt-2 rounded-md border border-line bg-field/30 px-2.5 py-2 text-[11px]">
+        <div class="mb-1 text-ink-2">最近更新 / 安装记录</div>
+        <div
+          v-for="h in recentUpdateHistory()"
+          :key="h.id"
+          class="flex flex-wrap gap-x-2 py-0.5"
+          :class="h.level === 'error' ? 'text-hot' : 'text-ink-3'"
+        >
+          <span>{{ clock(h.at) }}</span>
+          <span>{{ h.kind === 'installer' ? '安装器' : '更新' }}</span>
+          <span class="min-w-0 flex-1 break-all">{{ h.detail }}</span>
+        </div>
+      </div>
       <button
         class="mt-3 rounded-md bg-accent px-3 py-1.5 text-[12px] text-on-accent"
         @click="downloadBundle"

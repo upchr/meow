@@ -426,7 +426,9 @@ describe('诊断中心落点与单一数据源', () => {
     expect(diag).toContain('复制环境信息')
     expect(diag).toContain('buildDiagnosticSnapshot')
     expect(diag).toContain('formatDiagnosticEnvText')
-    expect(diag).toContain('env: env ? { ...env, envText: formatDiagnosticEnvText(env) } : null')
+    expect(diag).toContain('exportDiagnosticsBundle')
+    const diagExport = readFileSync(join(ROOT, 'src/utils/diagnosticsExport.ts'), 'utf8')
+    expect(diagExport).toContain('env: env ? { ...env, envText: formatDiagnosticEnvText(env) } : null')
   })
 
   it('iOS 复制诊断复用同一份环境快照', () => {

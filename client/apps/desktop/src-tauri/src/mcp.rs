@@ -546,7 +546,7 @@ fn tool_defs() -> Vec<Value> {
         ),
         meow_tool_def(
             "meow_logs",
-            "查后端日志（2000 条环形缓冲）。用户问“刚才报什么错/为什么失败/后端怎么了”，或 meow_diagnose 的结论不够、需要按级别/模块/时间窗确认时用它。条件由你决定：拿不准就先不带条件取 50 条看全局，再按需收窄。",
+            "统一日志查询：默认合并后端日志 + 客户端/壳日志（TV process.log/crash.log、PC shell.log、插件 stderr、更新器/安装器/插件安装器事件）。用户问“刚才报什么错/为什么失败/更新或插件安装失败/后端怎么了”，或 meow_diagnose 的结论不够、需要按级别/模块/时间窗确认时用它。条件由你决定：拿不准就先不带条件取 50 条看全局，再按需收窄。",
             json!({
                 "type": "object",
                 "properties": {
@@ -558,7 +558,8 @@ fn tool_defs() -> Vec<Value> {
                     "tag": {"type": "string", "description": "模块标签，精确匹配；可用值见 meow_state 的 logTags"},
                     "keyword": {"type": "string", "description": "关键词，匹配正文或标签，不区分大小写"},
                     "minutes": {"type": "integer", "description": "只看最近多少分钟"},
-                    "limit": {"type": "integer", "description": "最多返回多少条（默认 50，上限 500），取最新的"}
+                    "limit": {"type": "integer", "description": "最多返回多少条（默认 50，上限 500），取最新的"},
+                    "source": {"type": "string", "description": "all（默认，合并后端+客户端/壳）/ ring / file（后端落盘含重启前）/ client（仅客户端与壳日志）"}
                 }
             }),
         ),
@@ -641,8 +642,34 @@ fn tool_defs() -> Vec<Value> {
         ),
         meow_tool_def(
             "meow_doctor",
-            "体检：后端/请求池/内存/源健康/脚本运行时/转码/弹幕能力/日志/链路，一次给出每项 pass/fail。",
+            "体检：后端/请求池/内存/源可用性/JVM转换/脚本运行时/转码/弹幕能力/日志/链路/时钟偏差/加密源熔断/网络画像，一次给出每项 pass/fail。",
             json!({"type": "object", "properties": {}}),
+        ),
+        meow_tool_def(
+            "meow_network",
+            "查网络：读取后端代理/DNS/播放是否走代理与最近策略拦截次数；probe=1 时额外做 DNS/出网探测（较慢）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "probe": {"type": "string", "description": "传 1 时额外做 DNS/出网探测（较慢）"}
+                }
+            }),
+        ),
+        meow_tool_def(
+            "meow_update",
+            "查更新与插件状态：应用/模块/Python/载荷/插件/fpk 当前版本、是否有新版本、检查错误与安装阶段（只读）。",
+            json!({"type": "object", "properties": {}}),
+        ),
+        meow_tool_def(
+            "meow_docs",
+            "查官方指南主题：按关键词或主题 id 返回标题、说明与文档链接（只读本地主题表）。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "关键词，如 飞牛/转码/在线更新"},
+                    "id": {"type": "string", "description": "主题 id（可选）"}
+                }
+            }),
         ),
     ]
 }
@@ -828,7 +855,7 @@ fn call_tool(name: &str, args: &Value, state: &Arc<McpState>) -> Result<String, 
         // 而不是被一个 starts_with("meow_") 通配掉（那样打错工具名不会提示）。
         "meow_state" | "meow_logs" | "meow_diagnose" | "meow_search" | "meow_play"
         | "meow_sources" | "meow_library" | "meow_live" | "meow_danmaku" | "meow_cache"
-        | "meow_trace" | "meow_doctor" => {
+        | "meow_trace" | "meow_doctor" | "meow_network" | "meow_update" | "meow_docs" => {
             call_meow_tool(name, args, state)
         }
         _ => Err(format!("未知工具: {name}")),

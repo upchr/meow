@@ -150,3 +150,12 @@ export async function clearGuardBreaker(site: string): Promise<boolean> {
   })
   return !!j.cleared
 }
+
+/** 解禁全部加密源熔断（后端同时清零崩溃计数）。 */
+export async function clearGuardBreakerAll(): Promise<GuardBreakerState> {
+  const j = await request<{ state?: GuardBreakerState }>('/api/debug/guard-breaker', {
+    method: 'POST',
+    body: { all: true },
+  })
+  return j.state || { sites: [], blocked: 0, retryAfterMs: 0, lastCrash: null }
+}

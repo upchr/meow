@@ -69,6 +69,41 @@ export const COMMANDS: CommandSpec[] = [
     example: '/日志 warn',
   },
   {
+    name: '环境',
+    aliases: ['env', 'info'],
+    argHint: '',
+    desc: '查看当前端型、部署方式、版本、插件与时钟偏差',
+    example: '/环境',
+  },
+  {
+    name: '网络',
+    aliases: ['net'],
+    argHint: '[探测]',
+    desc: '查代理/DNS/播放网络画像；加「探测」会做 DNS 与出网探测',
+    example: '/网络 探测',
+  },
+  {
+    name: '体检',
+    aliases: ['check', 'health'],
+    argHint: '',
+    desc: '跑一遍体检：源/运行时/转码/链路/时钟/熔断/网络',
+    example: '/体检',
+  },
+  {
+    name: '更新',
+    aliases: ['update'],
+    argHint: '',
+    desc: '查看应用/模块/插件/fpk 当前版本与更新状态',
+    example: '/更新',
+  },
+  {
+    name: '诊断包',
+    aliases: ['pack', 'export'],
+    argHint: '',
+    desc: '导出诊断包（环境 + 脱敏日志），无需模型',
+    example: '/诊断包',
+  },
+  {
     name: '指南',
     aliases: ['guide', '使用指南'],
     argHint: '[关键词]',
@@ -108,6 +143,9 @@ export const TOOL_LABEL: Record<string, string> = {
   meow_live: '直播',
   meow_trace: '链路',
   meow_doctor: '体检',
+  meow_network: '网络',
+  meow_update: '更新状态',
+  meow_docs: '指南',
   meow_act: '执行动作',
 }
 

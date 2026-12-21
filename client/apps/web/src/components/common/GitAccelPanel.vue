@@ -21,6 +21,7 @@ import {
 import { getPrefs, savePrefs } from '@/stores/prefs'
 import { tvInputDelegate } from '@/api/nativeBridge'
 import { getUpdateToken, setUpdateToken } from '@/api/appUpdate'
+import { showToast } from '@/stores/toast'
 
 const props = withDefaults(defineProps<{ showToken?: boolean }>(), { showToken: true })
 
@@ -66,20 +67,14 @@ function persist(showMsg = true): void {
   Object.assign(accel, next)
   savePrefs({ gitAccel: next })
   syncNative()
-  if (showMsg) {
-    msg.value = '已保存'
-    window.setTimeout(() => {
-      if (msg.value === '已保存') msg.value = ''
-    }, 1500)
-  }
+  if (showMsg) showToast('已保存')
 }
 
 function saveToken(): void {
-  setUpdateToken(tokenInput.value)
-  msg.value = '令牌已保存'
-  window.setTimeout(() => {
-    if (msg.value === '令牌已保存') msg.value = ''
-  }, 1500)
+  const next = tokenInput.value.trim()
+  if (next === (getUpdateToken() || '').trim()) return
+  setUpdateToken(next)
+  showToast('已保存')
 }
 
 function addCustom(): void {
@@ -208,6 +203,7 @@ onMounted(() => {
         spellcheck="false"
         autocomplete="off"
         @change="saveToken()"
+        @keyup.enter="saveToken()"
       />
     </div>
     <p v-if="props.showToken" class="mt-1 text-[11px] text-ink-3">

@@ -40,6 +40,9 @@ public class ModuleInstallReceiver extends BroadcastReceiver {
              */
             if (RuntimeModuleHost.PYTHON_PACKAGE.equals(pkg)) {
                 final Context pyApp = ctx.getApplicationContext();
+                com.meow.tv.ProcessLog.append(pyApp, removed && !replacing ? "warn" : "info",
+                        "installer", "Python 运行时模块 " + intent.getAction()
+                                + (replacing ? "（替换升级）" : ""));
                 if (removed && !replacing) {
                     // 真正卸载：只停服务，不再拉活（否则会把已卸载模块的旧进程留在后台）
                     pyApp.stopService(new Intent(pyApp, PythonService.class));
@@ -53,15 +56,19 @@ public class ModuleInstallReceiver extends BroadcastReceiver {
                         com.meow.tv.GatewayServer.startPythonRuntime(pyApp);
                     } catch (Throwable t) {
                         android.util.Log.w("MeowPy", "restart after install failed: " + t);
+                        com.meow.tv.ProcessLog.append(pyApp, "error", "installer",
+                                "Python 运行时重启失败：" + t);
                     }
                 }, 1500);
                 return;
             }
 
             if (!RuntimeModuleHost.NODE_PACKAGE.equals(pkg)) return;
-            android.util.Log.i("MeowNode", "module " + intent.getAction() + ", restarting :node");
-
             final Context app = ctx.getApplicationContext();
+            com.meow.tv.ProcessLog.append(app, removed && !replacing ? "warn" : "info",
+                    "installer", "Node 运行时模块 " + intent.getAction()
+                            + (replacing ? "（替换升级）" : ""));
+            android.util.Log.i("MeowNode", "module " + intent.getAction() + ", restarting :node");
             /*
              * 必须先解绑：主进程持有 :node 的绑定（保活用），而「有客户端绑定」的
              * Service 对 stopService 免疫 —— 不解绑就停不掉，下面的 startService

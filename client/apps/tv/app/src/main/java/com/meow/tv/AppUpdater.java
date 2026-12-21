@@ -147,6 +147,15 @@ public final class AppUpdater {
         usedIndex = -1;
     }
 
+    /** 把更新器的关键阶段/失败写进跨进程 process.log，日志页与 meow_logs 统一可见。 */
+    private static void log(Activity a, String level, String msg) {
+        try {
+            if (a != null) ProcessLog.append(a.getApplicationContext(), level, "update", msg);
+        } catch (Throwable ignored) {
+            // 日志失败不影响更新
+        }
+    }
+
     /**
      * 读清单文本（供 JS parse）。
      *
@@ -385,12 +394,14 @@ public final class AppUpdater {
         busy = true;
         state = "downloading";
         message = "下载中 0%";
+        log(a, "info", "开始下载更新包 " + (fileName == null ? "" : fileName) + "（候选 " + urls.length + " 条）");
 
         final File dir = new File(a.getCacheDir(), "updates");
         if (!dir.isDirectory() && !dir.mkdirs()) {
             busy = false;
             state = "failed";
             message = "无法创建缓存目录";
+            log(a, "error", "无法创建更新缓存目录");
             return message;
         }
         // 文件名只用 basename 并过滤可疑字符：清单来自网络，
@@ -408,6 +419,7 @@ public final class AppUpdater {
                     state = "cancelled";
                     message = "已取消";
                     busy = false;
+                    ProcessLog.append(a.getApplicationContext(), "info", "update", "更新下载已取消");
                     return;
                 }
                 if (i > 0) {
@@ -426,6 +438,8 @@ public final class AppUpdater {
                 String probeErr = probe(fUrls[i].trim(), fToken);
                 if (probeErr != null) {
                     android.util.Log.w("MeowUpd", "probe failed: " + probeErr);
+                    ProcessLog.append(a.getApplicationContext(), "warn", "update",
+                            "更新线路不可达 #" + (i + 1) + "：" + probeErr);
                     lastErr = "线路不可达（" + probeErr + "）";
                     continue;
                 }
@@ -436,6 +450,9 @@ public final class AppUpdater {
                     state = "ready";
                     android.util.Log.i("MeowUpd", "ready " + apk.getName()
                             + " " + apk.length() + "B via #" + i);
+                    ProcessLog.append(a.getApplicationContext(), "info", "update",
+                            "更新包下载完成并通过校验 " + apk.getName() + "（线路 #" + (i + 1) + "，"
+                                    + apk.length() + "B）");
                     percent.set(100);
                     message = "下载完成，校验通过";
                     busy = false;
@@ -445,19 +462,26 @@ public final class AppUpdater {
                     state = "cancelled";
                     message = "已取消";
                     busy = false;
+                    ProcessLog.append(a.getApplicationContext(), "info", "update", "更新下载已取消");
                     return;
                 }
                 // 校验失败是内容问题：换线路没有意义，而且可能意味着被投毒
                 if (r.contains("校验失败")) {
                     //noinspection ResultOfMethodCallIgnored
                     apk.delete();
+                    ProcessLog.append(a.getApplicationContext(), "error", "update",
+                            "更新包校验失败：" + r);
                     fail(r);
                     return;
                 }
                 lastErr = r;
+                ProcessLog.append(a.getApplicationContext(), "warn", "update",
+                        "更新线路 #" + (i + 1) + " 下载失败：" + r);
             }
             //noinspection ResultOfMethodCallIgnored
             apk.delete();
+            ProcessLog.append(a.getApplicationContext(), "error", "update",
+                    "更新下载失败：" + lastErr + "（已尝试 " + fUrls.length + " 个地址）");
             fail(lastErr + "（已尝试 " + fUrls.length + " 个地址）");
         }, "app-update").start();
         return "已开始下载";
@@ -612,11 +636,15 @@ public final class AppUpdater {
             android.content.pm.ResolveInfo ri =
                     a.getPackageManager().resolveActivity(it, 0);
             if (ri == null) {
+                log(a, "error", "没有可用的系统安装器，安装包保留在 " + apk.getName());
                 return "没有可用的安装器；安装包已保存到 " + apk.getAbsolutePath();
             }
             a.startActivity(it);
+            log(a, "info", "已拉起系统安装器：" + apk.getName());
             return "ok";
         } catch (Throwable t) {
+            log(a, "error", "拉起安装器失败：" + t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）"));
             return "安装失败：" + t.getClass().getSimpleName()
                     + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）");
         }

@@ -69,6 +69,62 @@ export const GUIDE_TOPICS: GuideTopic[] = [
     path: '/guide/faq',
     keywords: ['faq', '常见', '问题', '为什么', '失败', '错误', '报错'],
   },
+  {
+    id: 'pc',
+    title: 'Windows / macOS PC',
+    desc: 'PC 端安装、本机插件、托盘与在线更新；卡住先看诊断中心。',
+    path: '/guide/pc',
+    keywords: ['pc', 'windows', 'macos', 'mac', '电脑', '桌面', '托盘', 'dmg', 'exe'],
+  },
+  {
+    id: 'tv',
+    title: 'TV / 机顶盒',
+    desc: 'Android TV 安装、遥控器操作与手机扫码推送设置。',
+    path: '/guide/tv',
+    keywords: ['tv', '电视', '盒子', '遥控器', '扫码', 'apk'],
+  },
+  {
+    id: 'ios',
+    title: 'iOS 安装与更新',
+    desc: 'iPhone / iPad 安装、签名更新与常见问题。',
+    path: '/guide/ios',
+    keywords: ['ios', 'iphone', 'ipad', 'ipa', '苹果'],
+  },
+  {
+    id: 'fnos',
+    title: '飞牛 fnOS fpk',
+    desc: '飞牛 NAS 的 fpk 安装、升级与独立使用/配合 TV 的注意事项。',
+    path: '/guide/fnos',
+    keywords: ['飞牛', 'fnos', 'fpk', 'nas'],
+  },
+  {
+    id: 'plugins',
+    title: '本机插件',
+    desc: 'PC / TV 本机插件的安装、适配与在线更新。',
+    path: '/guide/plugins',
+    keywords: ['插件', 'plugin', '本机插件', 'mcp', '运行时'],
+  },
+  {
+    id: 'web-docker',
+    title: '纯 Web / Docker',
+    desc: '用浏览器访问或 Docker 部署后端，以及自建地址配置。',
+    path: '/guide/web-docker',
+    keywords: ['web', 'docker', '浏览器', '服务端', '自建', '端口'],
+  },
+  {
+    id: 'network',
+    title: '网络与加速',
+    desc: '代理、DNS、GitHub 加速与播放网络排查。',
+    path: '/guide/network',
+    keywords: ['网络', '代理', 'dns', '加速', 'github', '连不上', '超时'],
+  },
+  {
+    id: 'upgrade',
+    title: '在线更新与失败处理',
+    desc: '应用/插件更新、检查更新失败与版本说明。',
+    path: '/guide/upgrade',
+    keywords: ['在线更新', '更新失败', '升级', '版本', '检查更新'],
+  },
 ]
 
 /** 按关键词找主题：先精确命中关键词，再退回标题/描述包含。 */

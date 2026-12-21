@@ -19,12 +19,16 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   meowCacheStart,
   meowDiagnose,
+  meowDoctor,
   meowLogs,
+  meowNetwork,
   meowPlay,
   meowSearch,
+  meowUpdate,
   type CachePlan,
   type SearchHit,
 } from '@/ai/tools'
+import { buildDiagnosticSnapshot, formatDiagnosticEnvText } from '@/utils/diagnosticEnv'
 import { activeTrace, sessionState } from '@/trace'
 import {
   COMMANDS,
@@ -38,11 +42,15 @@ import {
 } from '@/ai/commands'
 import { CAUSE_LABEL } from '@/ai/diagnose'
 import { GUIDE_BASE, GUIDE_TOPICS, findGuideTopic } from '@/help/guideTopics'
+import { FAQ_CARDS, faqCardUrl, formatFaqCard, searchFaqCards } from '@/help/faqCards'
 import { llmConfig, llmReady } from '@/ai/llm'
 import { MAX_ROUNDS, orchestrate } from '@/ai/orchestrate'
 import { classifyIntent, extractTitle } from '@/ai/intent'
 import PosterImage from '@/components/common/PosterImage.vue'
 import { startBatchCache } from '@/api/library'
+import { iosSaveText } from '@/api/nativeBridge'
+import { exportDiagnosticsBundle } from '@/utils/diagnosticsExport'
+import { formatAiPageContext } from '@/stores/aiContext'
 import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
@@ -195,7 +203,7 @@ function onInputKeydown(e: KeyboardEvent) {
  * 组件内 ref 各自一份 —— 点「全屏」只是路由跳转，新实例从空对话开始。
  * 提到模块级之后两个界面共享同一份 msgs，视觉上就是同一个会话换了个壳。
  */
-import type { ChatMsg } from '@/stores/aiChat'
+import type { ActConfirm, ChatMsg } from '@/stores/aiChat'
 import { runAction } from '@/actions/registry'
 import {
   aiMsgs as msgs,
@@ -206,6 +214,7 @@ import {
   pushAiMsg,
   patchAiMsg,
   clearAiMsgs,
+  exportAiChatMarkdown,
 } from '@/stores/aiChat'
 
 const listEl = ref<HTMLElement>()
@@ -272,10 +281,36 @@ function dismissCache(m: ChatMsg) {
 // confirm 级动作（重置源健康/清搜索缓存）由用户点确认才执行。
 // 执行走 registry 的 approved 通道，审计日志由 registry 统一写（tag=ai）。
 
-async function confirmAct(m: ChatMsg) {
-  const c = m.actConfirm
-  if (!c || aiActBusy.value !== null) return
-  aiActBusy.value = m.id
+function actDoneKey(m: ChatMsg, c: ActConfirm): string {
+  return `${m.id}:${c.id}:${JSON.stringify(c.args || {})}`
+}
+function actBusyKey(m: ChatMsg, c: ActConfirm): string {
+  return `${m.id}:${c.id}`
+}
+
+/** 某条 AI 消息下所有动作结果（卡片收掉后仍要保留「已执行/已取消/执行失败」） */
+function actDoneForMsg(m: ChatMsg): string[] {
+  const prefix = `${m.id}:`
+  return Object.entries(aiActDone.value)
+    .filter(([k]) => k.startsWith(prefix))
+    .map(([, v]) => v)
+}
+
+/** 从待确认列表里移除一项；首项移除时把队列里的下一项提上来。 */
+function removeAct(m: ChatMsg, c: ActConfirm) {
+  if (m.actConfirm === c) {
+    const queue = m.actQueue || []
+    patchMsg(m.id, { actConfirm: queue[0], actQueue: queue.slice(1) })
+  } else {
+    patchMsg(m.id, { actQueue: (m.actQueue || []).filter((x) => x !== c) })
+  }
+}
+
+async function confirmAct(m: ChatMsg, c: ActConfirm | undefined = m.actConfirm) {
+  if (!c) return
+  const busyKey = actBusyKey(m, c)
+  if (aiActBusy.value !== null) return
+  aiActBusy.value = busyKey
   try {
     const out = await runAction(c.id, c.args || {}, { approved: true })
     const tail =
@@ -286,18 +321,65 @@ async function confirmAct(m: ChatMsg) {
           : ''
     aiActDone.value = {
       ...aiActDone.value,
-      [m.id]: out.ok ? `已执行：${out.detail}${tail}` : `执行失败：${out.detail}`,
+      [actDoneKey(m, c)]: out.ok ? `已执行：${out.detail}${tail}` : `执行失败：${out.detail}`,
     }
     // 动作已执行，卡片收掉，避免重复点
-    patchMsg(m.id, { actConfirm: undefined })
+    removeAct(m, c)
   } catch (e) {
     aiActDone.value = {
       ...aiActDone.value,
-      [m.id]: e instanceof Error ? e.message : String(e),
+      [actDoneKey(m, c)]: e instanceof Error ? e.message : String(e),
     }
   } finally {
     aiActBusy.value = null
   }
+}
+
+/** 用户取消某个待确认动作：不执行，只把卡片收掉并留一条可见记录。 */
+function dismissAct(m: ChatMsg, c: ActConfirm | undefined = m.actConfirm) {
+  if (!c || aiActBusy.value !== null) return
+  aiActDone.value = { ...aiActDone.value, [actDoneKey(m, c)]: '已取消，未执行。' }
+  removeAct(m, c)
+}
+
+/** 从编排结果里提取所有待确认动作（同动作同参数去重，避免模型重复发起）。 */
+function extractConfirmActions(calls: Array<{ tool: string; data?: unknown }>): ActConfirm[] {
+  const out: ActConfirm[] = []
+  const seen = new Set<string>()
+  for (const call of calls) {
+    if (call.tool !== 'meow_act') continue
+    const wrapped = call.data as
+      | {
+          needsConfirm?: boolean
+          data?: { id?: string; title?: string; args?: Record<string, unknown>; desc?: string; duplicate?: boolean }
+        }
+      | undefined
+    if (!wrapped?.needsConfirm || !wrapped.data?.id) continue
+    const d = wrapped.data
+    const rawId = d.id
+    if (!rawId) continue
+    const aid: string = rawId
+    const key = `${aid}:${JSON.stringify(d.args || {})}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      id: aid,
+      title: d.title || aid,
+      args: d.args,
+      desc: d.desc,
+      duplicate: d.duplicate,
+    })
+  }
+  return out
+}
+
+/** 确认卡里的参数摘要（如 site=xxx），只展示有值的项 */
+function actArgsText(args?: Record<string, unknown>): string {
+  if (!args) return ''
+  return Object.entries(args)
+    .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(([k, v]) => `${k}=${String(v).slice(0, 80)}`)
+    .join(' · ')
 }
 
 /** 喂给模型的历史：只取成功完成的 AI 回答，失败/规则路径的不算 */
@@ -576,6 +658,24 @@ function clearChat() {
   trace.value = []
   errMsg.value = ''
   step.value = ''
+}
+
+/** 导出当前对话为 Markdown（不含 API Key / 待确认动作）；iOS 走原生保存，其余下载。 */
+function exportChat() {
+  const md = exportAiChatMarkdown()
+  const name = `meow-ai-chat-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.md`
+  try {
+    if (iosSaveText(name, md)) return
+  } catch {
+    /* 非 iOS */
+  }
+  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -865,11 +965,14 @@ async function runCommand(cmd: ParsedCommand, msgId: number): Promise<void> {
       patchMsg(msgId, { text: '', error: r.error || '读不到日志。', trace: ['日志'] })
       return
     }
-    const { items, matched, scanned, availableTags } = r.data
+    const { items, matched, scanned, availableTags, sources, backendError, dropped } = r.data
     if (!items.length) {
       patchMsg(msgId, {
-        text: `没有匹配的日志（扫描 ${scanned} 条）。可用模块：${availableTags?.join('、') || '无'}。`,
+        text:
+          `没有匹配的日志（扫描 ${scanned} 条）。可用模块：${availableTags?.join('、') || '无'}。` +
+          (backendError ? `\n后端日志不可用：${backendError}` : ''),
         trace: ['日志'],
+        logFilter: { tag: args.tag, keyword: args.keyword },
       })
       return
     }
@@ -877,10 +980,89 @@ async function runCommand(cmd: ParsedCommand, msgId: number): Promise<void> {
     const lines = items
       .slice(-5)
       .map((e) => `[${e.level}] ${e.tag ? `${e.tag} · ` : ''}${e.text.slice(0, 100)}`)
+    const sourceNote = sources
+      ? `；来源：后端 ${sources.server} / 客户端与壳 ${sources.client}`
+      : ''
+    const dropNote = dropped ? `；另有 ${dropped} 条已被挤掉` : ''
+    const errNote = backendError ? `\n后端日志不可用：${backendError}` : ''
+    const text = items.length
+      ? `${items.length} 条（匹配 ${matched} / 扫描 ${scanned}${sourceNote}${dropNote}）\n${lines.join('\n')}${errNote}`
+      : `没有匹配的日志（扫描 ${scanned} 条）。可用模块：${availableTags?.join('、') || '无'}。${errNote}`
     patchMsg(msgId, {
-      text: `${items.length} 条（匹配 ${matched} / 扫描 ${scanned}）\n${lines.join('\n')}`,
+      text,
       trace: ['日志'],
+      logFilter: { tag: args.tag, keyword: args.keyword },
     })
+    return
+  }
+
+  // ---------------------------------------------------------------- 环境 / 网络 / 体检 / 更新
+  if (spec.name === '环境') {
+    step.value = '正在读取本机与后端环境…'
+    const snap = await buildDiagnosticSnapshot().catch(() => null)
+    step.value = ''
+    if (!snap) {
+      patchMsg(msgId, { text: '', error: '读取环境失败：后端不可达或采集异常。', trace: ['建立上下文'] })
+      return
+    }
+    patchMsg(msgId, { text: formatDiagnosticEnvText(snap).slice(0, 1200), trace: ['建立上下文'] })
+    return
+  }
+  if (spec.name === '网络') {
+    step.value = '正在检查网络…'
+    const r = await meowNetwork({ probe: /探测|probe|1/i.test(arg) })
+    step.value = ''
+    patchMsg(msgId, {
+      text: r.ok ? r.summary || '网络状态未知' : '',
+      error: r.ok ? undefined : r.error || '网络状态读取失败',
+      trace: ['网络'],
+    })
+    return
+  }
+  if (spec.name === '体检') {
+    step.value = '正在体检…'
+    const r = await meowDoctor()
+    step.value = ''
+    if (!r.ok || !r.data) {
+      patchMsg(msgId, { text: '', error: r.error || '体检失败。', trace: ['体检'] })
+      return
+    }
+    const checks = r.data.checks || []
+    const bad = checks.filter((c) => !c.ok)
+    const lines = (bad.length ? bad : checks)
+      .slice(0, 8)
+      .map((c) => `${c.ok ? '[OK]' : '[异常]'} ${c.title}：${c.detail}`)
+    patchMsg(msgId, {
+      text: `${r.summary || `体检 ${checks.length} 项`}\n${lines.join('\n')}${bad.length ? '\n完整结果可在诊断中心 → 体检查看。' : ''}`,
+      trace: ['体检'],
+    })
+    return
+  }
+  if (spec.name === '更新') {
+    step.value = '正在读取更新状态…'
+    const r = await meowUpdate()
+    step.value = ''
+    patchMsg(msgId, {
+      text: r.ok ? r.summary || '更新状态未知' : '',
+      error: r.ok ? undefined : r.error || '读取更新状态失败',
+      trace: ['更新状态'],
+    })
+    return
+  }
+  if (spec.name === '诊断包') {
+    step.value = '正在收集环境并导出诊断包…'
+    try {
+      const r = await exportDiagnosticsBundle()
+      step.value = ''
+      patchMsg(msgId, { text: r.message, trace: ['诊断包'] })
+    } catch (e) {
+      step.value = ''
+      patchMsg(msgId, {
+        text: '',
+        error: `导出诊断包失败：${e instanceof Error ? e.message : String(e)}`,
+        trace: ['诊断包'],
+      })
+    }
     return
   }
 
@@ -891,6 +1073,14 @@ async function runCommand(cmd: ParsedCommand, msgId: number): Promise<void> {
    * 完整正文仍在文档站，避免在 App 里再维护一份说明书。
    */
   if (spec.name === '指南') {
+    const cards = arg ? searchFaqCards(arg, 2) : []
+    if (cards.length) {
+      patchMsg(msgId, {
+        text: cards.map(formatFaqCard).join('\n\n'),
+        trace: ['指南'],
+      })
+      return
+    }
     const hit = findGuideTopic(arg)
     if (hit) {
       patchMsg(msgId, {
@@ -902,10 +1092,12 @@ async function runCommand(cmd: ParsedCommand, msgId: number): Promise<void> {
       })
     } else {
       const lines = GUIDE_TOPICS.map((t) => `· ${t.title}：${t.desc}`).join('\n')
+      const cardTitles = FAQ_CARDS.slice(0, 8).map((c) => `· ${c.title}`).join('\n')
       patchMsg(msgId, {
         text:
-          `可以这样问：/指南 片库、/指南 转码、/指南 SMB\n\n${lines}\n\n` +
-          `完整文档：${GUIDE_BASE}`,
+          `可以这样问：/指南 更新失败、/指南 插件、/指南 转码\n\n` +
+          `高频排障卡片（共 ${FAQ_CARDS.length} 张）：\n${cardTitles}\n\n` +
+          `更多主题：\n${lines}\n\n完整文档：${GUIDE_BASE}`,
         trace: ['指南'],
       })
     }
@@ -1053,7 +1245,11 @@ async function submit() {
       // 工具调用轨迹：让用户看到"查了什么"，也是排查 AI 乱调的凭据。
       // ★ 映射成中文动作（「搜索」而不是 meow_search）：命令列表用的也是这套叫法，
       //   界面上不能同时存在两套名字。
-      trace.value = r.calls.map((c) => `${toolLabel(c.tool)}${c.ok ? '' : '（失败）'}`)
+      trace.value = r.calls.map((c) => {
+        const wrapped = c.data as { needsConfirm?: boolean } | undefined
+        if (c.tool === 'meow_act' && wrapped?.needsConfirm) return `${toolLabel(c.tool)}（待确认）`
+        return `${toolLabel(c.tool)}${c.ok ? '' : '（失败）'}`
+      })
       // ★ 卡片必须用**模型实际搜的关键词**回填，不能用用户原话重新搜。
       //
       //   踩过：原来这里写 meowSearch(text)，text 是用户原话。
@@ -1091,16 +1287,26 @@ async function submit() {
        * confirm 级动作（重置源健康/清缓存）：模型只能拿到 needsConfirm，
        * 这里把"待确认"提出来渲染成卡片；用户点按钮才走 approved 通道。
        */
-      const actCall = r.calls.find(
-        (c) => c.tool === 'meow_act' && (c.data as { needsConfirm?: boolean } | undefined)?.needsConfirm,
-      )
-      const actData = actCall?.data as
-        | { data?: { id?: string; title?: string; args?: Record<string, unknown> } }
-        | undefined
-      const actConfirm =
-        actData?.data?.id
-          ? { id: actData.data.id, title: actData.data.title || actData.data.id, args: actData.data.args }
+      /*
+       * confirm 级动作（重置源健康/清缓存/解禁等）：模型只能拿到 needsConfirm，
+       * 这里把本轮所有待确认动作按顺序提取出来；同动作同参数自动去重，
+       * 用户点确认才走 approved 通道。
+       */
+      const confirms = extractConfirmActions(r.calls)
+      const actConfirm = confirms[0]
+      const actQueue = confirms.slice(1)
+      const logCall = [...r.calls].reverse().find((c) => c.tool === 'meow_logs' && c.ok)
+      const logArgs = (logCall?.args || {}) as { tag?: unknown; keyword?: unknown }
+      const logFilter =
+        logCall && (logArgs.tag || logArgs.keyword)
+          ? { tag: logArgs.tag ? String(logArgs.tag) : undefined, keyword: logArgs.keyword ? String(logArgs.keyword) : undefined }
           : undefined
+      const meta = {
+        model: r.model,
+        fallback: r.fallback,
+        fallbackReason: r.fallbackReason,
+        logFilter,
+      }
       if (r.answer) {
         patchMsg(aiId, {
           text: r.answer,
@@ -1108,6 +1314,8 @@ async function submit() {
           trace: trace.value,
           cachePlan: plan,
           actConfirm,
+          actQueue,
+          ...meta,
         })
       } else {
         // 编排没给出结论时，别让面板空着。
@@ -1131,6 +1339,8 @@ async function submit() {
           error: err,
           cachePlan: plan,
           actConfirm,
+          actQueue,
+          ...meta,
         })
       }
       await scrollToBottom()
@@ -1216,8 +1426,12 @@ interface Jump {
 }
 
 const JUMP_TABLE: Array<{ keys: string[]; to: string; label: string }> = [
-  { keys: ['日志', '报错', '错误', '失败', '超时', '诊断'], to: '/logs', label: '运行日志' },
+  { keys: ['日志', '报错', '错误', '失败', '超时'], to: '/logs', label: '运行日志' },
+  { keys: ['诊断中心', '体检', '链路', '熔断', '本机环境'], to: '/diagnostics', label: '诊断中心' },
   { keys: ['设置', '模型', '启用', '没有配置', '未配置', 'API'], to: '/settings', label: '设置' },
+  { keys: ['插件'], to: '/settings?sec=plugin', label: '插件设置' },
+  { keys: ['更新'], to: '/settings?sec=update', label: '更新设置' },
+  { keys: ['网络', '代理', 'DNS'], to: '/settings?sec=net', label: '网络设置' },
   { keys: ['片库', 'NAS', '本地'], to: '/library', label: '片库' },
   { keys: ['历史', '继续看', '上次'], to: '/history', label: '历史' },
   { keys: ['收藏'], to: '/favorites', label: '收藏' },
@@ -1233,6 +1447,12 @@ function jumpsFor(m: ChatMsg): Jump[] {
   if (m.hits?.length) return []
   const text = `${m.text || ''} ${m.error || ''}`
   const out: Jump[] = []
+  if (m.logFilter && (m.logFilter.tag || m.logFilter.keyword)) {
+    const p = new URLSearchParams()
+    if (m.logFilter.tag) p.set('tag', m.logFilter.tag)
+    if (m.logFilter.keyword) p.set('keyword', m.logFilter.keyword)
+    out.push({ to: `/logs?${p.toString()}`, label: '在日志页按筛选打开' })
+  }
   for (const j of JUMP_TABLE) {
     if (j.keys.some((k) => text.includes(k)) && !out.some((o) => o.to === j.to)) {
       out.push({ to: j.to, label: j.label })
@@ -1264,6 +1484,7 @@ function contextBlock(): string {
       playing: t && t.scene === 'play' ? t.subject : undefined,
       recentActions: s.actions.slice(-3),
       lastFails: s.lastFails.slice(0, 2),
+      pageContext: formatAiPageContext() || undefined,
     })
   } catch {
     return ''
@@ -1289,6 +1510,7 @@ onMounted(() => {
       __meowAiOpen?: () => boolean
       __meowAiClose?: () => void
       __meowAiIsOpen?: () => boolean
+      __meowAiAsk?: (text?: string, autoSubmit?: boolean) => boolean
     }
     w.__meowAiOpen = () => {
       if (!visible.value) return false
@@ -1297,15 +1519,33 @@ onMounted(() => {
     }
     w.__meowAiClose = () => hide()
     w.__meowAiIsOpen = () => open.value
+    /** 诊断/日志页「让 AI 看当前现场」入口：打开面板并填入问题；有模型时可直接提交 */
+    w.__meowAiAsk = (text?: string, autoSubmit = false) => {
+      if (!visible.value) return false
+      void show().then(() => {
+        if (text) q.value = text
+        void nextTick(() => {
+          input.value?.focus()
+          if (autoSubmit && llmReady() && q.value.trim() && !busy.value) void submit()
+        })
+      })
+      return true
+    }
   }
 })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)
   if (!props.inline) {
-    const w = window as unknown as { __meowAiOpen?: unknown; __meowAiClose?: unknown; __meowAiIsOpen?: unknown }
+    const w = window as unknown as {
+      __meowAiOpen?: unknown
+      __meowAiClose?: unknown
+      __meowAiIsOpen?: unknown
+      __meowAiAsk?: unknown
+    }
     delete w.__meowAiOpen
     delete w.__meowAiClose
     delete w.__meowAiIsOpen
+    delete w.__meowAiAsk
   }
   // 计时器每秒触发一次 ref 更新；组件没了还留着会对着已卸载的组件刷渲染
   stopElapsed()
@@ -1376,6 +1616,14 @@ onBeforeUnmount(() => {
           清空对话：只在聊过之后出现，免得空面板上多一个无效按钮。
           TV 上按钮越多方向键走得越远，所以位置固定在右上角第一格。
         -->
+        <button
+          v-if="msgs.length"
+          class="rounded px-1.5 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
+          title="导出对话（Markdown）"
+          @click="exportChat"
+        >
+          导出
+        </button>
         <button
           v-if="msgs.length"
           class="rounded px-1.5 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
@@ -1455,6 +1703,13 @@ onBeforeUnmount(() => {
               <div v-if="m.trace?.length" class="text-[10px] leading-relaxed text-ink-3/70">
                 已查：{{ m.trace.join(' → ') }}
               </div>
+              <!-- 备用模型可见：降级时明确标出原因，避免用户以为主模型答的 -->
+              <div v-if="m.fallback" class="text-[10px] leading-relaxed text-warn">
+                已切换备用模型{{ m.model ? ` ${m.model}` : '' }}（{{ m.fallbackReason || '主模型不可用' }}）
+              </div>
+              <div v-else-if="m.model" class="text-[10px] leading-relaxed text-ink-3/60">
+                模型：{{ m.model }}
+              </div>
 
               <div
                 v-if="m.text"
@@ -1491,20 +1746,74 @@ onBeforeUnmount(() => {
                 class="rounded-lg border border-warn/30 bg-warn/5 px-2.5 py-2"
               >
                 <div class="text-[12px] text-ink">需要确认：{{ m.actConfirm.title }}</div>
+                <div v-if="m.actConfirm.desc" class="mt-0.5 text-[11px] leading-relaxed text-ink-2">
+                  {{ m.actConfirm.desc }}
+                </div>
+                <div v-if="actArgsText(m.actConfirm.args)" class="mt-0.5 break-all font-mono text-[10px] text-ink-3">
+                  {{ actArgsText(m.actConfirm.args) }}
+                </div>
                 <div class="mt-0.5 text-[11px] text-ink-3">
                   这个操作会改动配置/数据，AI 不能替你点。
                 </div>
-                <button
-                  class="mt-2 rounded bg-warn/20 px-2.5 py-1 text-[11px] text-warn transition hover:bg-warn/30 disabled:opacity-50"
-                  :disabled="aiActBusy === m.id"
-                  @click="confirmAct(m)"
-                >
-                  {{ aiActBusy === m.id ? '执行中…' : '确认执行' }}
-                </button>
+                <div class="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    class="rounded bg-warn/20 px-2.5 py-1 text-[11px] text-warn transition hover:bg-warn/30 disabled:opacity-50"
+                    :disabled="aiActBusy !== null"
+                    @click="confirmAct(m, m.actConfirm)"
+                  >
+                    {{ aiActBusy === actBusyKey(m, m.actConfirm) ? '执行中…' : '确认执行' }}
+                  </button>
+                  <button
+                    class="rounded px-2 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink disabled:opacity-50"
+                    :disabled="aiActBusy !== null"
+                    @click="dismissAct(m, m.actConfirm)"
+                  >
+                    取消
+                  </button>
+                </div>
               </div>
-              <p v-if="aiActDone[m.id]" class="text-[11px] leading-relaxed text-ink-3">
-                {{ aiActDone[m.id] }}
+              <!-- 动作执行/取消结果：不依赖卡片仍在，否则点完确认卡片收掉结果也消失 -->
+              <p
+                v-for="(doneText, di) in actDoneForMsg(m)"
+                :key="`done-${m.id}-${di}`"
+                class="text-[11px] leading-relaxed text-ink-3"
+              >
+                {{ doneText }}
               </p>
+              <!-- 同一条回复里模型提议了多个确认动作：排队展示，逐个确认/取消 -->
+              <template v-if="m.actQueue?.length">
+                <div class="text-[10px] leading-relaxed text-ink-3">
+                  还有 {{ m.actQueue.length }} 个待确认操作（逐个确认，不会自动执行）
+                </div>
+                <div
+                  v-for="c in m.actQueue"
+                  :key="`${m.id}-${c.id}-${JSON.stringify(c.args || {})}`"
+                  class="rounded-lg border border-warn/30 bg-warn/5 px-2.5 py-2"
+                >
+                  <div class="text-[12px] text-ink">需要确认：{{ c.title }}</div>
+                  <div v-if="c.desc" class="mt-0.5 text-[11px] leading-relaxed text-ink-2">{{ c.desc }}</div>
+                  <div v-if="actArgsText(c.args)" class="mt-0.5 break-all font-mono text-[10px] text-ink-3">
+                    {{ actArgsText(c.args) }}
+                  </div>
+                  <div class="mt-0.5 text-[11px] text-ink-3">这个操作会改动配置/数据，AI 不能替你点。</div>
+                  <div class="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      class="rounded bg-warn/20 px-2.5 py-1 text-[11px] text-warn transition hover:bg-warn/30 disabled:opacity-50"
+                      :disabled="aiActBusy !== null"
+                      @click="confirmAct(m, c)"
+                    >
+                      {{ aiActBusy === actBusyKey(m, c) ? '执行中…' : '确认执行' }}
+                    </button>
+                    <button
+                      class="rounded px-2 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink disabled:opacity-50"
+                      :disabled="aiActBusy !== null"
+                      @click="dismissAct(m, c)"
+                    >
+                      取消
+                    </button>
+                  </div>
+                                  </div>
+              </template>
               <div
                 v-if="m.cachePlan"
                 class="rounded-lg border border-accent/30 bg-accent/5 px-2.5 py-2"

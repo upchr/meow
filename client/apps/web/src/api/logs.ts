@@ -1,4 +1,7 @@
-import { apiBase } from './index'
+import { apiBase, tauriInvoke } from './index'
+import { isDesktopShell } from '@/compat/shell'
+import { redactSensitive } from '@/utils/redact'
+import { recordUpdateHistory } from '@/stores/updateHistory'
 
 /**
  * 运行日志的前端接口。
@@ -146,7 +149,19 @@ export async function fetchServerLogs(opts: {
     return { state: 'error', detail: `HTTP ${r.status}` }
   }
   try {
-    return { state: 'ok', data: (await r.json()) as LogsResponse }
+    const data = (await r.json()) as LogsResponse
+    if (data) {
+      if (Array.isArray(data.items)) {
+        data.items = data.items.map((i) => ({ ...i, text: redactSensitive(i.text || '') }))
+      }
+      if (Array.isArray(data.tail)) {
+        data.tail = data.tail.map((i) => ({ ...i, text: redactSensitive(i.text || '') }))
+      }
+      if (Array.isArray(data.fileItems)) {
+        data.fileItems = data.fileItems.map((i) => ({ ...i, text: redactSensitive(i.text || '') }))
+      }
+    }
+    return { state: 'ok', data }
   } catch (e) {
     return { state: 'error', detail: '响应不是合法 JSON：' + (e instanceof Error ? e.message : String(e)) }
   }
@@ -173,39 +188,173 @@ export async function clearServerLogs(): Promise<boolean> {
  */
 let procCacheAt = 0
 let procCache: LogItem[] = []
+/** PC 壳（Tauri）原生日志缓存：主进程 shell.log + 插件 stderr 日志，由 refreshNativeLogs 刷新 */
+let desktopNativeCache: LogItem[] = []
+
+/**
+ * 刷新 PC 壳原生日志（updater/installer/plugin 安装器/shell + 插件 stderr）。
+ *
+ * <p>同步的 readClientLogs() 读缓存；AI 的 meow_logs 与日志页在拉取前 await 一次。
+ * 非桌面端直接跳过（TV 的 process.log 已经由 readProcessLogs 同步读桥）。
+ */
+export async function refreshNativeLogs(): Promise<void> {
+  if (!isDesktopShell()) return
+  try {
+    const raw = await tauriInvoke<string>('host_logs', { limit: 300 })
+    const out: LogItem[] = []
+    for (const line of String(raw || '').split('\n')) {
+      const p = line.indexOf('|')
+      const q = p < 0 ? -1 : line.indexOf('|', p + 1)
+      const r = q < 0 ? -1 : line.indexOf('|', q + 1)
+      if (p <= 0 || q <= 0 || r <= 0) continue
+      const at = Number(line.slice(0, p)) || 0
+      const levelRaw = line.slice(p + 1, q)
+      const level: LogLevel = levelRaw === 'error' || levelRaw === 'warn' ? levelRaw : 'info'
+      const tag = line.slice(q + 1, r) || 'shell'
+      const text = redactSensitive(line.slice(r + 1))
+      if (!text) continue
+      out.push({
+        key: `cli-host-${at}-${out.length}`,
+        origin: 'client',
+        at,
+        level,
+        tag,
+        text,
+      })
+    }
+    desktopNativeCache = out
+  } catch {
+    desktopNativeCache = []
+  }
+}
+
 function readProcessLogs(): LogItem[] {
   const now = Date.now()
   if (now - procCacheAt < 2000) return procCache
   procCacheAt = now
   procCache = []
   try {
-    const tv = (window as unknown as { meowTv?: { processLogs?: (n: number) => string } }).meowTv
+    const tv = (window as unknown as {
+      meowTv?: { processLogs?: (n: number) => string; crashLog?: () => string }
+    }).meowTv
     const raw = tv && typeof tv.processLogs === 'function' ? tv.processLogs(200) : ''
-    if (!raw) return procCache
-    const out: LogItem[] = []
-    for (const line of raw.split('\n')) {
-      const p = line.indexOf('|')
-      const q = p < 0 ? -1 : line.indexOf('|', p + 1)
-      const r = q < 0 ? -1 : line.indexOf('|', q + 1)
-      if (p <= 0 || q <= 0 || r <= 0) continue
-      const at = Number(line.slice(0, p)) || 0
-      const level = line.slice(p + 1, q) as LogLevel
-      const tag = line.slice(q + 1, r)
-      const text = line.slice(r + 1)
-      out.push({
-        key: `cli-proc-${at}-${out.length}`,
+    if (raw) {
+      const out: LogItem[] = []
+      for (const line of raw.split('\n')) {
+        const p = line.indexOf('|')
+        const q = p < 0 ? -1 : line.indexOf('|', p + 1)
+        const r = q < 0 ? -1 : line.indexOf('|', q + 1)
+        if (p <= 0 || q <= 0 || r <= 0) continue
+        const at = Number(line.slice(0, p)) || 0
+        const levelRaw = line.slice(p + 1, q)
+        const level: LogLevel = levelRaw === 'error' || levelRaw === 'warn' ? levelRaw : 'info'
+        const tag = line.slice(q + 1, r)
+        const text = redactSensitive(line.slice(r + 1))
+        out.push({
+          key: `cli-proc-${at}-${out.length}`,
+          origin: 'client',
+          at,
+          level,
+          tag: 'process/' + tag,
+          text,
+        })
+      }
+      procCache.push(...out)
+    }
+    // 壳崩溃记录（filesDir/crash.log）：独立于进程日志，追加为一条 error，保证 meow_logs 可见
+    const crash = tv && typeof tv.crashLog === 'function' ? String(tv.crashLog() || '') : ''
+    if (crash.trim()) {
+      procCache.push({
+        key: 'cli-shell-crash',
         origin: 'client',
-        at,
-        level,
-        tag: 'process/' + tag,
-        text,
+        at: now,
+        level: 'error',
+        tag: 'shell/crash',
+        text: redactSensitive(crash).slice(0, 4000),
       })
     }
-    procCache = out
   } catch {
-    /* 老壳没有 processLogs */
+    /* 老壳没有 processLogs / crashLog */
   }
   return procCache
+}
+
+/**
+ * 解析壳/部署层日志行（`毫秒|级别|tag|正文`，与 TV process.log 同格式）。
+ * 导出给单测与各端桥接复用（iOS 壳、fnOS fpk、Docker/Web 注入均走这里）。
+ */
+export function parseShellLogLines(raw: string, keyPrefix = 'cli-shell'): LogItem[] {
+  const out: LogItem[] = []
+  for (const line of String(raw || '').split('\n')) {
+    const p = line.indexOf('|')
+    const q = p < 0 ? -1 : line.indexOf('|', p + 1)
+    const r = q < 0 ? -1 : line.indexOf('|', q + 1)
+    if (p <= 0 || q <= 0 || r <= 0) continue
+    const at = Number(line.slice(0, p)) || 0
+    const lv = line.slice(p + 1, q)
+    const level: LogLevel = lv === 'error' || lv === 'warn' ? lv : 'info'
+    const tag = line.slice(q + 1, r) || 'shell'
+    const text = redactSensitive(line.slice(r + 1))
+    if (!text) continue
+    out.push({
+      key: `${keyPrefix}-${at}-${out.length}`,
+      origin: 'client',
+      at,
+      level,
+      tag,
+      text,
+    })
+  }
+  return out
+}
+
+/**
+ * 各端壳日志适配入口：
+ * - iOS WKWebView 壳 / fnOS fpk / Docker-Web 可注入 `window.meowShell.logLines()`；
+ * - 也接受 `window.__meowShellLogs` 数组（对象或 `毫秒|级别|tag|正文` 字符串）。
+ * 没有注入时返回空，不影响 PC/TV/Web 现有路径。真机未覆盖的端在这里统一接入。
+ */
+export function readShellBridgeLogs(): LogItem[] {
+  const w = window as unknown as {
+    meowShell?: { logLines?: () => string | string[] | null }
+    __meowShellLogs?: Array<{ at?: number; level?: string; tag?: string; text?: string } | string>
+  }
+  const out: LogItem[] = []
+  try {
+    const raw = w.meowShell?.logLines?.()
+    const text = Array.isArray(raw) ? raw.join('\n') : String(raw || '')
+    if (text) out.push(...parseShellLogLines(text, 'cli-shell'))
+  } catch {
+    /* 桥接异常不影响其它来源 */
+  }
+  try {
+    const arr = w.__meowShellLogs
+    if (Array.isArray(arr)) {
+      arr.slice(-200).forEach((e, i) => {
+        if (typeof e === 'string') {
+          out.push(...parseShellLogLines(e, 'cli-weblog'))
+          return
+        }
+        if (!e || typeof e !== 'object') return
+        const at = Number(e.at) || 0
+        const lv = String(e.level || 'info')
+        const level: LogLevel = lv === 'error' || lv === 'warn' ? lv : 'info'
+        const text = redactSensitive(String(e.text || ''))
+        if (!text) return
+        out.push({
+          key: `cli-weblog-${at}-${i}`,
+          origin: 'client',
+          at,
+          level,
+          tag: String(e.tag || 'shell/deploy'),
+          text,
+        })
+      })
+    }
+  } catch {
+    /* ignore */
+  }
+  return out
 }
 
 export function readClientLogs(): LogItem[] {
@@ -235,7 +384,7 @@ export function readClientLogs(): LogItem[] {
       }>
     }
   }
-  const out: LogItem[] = readProcessLogs()
+  const out = [...readProcessLogs(), ...desktopNativeCache, ...readShellBridgeLogs()]
   const d = w.__meowDiag
   if (!d) return out
   try {
@@ -246,7 +395,9 @@ export function readClientLogs(): LogItem[] {
         at: e.at,
         level: 'error',
         tag: e.kind === 'unhandledrejection' ? 'promise' : 'ui',
-        text: `${e.message}${e.stack ? '\n' + e.stack.split('\n').slice(0, 3).join('\n') : ''} @ ${e.url}`,
+        text: redactSensitive(
+          `${e.message}${e.stack ? '\n' + e.stack.split('\n').slice(0, 3).join('\n') : ''} @ ${e.url}`,
+        ),
       })
     })
   } catch {
@@ -276,9 +427,11 @@ export function readClientLogs(): LogItem[] {
       const n = nets[i]
       const url = String(n.url || '')
       if (url.includes('/api/logs') || url.includes('/api/health')) continue
-      const text = `${n.method} ${url} → ${n.status === null ? 'ERR' : n.status} · ${n.ms}ms · ${n.bytes}B${
-        n.error ? ' · ' + n.error : ''
-      }`
+      const text = redactSensitive(
+        `${n.method} ${url} → ${n.status === null ? 'ERR' : n.status} · ${n.ms}ms · ${n.bytes}B${
+          n.error ? ' · ' + n.error : ''
+        }`,
+      )
       const k = `${n.method} ${url} ${n.status} ${n.error || ''}`
       const hit = seen.get(k)
       if (hit !== undefined) {
@@ -340,7 +493,7 @@ function loadPersistedEvents(): LogItem[] {
         at: Number(e.at) || 0,
         level: String(e.level || 'info') as LogLevel,
         tag: String(e.tag || 'ui'),
-        text: String(e.text || ''),
+        text: redactSensitive(String(e.text || '')),
       }))
   } catch {
     return []
@@ -369,9 +522,17 @@ function persistEventsSoon(): void {
 
 export function logEvent(level: LogLevel, tag: string, text: string): void {
   const at = Date.now()
-  events.push({ key: `cli-ev-${at}-${events.length}`, origin: 'client', at, level, tag, text })
+  const clean = redactSensitive(String(text || ''))
+  events.push({ key: `cli-ev-${at}-${events.length}`, origin: 'client', at, level, tag, text: clean })
   if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS)
   persistEventsSoon()
+  if (tag === 'update' || tag === 'installer') {
+    try {
+      recordUpdateHistory(level, tag, clean, at)
+    } catch {
+      /* 历史记录失败不影响日志 */
+    }
+  }
 }
 
 /** 读自定义事件（与 readClientLogs 合并展示）。 */

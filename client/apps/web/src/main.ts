@@ -69,9 +69,18 @@ import {
   type Prefs,
   wasSearchThreadsDefaultMigrated,
 } from './stores/prefs'
-import { fetchHealthState, resetHealth } from './api/health'
+import {
+  clearGuardBreaker,
+  clearGuardBreakerAll,
+  fetchGuardBreaker,
+  fetchHealthState,
+  resetHealth,
+} from './api/health'
 import { registerAction } from './actions/registry'
+import { exportDiagnosticsBundle } from './utils/diagnosticsExport'
 import { setBackupUpdateSource, setUpdateSource, setUpdateToken } from './api/appUpdate'
+import * as appUpdateStore from './stores/appUpdate'
+import { clearClientLogs, readEvents } from './api/logs'
 
 // TV 壳靠 UA 标记识别；PC 浏览器想模拟电视布局用 `?tv=1`。
 // 必须挂在业务代码之前：列数在组件挂载时就要读到这个标记。
@@ -177,6 +186,112 @@ registerAction({
     const hs = await fetchHealthState().catch(() => null)
     const n = (hs?.degraded || []).length
     return { ok: n === 0, evidence: n ? `仍有 ${n} 个源降级` : '降级已清零' }
+  },
+})
+let lastGuardSite = ''
+registerAction({
+  id: 'sys.clear_guard',
+  title: '解禁加密源',
+  desc: '解除指定源的加密崩溃熔断并清零崩溃计数，让它可以立刻重新参与搜索。',
+  scope: 'settings',
+  danger: 'confirm',
+  params: [{ name: 'site', type: 'string', desc: '源标识（site key）', required: true }],
+  run: async (args) => {
+    const site = String(args.site || '').trim()
+    lastGuardSite = site
+    const cleared = await clearGuardBreaker(site)
+    if (!cleared) {
+      return { ok: false, detail: `解禁失败：后端未确认解禁「${site}」（源可能不存在或后端版本较旧）` }
+    }
+    return { ok: true, detail: `已解禁 ${site}` }
+  },
+  verify: async () => {
+    try {
+      const st = await fetchGuardBreaker()
+      const hit = st.sites.find((s) => s.site === lastGuardSite)
+      return {
+        ok: !hit || !hit.blocked,
+        evidence: hit?.blocked ? `「${lastGuardSite}」仍处于熔断` : '该源已不再被熔断',
+      }
+    } catch (e) {
+      return { ok: false, evidence: `无法复核熔断状态：${e instanceof Error ? e.message : String(e)}` }
+    }
+  },
+})
+registerAction({
+  id: 'sys.clear_guard_all',
+  title: '清除全部加密源熔断',
+  desc: '一次性解除所有加密源的崩溃熔断并清零计数；适合多个源在异常退出后被一起暂停时使用。',
+  scope: 'settings',
+  danger: 'confirm',
+  run: async () => {
+    const st = await clearGuardBreakerAll()
+    if (Number(st.blocked || 0) > 0) {
+      return { ok: false, detail: `仍有 ${st.blocked} 个源处于熔断状态` }
+    }
+    return { ok: true, detail: '已清除全部加密源熔断' }
+  },
+  verify: async () => {
+    try {
+      const st = await fetchGuardBreaker()
+      return {
+        ok: Number(st.blocked || 0) === 0,
+        evidence: Number(st.blocked || 0) ? `仍有 ${st.blocked} 个源被熔断` : '熔断已全部解除',
+      }
+    } catch (e) {
+      return { ok: false, evidence: `无法复核熔断状态：${e instanceof Error ? e.message : String(e)}` }
+    }
+  },
+})
+registerAction({
+  id: 'sys.export_diagnostics',
+  title: '导出诊断包',
+  desc: '采集当前页面/客户端日志/本机环境，并下载后端诊断包 zip，便于反馈或自查。',
+  scope: 'settings',
+  danger: 'confirm',
+  run: async () => {
+    const r = await exportDiagnosticsBundle()
+    return { ok: r.ok, detail: r.message }
+  },
+})
+registerAction({
+  id: 'sys.recheck_update',
+  title: '重新检查更新',
+  desc: '立即向更新源检查应用新版本（只查询，不下载也不安装）。',
+  scope: 'settings',
+  danger: 'confirm',
+  run: async () => {
+    const up = await appUpdateStore.runCheck()
+    if (appUpdateStore.error.value) {
+      return { ok: false, detail: `检查更新失败：${appUpdateStore.error.value}` }
+    }
+    return {
+      ok: true,
+      detail: up ? `发现新版本 ${up.version}（当前 ${appUpdateStore.appVersion()}）` : '已检查，当前没有可用更新',
+    }
+  },
+  verify: async () => ({
+    ok: appUpdateStore.checked.value && !appUpdateStore.error.value,
+    evidence: appUpdateStore.error.value
+      ? `检查报错：${appUpdateStore.error.value}`
+      : appUpdateStore.found.value
+        ? `发现 v${appUpdateStore.found.value.version}`
+        : '检查完成，无新版本',
+  }),
+})
+registerAction({
+  id: 'sys.clear_client_logs',
+  title: '清空客户端事件日志',
+  desc: '清空当前端内存与本地持久化的客户端事件日志；服务端日志与壳原生日志文件不受影响。',
+  scope: 'logs',
+  danger: 'confirm',
+  run: async () => {
+    clearClientLogs()
+    return { ok: true, detail: '已清空客户端事件日志（服务端日志与壳原生日志保留）' }
+  },
+  verify: async () => {
+    const n = readEvents().length
+    return { ok: n === 0, evidence: n ? `仍有 ${n} 条客户端事件` : '客户端事件已清空' }
   },
 })
 registerAction({

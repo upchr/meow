@@ -14,6 +14,7 @@
 import { getPrefs, setPref } from '@/stores/prefs'
 import { apiBase, isDesktop } from '@/api'
 import type { Diagnosis } from './diagnose'
+import { recordFallback, recordModelCall } from './llmStats'
 
 // ---------------------------------------------------------------- 配置读取
 //
@@ -26,13 +27,15 @@ export interface LlmConfig {
   baseUrl: string
   apiKey: string
   model: string
+  /** 可选备用模型：主模型失败时按顺序降级，留空不启用 */
+  fallbackBaseUrl?: string
+  fallbackApiKey?: string
+  fallbackModel?: string
   timeoutMs: number
   maxTokens: number
   /** 对话保留几轮上文（0 = 不带历史） */
   historyRounds: number
 }
-
-const DEFAULT_BASE = 'https://api.deepseek.com/v1'
 
 /**
  * 已实测可用的预设（设置页的"快速填入"用它，不是写死的下拉）。
@@ -40,34 +43,89 @@ const DEFAULT_BASE = 'https://api.deepseek.com/v1'
  * 为什么仍保留 `baseUrl` 可自填：模型迭代太快，写死的列表半年后全是过时的
  * （§4.5）。预设只是省去用户抄地址，不是限制。
  *
- * 每条都注明了实测结论，避免下一个人重复踩：
- * - `deepseek-v4.1-flash`（自建网关）：推理模型（reasoning_tokens 300-400），
- *   实测 2-3 秒出结果、质量好；max_tokens 必须给 3000，否则正文被截断。
- * - `deepseek-r1:14b`（本地 Ollama）：同样要 3000，实测 900 时 content 为空。
+ * 不预置任何厂商默认地址或 Key：没配好时保持空值，避免用户只填了 Key
+ * 就被默默发到某个默认厂商。快速填入只是把公开的厂商地址与模型名带出来，
+ * 具体地址和模型仍可在设置页直接改。
  */
 export const LLM_PRESETS = [
-  {
-    id: 'wb-cn',
-    label: '自建网关 · deepseek-v4.1-flash',
-    baseUrl: 'http://127.0.0.1:8788/v1',
-    model: 'deepseek-v4.1-flash',
-    note: '实测 2-3 秒，中文自然；属于推理模型，已自动加大 token 预算',
-  },
   {
     id: 'deepseek',
     label: 'DeepSeek 官方',
     baseUrl: 'https://api.deepseek.com/v1',
     model: 'deepseek-chat',
-    note: '需自己的 key',
+    note: '需自己的 key；官方 OpenAI 兼容地址',
+  },
+  {
+    id: 'groq',
+    label: 'Groq 免费',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'qwen/qwen3.8-27b',
+    note: '需自己申请免费 Key；速度快，适合工具调用；额度和模型以控制台为准',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter 免费',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'z-ai/glm-5.3:free',
+    note: '需自己申请 Key；免费模型池有限速，模型实际可用性以控制台为准',
+  },
+  {
+    id: 'google-ai-studio',
+    label: 'Google AI Studio',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-3.6-flash',
+    note: '需自己申请 Key；免费层有 RPM/RPD 限制，且免费数据会用于改进产品，注意隐私',
+  },
+  {
+    id: 'zai',
+    label: 'Z.ai · GLM 免费',
+    baseUrl: 'https://api.z.ai/api/paas/v4',
+    model: 'glm-4.6v-flash',
+    note: '需自己申请 Key；官方免费模型，限速以控制台为准；视觉/中文可用',
+  },
+  {
+    id: 'nvidia-nim',
+    label: 'NVIDIA NIM 免费',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    model: 'z-ai/glm-5.3-flash',
+    note: '需自己申请 Key；免费端点，模型 ID 与额度以 build.nvidia.com 为准',
   },
   {
     id: 'ollama',
-    label: '本地 Ollama',
+    label: '本地 Ollama（免 Key）',
     baseUrl: 'http://127.0.0.1:11434/v1',
     model: 'qwen2.5:7b',
-    note: '零成本离线；OLLAMA_ORIGINS 需放行跨域',
+    note: '零成本离线，无需 API Key；OLLAMA_ORIGINS 需放行跨域',
   },
 ] as const
+
+/** 回环地址（本地 Ollama / 本地 OpenAI 兼容服务）不强制要求 API Key。 */
+export function isLocalLlmEndpoint(baseUrl: string): boolean {
+  try {
+    const host = new URL(String(baseUrl || '').trim()).hostname.toLowerCase()
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1' || host === '0.0.0.0'
+  } catch {
+    return false
+  }
+}
+
+/** 云端服务（包括带免费额度的预设）都需要用户申请并填写 API Key。 */
+export function llmNeedsApiKey(baseUrl: string): boolean {
+  return !isLocalLlmEndpoint(baseUrl)
+}
+
+/** 输入框占位符按当前接口地址给出对应平台的 Key 格式提示，避免一律写 sk-... 误导用户。 */
+export function llmKeyPlaceholderFor(baseUrl: string): string {
+  const url = String(baseUrl || '').trim().toLowerCase()
+  if (url && isLocalLlmEndpoint(url)) return '本地服务无需 Key，可留空'
+  if (url.includes('deepseek.com')) return 'sk-...（DeepSeek 控制台申请）'
+  if (url.includes('groq.com')) return 'gsk_...（Groq 控制台申请）'
+  if (url.includes('openrouter.ai')) return 'sk-or-v1-...（OpenRouter 控制台申请）'
+  if (url.includes('googleapis.com')) return 'AIza...（Google AI Studio 申请）'
+  if (url.includes('z.ai')) return '粘贴 Z.ai 控制台申请的 API Key'
+  if (url.includes('nvidia.com')) return 'nvapi-...（build.nvidia.com 申请）'
+  return '粘贴对应平台申请的 API Key'
+}
 
 export function llmConfig(): LlmConfig {
   // 平铺字段在 Prefs 上是可选的；这里用 any 取值避免为一个可选能力
@@ -75,9 +133,12 @@ export function llmConfig(): LlmConfig {
   const p = getPrefs() as unknown as Record<string, unknown>
   return {
     enabled: p.llmEnabled === true,
-    baseUrl: String(p.llmBaseUrl || DEFAULT_BASE).replace(/\/+$/, ''),
+    baseUrl: String(p.llmBaseUrl || '').replace(/\/+$/, ''),
     apiKey: String(p.llmApiKey || ''),
-    model: String(p.llmModel || 'deepseek-chat'),
+    model: String(p.llmModel || ''),
+    fallbackBaseUrl: String(p.llmFallbackBaseUrl || '').replace(/\/+$/, ''),
+    fallbackApiKey: String(p.llmFallbackApiKey || ''),
+    fallbackModel: String(p.llmFallbackModel || ''),
     timeoutMs: Number(p.llmTimeoutMs || 8000),
     maxTokens: Number(p.llmMaxTokens || 300),
     // 0 是合法值（不带历史），所以不能用 || 兜底
@@ -85,10 +146,10 @@ export function llmConfig(): LlmConfig {
   }
 }
 
-/** 是否具备真正调用模型的条件（开关 + 地址 + 密钥） */
+/** 是否具备真正调用模型的条件（开关 + 地址 + 模型；云端需密钥，本地回环可免 Key） */
 export function llmReady(): boolean {
   const c = llmConfig()
-  return c.enabled && !!c.baseUrl && !!c.apiKey
+  return c.enabled && !!c.baseUrl && !!c.model && (!!c.apiKey || !llmNeedsApiKey(c.baseUrl))
 }
 
 export function saveLlmConfig(patch: Partial<LlmConfig>): void {
@@ -96,6 +157,9 @@ export function saveLlmConfig(patch: Partial<LlmConfig>): void {
   if (patch.baseUrl !== undefined) setPref('llmBaseUrl', patch.baseUrl)
   if (patch.apiKey !== undefined) setPref('llmApiKey', patch.apiKey)
   if (patch.model !== undefined) setPref('llmModel', patch.model)
+  if (patch.fallbackBaseUrl !== undefined) setPref('llmFallbackBaseUrl', patch.fallbackBaseUrl)
+  if (patch.fallbackApiKey !== undefined) setPref('llmFallbackApiKey', patch.fallbackApiKey)
+  if (patch.fallbackModel !== undefined) setPref('llmFallbackModel', patch.fallbackModel)
   if (patch.timeoutMs !== undefined) setPref('llmTimeoutMs', patch.timeoutMs)
   if (patch.maxTokens !== undefined) setPref('llmMaxTokens', patch.maxTokens)
   if (patch.historyRounds !== undefined) setPref('llmHistoryRounds', patch.historyRounds)
@@ -143,7 +207,7 @@ export async function chatWithTools(
   messages: ChatMessage[],
   tools: unknown[],
   opts: { timeoutMs?: number; minTokens?: number; stream?: boolean; onDelta?: (t: string) => void } = {},
-): Promise<{ text: string; toolCalls: any[] }> {
+): Promise<{ text: string; toolCalls: any[]; model?: string; fallback?: boolean; fallbackReason?: string }> {
   const r = await callModel(messages, {
     tools,
     timeoutMs: opts.timeoutMs,
@@ -152,10 +216,16 @@ export async function chatWithTools(
     onDelta: opts.onDelta,
   })
   if (!r.ok) throw new Error(r.error)
-  return { text: r.text, toolCalls: r.toolCalls }
+  return {
+    text: r.text,
+    toolCalls: r.toolCalls,
+    model: r.model,
+    fallback: r.fallback,
+    fallbackReason: r.fallbackReason,
+  }
 }
 
-interface CallResult {
+export interface CallResult {
   ok: boolean
   text: string
   toolCalls: any[]
@@ -164,6 +234,65 @@ interface CallResult {
   reason?: 'ok' | 'empty'
   /** OpenAI 的 finish_reason：'length' 表示被 max_tokens 截断 */
   finishReason?: string
+  /** 实际回答的模型名；发生降级时 fallback=true */
+  model?: string
+  fallback?: boolean
+  /** 为什么切到备用模型（主模型的最后一次错误） */
+  fallbackReason?: string
+}
+
+/**
+ * 设置页用：测试连接（可选同时验证工具调用）。
+ * 返回值带实际模型、耗时与是否发生降级，统计由 callModel 自动写入 llmStats。
+ */
+export async function probeModel(opts: { testTools?: boolean } = {}): Promise<{
+  ok: boolean
+  text: string
+  error: string
+  model?: string
+  fallback?: boolean
+  fallbackReason?: string
+  latencyMs: number
+  toolCalls: number
+}> {
+  const cfg = llmConfig()
+  const startedAt = Date.now()
+  const messages: ChatMessage[] = opts.testTools
+    ? [{ role: 'user', content: '请调用 meow_ping 工具确认工具调用链路可用，不要只回复文字。' }]
+    : [{ role: 'user', content: '只回复两个字：可用' }]
+  const tools = opts.testTools
+    ? [
+        {
+          type: 'function',
+          function: {
+            name: 'meow_ping',
+            description: '连通性测试工具；收到要求时必须调用',
+            parameters: { type: 'object', properties: {}, required: [] },
+          },
+        },
+      ]
+    : undefined
+  const r = await callModel(messages, {
+    tools,
+    timeoutMs: Math.max(cfg.timeoutMs, 15000),
+    minTokens: opts.testTools ? 200 : undefined,
+  })
+  return {
+    ok: r.ok,
+    text: r.text,
+    error: r.error,
+    model: r.model,
+    fallback: r.fallback,
+    fallbackReason: r.fallbackReason,
+    latencyMs: Date.now() - startedAt,
+    toolCalls: r.toolCalls.length,
+  }
+}
+
+interface ModelCandidate {
+  baseUrl: string
+  apiKey: string
+  model: string
 }
 
 /**
@@ -171,6 +300,9 @@ interface CallResult {
  *
  * 出站路径按环境分流（§4.2）：PC 走 Tauri 壳，其余走后端 relay。
  * 都不在浏览器里直连厂商域名 —— 那条路对 OpenAI 是必然失败的（无 CORS 头）。
+ *
+ * 配置了备用模型时，主模型失败（网络/超时/429/5xx/空回复）会按顺序降级；
+ * 已开始流式输出时不中途切换，避免用户看到两段拼接的回答。
  */
 async function callModel(
   messages: ChatMessage[],
@@ -184,7 +316,9 @@ async function callModel(
 ): Promise<CallResult> {
   const cfg = llmConfig()
   if (!cfg.enabled) return { ok: false, text: '', toolCalls: [], error: '模型未启用' }
-  if (!cfg.apiKey) return { ok: false, text: '', toolCalls: [], error: '未配置 API Key' }
+  if (!cfg.baseUrl) return { ok: false, text: '', toolCalls: [], error: '未配置模型地址' }
+  if (!cfg.model) return { ok: false, text: '', toolCalls: [], error: '未配置模型名' }
+  if (!cfg.apiKey && llmNeedsApiKey(cfg.baseUrl)) return { ok: false, text: '', toolCalls: [], error: '未配置 API Key' }
   /*
    * 本次请求的实际预算。
    *
@@ -193,6 +327,79 @@ async function callModel(
    * 还要把工具结果（搜索/日志摘要）读进去，和"解释一句话"不是一个量级。
    */
   const budgetMs = Math.max(extra.timeoutMs ?? cfg.timeoutMs, 1000)
+  const candidates: ModelCandidate[] = [
+    { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model },
+  ]
+  if (cfg.fallbackBaseUrl && cfg.fallbackModel && (cfg.fallbackApiKey || !llmNeedsApiKey(cfg.fallbackBaseUrl))) {
+    candidates.push({
+      baseUrl: cfg.fallbackBaseUrl,
+      apiKey: cfg.fallbackApiKey || '',
+      model: cfg.fallbackModel,
+    })
+  }
+
+  let streamedAny = false
+  const onDelta = extra.onDelta
+    ? (t: string) => {
+        streamedAny = true
+        extra.onDelta?.(t)
+      }
+    : undefined
+  const startedAt = Date.now()
+  let last: CallResult = { ok: false, text: '', toolCalls: [], error: '模型调用失败' }
+  let lastFailReason = ''
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index]
+    const remaining = budgetMs - (Date.now() - startedAt)
+    if (remaining <= 200) break
+    const isLast = index === candidates.length - 1
+    // 有备用模型时给主模型留出切换时间；最后一个候选可用剩余全部预算
+    const candidateBudget = isLast
+      ? remaining
+      : Math.max(800, Math.floor(remaining * 0.65))
+    const candidateStartedAt = Date.now()
+    const res = await callCandidate(messages, extra, cfg, candidate, candidateBudget, onDelta)
+    const latencyMs = Date.now() - candidateStartedAt
+    if (res.ok) {
+      res.model = candidate.model
+      if (index > 0) {
+        res.fallback = true
+        res.fallbackReason = lastFailReason || '主模型调用失败'
+        recordFallback(candidates[0]?.model || '主模型', candidate.model, res.fallbackReason)
+      }
+      recordModelCall(candidate.model, { ok: true, latencyMs, fallback: index > 0 })
+      return res
+    }
+    last = res
+    lastFailReason = res.error || '调用失败'
+    recordModelCall(candidate.model, { ok: false, latencyMs, error: lastFailReason })
+    // 已经流式吐出正文后不能换模型重放，否则用户会看到两段重复回答
+    if (streamedAny) return res
+  }
+  return last
+}
+
+/** 对单个候选模型发起一轮请求；token 预算不足时翻倍重试一次。 */
+async function callCandidate(
+  messages: ChatMessage[],
+  extra: {
+    tools?: unknown[]
+    timeoutMs?: number
+    minTokens?: number
+    stream?: boolean
+    onDelta?: (t: string) => void
+  },
+  baseCfg: LlmConfig,
+  candidate: ModelCandidate,
+  budgetMs: number,
+  onDelta?: (t: string) => void,
+): Promise<CallResult> {
+  const cfg: LlmConfig = {
+    ...baseCfg,
+    baseUrl: candidate.baseUrl,
+    apiKey: candidate.apiKey,
+    model: candidate.model,
+  }
 
   /** 发一次完整请求。拆出来是为了 token 不够时能换预算重试。 */
   const attempt = async (maxTokens: number): Promise<CallResult> => {
@@ -285,7 +492,7 @@ async function callModel(
             : `中转 HTTP ${r.status}${bodyErr ? `：${bodyErr}` : ''}`
         return { ok: false, text: '', toolCalls: [], error: hint }
       }
-      if (extra.stream && r.ok) return parseStream(r, extra.onDelta)
+      if (extra.stream && r.ok) return parseStream(r, onDelta)
       return parseReply(await r.json())
     } catch (e) {
       return { ok: false, text: '', toolCalls: [], error: errText(e) }
@@ -297,9 +504,8 @@ async function callModel(
   /*
    * ★ token 预算被思维链吃干 → 翻倍重试（2026-11-02 实测）。
    *
-   * 偏好里 `llmMaxTokens` 默认 **300**，而推理模型（这里是自建网关的
-   * deepseek-v4.1-flash，reasoning_tokens 一两百到上千不等）在"11 个工具
-   * schema + 工具结果 + 10 轮历史"的上下文里，经常把 300 全烧在 CoT 上：
+   * 偏好里 `llmMaxTokens` 默认 **300**，而推理模型（reasoning_tokens
+   * 一两百到上千不等）在"11 个工具 schema + 工具结果 + 10 轮历史"的上下文里，经常把 300 全烧在 CoT 上：
    * `finish_reason=length`、content 为空、也没有 tool_calls —— 面板报
    * "分析超时了（模型返回空内容）"，用户完全看不出是预算问题。
    *

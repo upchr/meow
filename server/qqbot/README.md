@@ -29,9 +29,9 @@ python -m venv .venv
 
 $env:QQ_APPID = "..."
 $env:QQ_APP_SECRET = "..."
-$env:MEOW_LLM_KEY = "..."                      # 网关 key，不写进文件
-$env:MEOW_LLM_BASE_URL = "http://192.168.1.20:8788/v1"
-$env:MEOW_LLM_MODEL = "hy4flash-free"
+$env:MEOW_LLM_KEY = "..."                      # 模型服务 Key，不写进文件
+$env:MEOW_LLM_BASE_URL = "https://api.deepseek.com/v1"
+$env:MEOW_LLM_MODEL = "deepseek-chat"
 $env:QQBOT_GROUPS = "群A的group_openid,群B的group_openid"
 
 .venv\Scripts\python.exe bot.py
@@ -186,8 +186,8 @@ openid（实测未开通时 `11253 应用无接口访问权限`）。所以控�
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `QQ_APPID` / `QQ_APP_SECRET` | 无 | 必填 |
-| `MEOW_LLM_BASE_URL` | `http://127.0.0.1:8788/v1` | OpenAI 兼容地址（不带 `/chat/completions`） |
-| `MEOW_LLM_MODEL` | `hy4flash-free` | 模型名 |
+| `MEOW_LLM_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容地址（不带 `/chat/completions`） |
+| `MEOW_LLM_MODEL` | `deepseek-chat` | 模型名 |
 | `MEOW_LLM_KEY` | 空 | 为空时只回固定事实和文档原文兜底 |
 | `MEOW_LLM_TIMEOUT` | `60` | 秒 |
 | `MEOW_LLM_MAX_TOKENS` | `8000` | 输出上限（不是上下文）；推理模型先花思考 token，content 为空自动翻倍重试 |

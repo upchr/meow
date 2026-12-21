@@ -13,21 +13,32 @@
 import { apiBase, fetchSearchAllWait, fetchSites } from '@/api'
 import { rankGroups } from '@/api/searchRank'
 import { siteAffinity } from '@/api/searchAffinity'
-import { fetchServerLogs, readClientLogs, readEvents } from '@/api/logs'
+import {
+  fetchServerLogs,
+  readClientLogs,
+  readEvents,
+  refreshNativeLogs,
+} from '@/api/logs'
 import { recentFails } from '@/trace'
 import {
   meowAct,
+  meowDocs,
   meowDoctor,
+  meowNetwork,
   meowTrace,
+  meowUpdate,
   type ActInput,
+  type DocsInput,
   type DoctorCheck,
+  type NetworkInput,
   type TraceQuery,
 } from './traceTools'
 
 // 注册表统一从 tools.ts 出去（orchestrate/bridge/MCP 只认这一份）
-export { meowTrace, meowDoctor, meowAct }
-export type { TraceQuery, DoctorCheck, ActInput }
+export { meowTrace, meowDoctor, meowNetwork, meowUpdate, meowAct, meowDocs }
+export type { TraceQuery, DoctorCheck, NetworkInput, ActInput, DocsInput }
 import { fetchHealthState } from '@/api/health'
+import { buildDiagnosticSnapshot, formatDiagnosticEnvText } from '@/utils/diagnosticEnv'
 import { fetchLibrary, listCache, listCacheGrouped, type CachedVod } from '@/api/library'
 import { getPrefs } from '@/stores/prefs'
 import { diagnose, collectSources, type Diagnosis, type DiagSources } from './diagnose'
@@ -168,6 +179,12 @@ export interface MeowState {
   /** 本会话最近失败的链路（AI 的"记忆"入口） */
   lastFails?: Array<{ traceId: string; scene: string; code?: string; at: number; topStage?: string }>
   route: string
+  /**
+   * 客户端 + 当前后端 + 插件/部署形态的只读快照（复用诊断中心 diagnosticEnv）。
+   * 含端型、版本、部署方式、源/鉴权、时钟偏差、运行时与插件状态；
+   * 已去掉 token / API Key 等敏感值。
+   */
+  envText?: string
 }
 
 /**
@@ -178,7 +195,9 @@ export interface MeowState {
  */
 export async function meowState(): Promise<ToolResult<MeowState>> {
   try {
-    const [health, hs, logs, runtime, metrics] = await Promise.all([
+    // PC 壳原生日志（shell/更新器/插件安装器/stderr）需要异步拉一次缓存；TV 走同步桥不受影响
+    await refreshNativeLogs().catch(() => {})
+    const [health, hs, logs, runtime, metrics, envSnapshot] = await Promise.all([
       getJson<any>('/api/health'),
       fetchHealthState().catch(() => null),
       /*
@@ -195,6 +214,8 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
       // 运行时状态是"源能用吗"的上游依赖；旧后端没有这个端点 → null
       getJson<any>('/api/runtime/status').catch(() => null),
       getJson<any>('/api/metrics').catch(() => null),
+      // 与诊断中心「本机环境」共用同一份快照，AI 才能知道自己跑在什么端/什么部署
+      buildDiagnosticSnapshot().catch(() => null),
     ])
     if (!health) return fail('后端不可达（/api/health 无响应）')
     const allLogs: LogEntry[] =
@@ -216,8 +237,13 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
       .filter((e) => e.level === 'error' || e.level === 'warn')
       .slice(-3)
       .map((e) => ({ level: e.level, tag: e.tag, text: e.text.slice(0, 120), count: e.count }))
-    // 可用模块标签：告诉模型 meow_logs 的 tag 能填什么
-    const logTags = Array.from(new Set(allLogs.map((e) => e.tag).filter(Boolean))).slice(0, 12)
+    // 可用模块标签：告诉模型 meow_logs 的 tag 能填什么（含客户端事件/壳/更新器/安装器日志）
+    const clientTags = [...readClientLogs(), ...readEvents()]
+      .map((e) => e.tag)
+      .filter(Boolean)
+    const logTags = Array.from(
+      new Set([...allLogs.map((e) => e.tag).filter(Boolean), ...clientTags]),
+    ).slice(0, 16)
     /*
      * 缓冲自身的元信息（2026-11-27）：dropped 是"诊断别过度自信"的硬约束，
      * file 是"重启后的现场去哪看"的指路牌。旧后端没有这两个字段，保持 undefined。
@@ -361,12 +387,14 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
           topStage: t.spans.find((sp) => !sp.ok)?.stage,
         })),
         route: location.hash || '',
+        envText: envSnapshot ? formatDiagnosticEnvText(envSnapshot) : undefined,
       },
       `后端 ${health.version}，${health.sites} 源，${degradedList.length} 个降级`
         + `；日志 ${allLogs.length} 条（warn ${logCounts.warn || 0} / error ${logCounts.error || 0}）`
         + (logDropped ? `；已丢弃 ${logDropped} 条（历史不全）` : '')
         + (logLevel ? `；级别 ${logLevel}` : '')
-        + (pool ? `；请求池 ${pool.active}/${pool.max}${pool.queue ? ` 排队${pool.queue}` : ''}` : ''),
+        + (pool ? `；请求池 ${pool.active}/${pool.max}${pool.queue ? ` 排队${pool.queue}` : ''}` : '')
+        + (envSnapshot ? `；部署 ${envSnapshot.backend.providerLabel}｜${envSnapshot.backend.deploy}` : ''),
     )
   } catch (e) {
     return fail(e instanceof Error ? e.message : String(e))
@@ -927,13 +955,13 @@ export interface LogsInput {
   limit?: number
   /**
    * 读哪一份日志：
-   *  · ring（默认）= 后端内存环形缓冲（本次运行内）；
-   *  · file = 后端落盘文件（**包含重启前**的那部分）。
-   *
-   * ★ 什么时候用 file：用户说"刚才/之前/重启以后就不对了"，而环形缓冲里没有
-   *   那段时间的记录 —— 落盘文件才有（2MB 轮转 ×2）。
+   *  · all（默认）= 后端内存环形缓冲 + 客户端/壳日志（TV process.log、壳 crash.log、
+   *    PC 壳 shell.log、插件 stderr、更新器/安装器/插件安装器事件）合并；
+   *  · ring = 只看后端内存环形缓冲；
+   *  · file = 后端落盘文件（包含重启前）；
+   *  · client = 只看客户端/壳日志。
    */
-  source?: 'ring' | 'file' | 'client'
+  source?: 'ring' | 'file' | 'client' | 'all'
   /**
    * 只看 id 比它大的（增量）。
    *
@@ -1002,6 +1030,8 @@ function collectClientEntries(): LogEntry[] {
       text: String(i.text || ''),
       count: typeof i.count === 'number' && i.count > 1 ? i.count : undefined,
     }))
+    // AI 统一日志里过滤掉 2–5 秒一次的成功心跳，否则会把后端/更新器错误挤出 limit 窗口
+    .filter((e) => !(e.tag === 'net' && e.level === 'info' && /\/api\/_hb(?:\b|\?)/.test(e.text)))
     .sort((a, b) => a.at - b.at)
 }
 
@@ -1026,21 +1056,93 @@ export async function meowLogs(input: LogsInput = {}): Promise<ToolResult<{
   /** 后端日志落盘路径（重启后的现场在这里，AI 读不到但要告诉用户） */
   file?: string
   availableTags?: string[]
+  sources?: { server: number; client: number }
+  backendError?: string
 }>> {
+  const formatCounts = (items: LogEntry[]): string => {
+    const lv = items.reduce<Record<string, number>>((a, e) => {
+      a[e.level] = (a[e.level] || 0) + 1
+      return a
+    }, {})
+    return Object.entries(lv).map(([k, v]) => `${k} ${v}`).join(' / ')
+  }
+  const makeTags = (all: LogEntry[]): string[] =>
+    Array.from(new Set(all.map((e) => e.tag).filter(Boolean))).slice(0, 16)
   try {
-    // 客户端日志：JS 错误 / 网络记录 / 页面事件。服务端看不到"点了没反应"，
-    // 而这类报障占真实反馈的多数。
-    if (input.source === 'client') {
-      const { items, matched, scanned } = filterLogs(collectClientEntries(), input)
+    // PC 壳原生日志要先异步刷一次缓存；TV 的 process.log 由同步桥读取
+    await refreshNativeLogs().catch(() => {})
+    const source = input.source || 'all'
+    // 客户端/壳日志：JS 错误、网络记录、页面事件、TV process.log/crash.log、PC shell.log/stderr
+    if (source === 'client') {
+      const rawClient = collectClientEntries()
+      const { items, matched, scanned } = filterLogs(rawClient, input)
+      const tags = makeTags(rawClient)
       return ok(
-        { items, matched, scanned, dropped: 0, file: '' },
+        { items, matched, scanned, dropped: 0, file: '', availableTags: tags },
         items.length
-          ? `${items.length} 条客户端日志（扫描 ${scanned} 条，匹配 ${matched} 条）`
-          : '客户端日志为空（页面刷新会清空，且只保留最近 300 条事件）',
+          ? `${items.length} 条客户端/壳日志（${formatCounts(items)}；扫描 ${scanned} 条，匹配 ${matched} 条）`
+          : `客户端/壳日志为空（扫描 ${scanned} 条）。可用模块：${tags.join('、') || '无'}`,
+      )
+    }
+    if (source === 'all') {
+      const clientEntries = collectClientEntries()
+      const r = await fetchServerLogs({ limit: 2000 }).catch(() => null)
+      let backend: LogEntry[] = []
+      let dropped = 0
+      let file = ''
+      let backendNote = ''
+      if (!r) backendNote = '后端不可达（/api/logs 无响应）'
+      else if (r.state === 'unsupported') backendNote = r.detail || '后端无 /api/logs 端点'
+      else if (r.state === 'unreachable') backendNote = `连不上后端：${r.detail || ''}`
+      else if (r.state !== 'ok' || !r.data) backendNote = r.detail || '读取后端日志失败'
+      else {
+        backend = (r.data.items || []).map((i: any) => ({
+          id: typeof i.id === 'number' ? i.id : undefined,
+          at: Number(i.at) || 0,
+          level: String(i.level || 'info'),
+          tag: String(i.tag || ''),
+          text: String(i.text || ''),
+          count: typeof i.count === 'number' && i.count > 1 ? i.count : undefined,
+        }))
+        const stats = r.data.stats || ({} as typeof r.data.stats)
+        dropped = Number(stats.dropped || 0)
+        file = String(stats.file || '')
+      }
+      const all = [...backend, ...clientEntries].sort((a, b) => (a.at || 0) - (b.at || 0))
+      if (!all.length) {
+        return fail(backendNote || '没有可用日志（后端和客户端都为空）')
+      }
+      const { items, matched, scanned } = filterLogs(all, input)
+      const tags = makeTags(all)
+      const tailNote = dropped ? `；另有 ${dropped} 条已被缓冲挤出（不是"只有这些"）` : ''
+      const mixed = `；来源 后端 ${backend.length} 条 / 客户端与壳 ${clientEntries.length} 条`
+        + (backendNote ? `；后端日志不可用：${backendNote}` : '')
+      if (!items.length) {
+        return ok(
+          { items: [], matched: 0, scanned, dropped, file, availableTags: tags, sources: { server: backend.length, client: clientEntries.length } },
+          `没有匹配的日志（扫描 ${scanned} 条${tailNote}${mixed}）。可用模块：${tags.join('、') || '无'}`,
+        )
+      }
+      const repeats = items.reduce((n, e) => n + ((e.count || 1) - 1), 0)
+      const repeatNote = repeats ? `，其中 ${repeats} 次是重复（×N 已合并）` : ''
+      return ok(
+        {
+          items,
+          matched,
+          scanned,
+          dropped,
+          file,
+          availableTags: tags,
+          sources: { server: backend.length, client: clientEntries.length },
+          backendError: backendNote || undefined,
+        },
+        `${items.length} 条（${formatCounts(items)}${repeatNote}）；共匹配 ${matched} 条 / 扫描 ${scanned} 条${tailNote}${mixed}`
+          + (matched > items.length ? `；只回了最新 ${items.length} 条，需要更早的请加 minutes 或换 tag` : ''),
       )
     }
     // 2000 = 后端环形缓冲容量，也是它单次能给的上限
-    const fromFile = input.source === 'file'
+    const fromFile = source === 'file'
+    // ring 是显式只读后端内存缓冲（不混入客户端/壳日志）
     const since = Math.max(0, Math.trunc(input.sinceId || 0))
     const r = fromFile
       ? await fetchServerLogs({ file: true, lines: Math.min(input.limit || 200, 1000) }).catch(() => null)
@@ -1057,16 +1159,17 @@ export async function meowLogs(input: LogsInput = {}): Promise<ToolResult<{
      * AI 只能说"连不上"，用户永远不知道该改哪里。
      */
     const fallbackClient = (why: string): ToolResult<{
-      items: LogEntry[]; matched: number; scanned: number; dropped?: number; file?: string
+      items: LogEntry[]; matched: number; scanned: number; dropped?: number; file?: string; availableTags?: string[]
     }> => {
-      const { items, matched, scanned } = filterLogs(collectClientEntries(), {
+      const rawClient = collectClientEntries()
+      const { items, matched, scanned } = filterLogs(rawClient, {
         ...input,
         source: 'client',
       })
       if (!items.length) return fail(why)
       return ok(
-        { items, matched, scanned, dropped: 0, file: '' },
-        `后端日志不可用（${why}），已回退 ${items.length} 条客户端日志`,
+        { items, matched, scanned, dropped: 0, file: '', availableTags: makeTags(rawClient) },
+        `后端日志不可用（${why}），已回退 ${items.length} 条客户端/壳日志`,
       )
     }
     if (!r) return fallbackClient('后端不可达（/api/logs 无响应）')
@@ -1197,8 +1300,8 @@ export async function meowTranscode(): Promise<ToolResult<{
  * 描述里刻意写「什么时候用它」，模型靠这个选工具（§一 规模建议 9 个）。
  */
 export const TOOL_DEFS = [
-  { name: 'meow_state', desc: '建立上下文：版本、站点数、降级源、日志概况与可用日志模块。任何操作前先调。要看具体日志再调 meow_logs。', args: [] },
-  { name: 'meow_logs', desc: '查后端日志（2000 条环形缓冲；source="file" 读落盘文件，含重启前的记录；sinceId 只看新增）。用户问"刚才报什么错/为什么失败/后端怎么了"，或 meow_diagnose 的结论不够、需要按级别/模块/时间窗确认时用它。条件由你决定：拿不准就先不带条件取 50 条看全局，再按需收窄。', args: ['minLevel?', 'tag?', 'keyword?', 'minutes?', 'limit?', 'source?', 'sinceId?'] },
+  { name: 'meow_state', desc: '建立上下文：版本、站点数、降级源、日志概况、可用日志模块，以及客户端/后端部署形态、插件与时钟偏差（envText）。任何操作前先调。要看具体日志再调 meow_logs。', args: [] },
+  { name: 'meow_logs', desc: '统一日志查询：默认合并后端日志 + 客户端/壳日志（TV process.log/crash.log、PC shell.log、插件 stderr、更新器/安装器/插件安装器事件）。用户问"刚才报什么错/为什么失败/更新或插件安装失败/后端怎么了"，或 meow_diagnose 的结论不够、需要按级别/模块/时间窗确认时用它。source 可选 all（默认）/ ring / file（后端落盘，含重启前）/ client。条件由你决定：拿不准就先不带条件取 50 条看全局，再按需收窄。', args: ['minLevel?', 'tag?', 'keyword?', 'minutes?', 'limit?', 'source?', 'sinceId?'] },
   { name: 'meow_transcode', desc: '转码任务清单：在跑几个、各转出多少秒、失败码、空了多久、ffmpeg 是否可用。用户问"为什么一直转不完/很慢/卡在转码"时用它。', args: [] },
   { name: 'meow_diagnose', desc: '解释"为什么播不了"：返回 cause/evidence/suggestion。', args: ['withBackendLogs'] },
   { name: 'meow_search', desc: '按片名搜片，跨源合并，返回可播来源列表。', args: ['keyword', 'limit'] },
@@ -1210,8 +1313,11 @@ export const TOOL_DEFS = [
   { name: 'meow_danmaku', desc: '弹幕源诊断：这部为什么没弹幕。', args: ['name?', 'episode?'] },
   { name: 'meow_live', desc: '直播频道与坏台情况。', args: [] },
   { name: 'meow_trace', desc: '查链路（一次用户动作的完整树：搜索→源→详情→线路→解析→拉流→起播，每段带耗时/成功/失败码）。用户问「刚才那次为什么失败/卡在哪/换了几次线」，或 meow_diagnose 说不清时用它。不传 traceId 就列最近链路；stage 可按阶段过滤（如 stream.frag）。', args: ['traceId?', 'scene?', 'stage?', 'failedOnly?', 'limit?', 'detail?'] },
-  { name: 'meow_doctor', desc: '体检：后端/请求池/内存/源健康/脚本运行时/转码/弹幕能力/日志/链路，一次给出 pass/fail。用户问「整体是不是坏了/帮我检查一下/为什么都用不了」时先用它。', args: [] },
-  { name: 'meow_act', desc: '执行界面动作（唯一写工具，仅限可逆动作）：不传 action 列出当前可用动作；传 action 执行。播放页支持 play.switch_line（换线）、play.retry（重试）、play.switch_episode（切集）。带 verify 的动作会复测是否真的起播；不得把 needsConfirm 当成功。', args: ['action?', 'args?'] },
+  { name: 'meow_doctor', desc: '体检：后端/请求池/内存/源可用性/JVM转换/脚本运行时/转码/弹幕能力/日志/链路/时钟偏差/加密源熔断/网络画像，一次给出 pass/fail 与证据。用户问「整体是不是坏了/帮我检查一下/为什么都用不了」时先用它。', args: [] },
+  { name: 'meow_network', desc: '查网络：读取后端代理/DNS/播放是否走代理，以及最近本机安全策略拦截次数；传 probe=true 时额外做 DNS 与出网探测（较慢）。用户问「为什么搜索能通播放不能/解析正常吗/是不是代理/DNS 有问题」时用它。', args: ['probe?'] },
+  { name: 'meow_update', desc: '查更新与插件状态：应用/模块/Python/载荷/插件/fpk 当前版本、是否有更新、检查错误与安装阶段（只读，不安装）。用户问「有没有新版本/更新失败/插件要不要升级」时用它。', args: [] },
+  { name: 'meow_docs', desc: '查官方指南主题：按关键词或主题 id 返回标题、一句话说明与文档链接（只读本地主题表，不抓外网）。用户问「怎么安装/怎么更新/飞牛怎么用/某端怎么配置」时先用它给出官方步骤链接。', args: ['query?', 'id?'] },
+  { name: 'meow_act', desc: '执行界面动作（唯一写工具）：不传 action 列出当前可用动作；传 action 执行。播放页支持 play.switch_line（换线）、play.retry（重试）、play.switch_episode（切集）。全局确认动作：sys.clear_guard（解禁加密源，args 需 site）、sys.clear_guard_all（清除全部加密源熔断）、sys.export_diagnostics（导出诊断包）；confirm 级只返回 needsConfirm，必须由用户在确认卡点确认，绝不能当成已成功。带 verify 的动作会复测。', args: ['action?', 'args?'] },
 ] as const
 
 export const TOOL_IMPL = {
@@ -1229,5 +1335,8 @@ export const TOOL_IMPL = {
   meow_live: meowLive,
   meow_trace: meowTrace,
   meow_doctor: meowDoctor,
+  meow_network: meowNetwork,
+  meow_update: meowUpdate,
+  meow_docs: meowDocs,
   meow_act: meowAct,
 } as const
