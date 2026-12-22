@@ -9,7 +9,7 @@ PC 端把「影视后端 / 弹幕聚合 / 脚本运行时」做成可独立启�
 | manifest、进程启停、端口协商、健康检查、孤儿清理 | `client/apps/desktop/src-tauri/src/plugins.rs` |
 | 清单拉取、下载、校验、解压、原子替换、回滚、插件源与令牌 | `client/apps/desktop/src-tauri/src/installer.rs` |
 | Tauri 命令与启动顺序 | `client/apps/desktop/src-tauri/src/lib.rs` |
-| apiserver / danmu-api / drpy 的 manifest | `server/plugin-manifests/*.manifest.json` |
+| apiserver / danmu-api / drpy / pyrt 的 manifest | `server/plugin-manifests/*.manifest.json` |
 | 「本机插件」面板 | `client/apps/web/src/views/SettingsView.vue` |
 
 `inject` 写进 `policy.json` 的键如何被后端消费，见 [配置系统](./config-system.md)；
@@ -196,7 +196,7 @@ Rust 侧默认不预置插件源（`SourceList::default` 为空）——写死�
 
 只比前三段数字（`1.2.10 > 1.2.9`）；`-` 后缀忽略（`1.2.3-test` 等于 `1.2.3`）；
 Rust `parse_ver` 与前端 `compareVer` 一致。远端版本高于 `installed.json` 记录 →
-显示「可升级」。应用、apiserver、danmu-api、drpy、Node 是**各自独立的版本线**，
+显示「可升级」。应用、apiserver、danmu-api、drpy、pyrt、Node 是**各自独立的版本线**，
 不要为了整齐强行对齐——对齐意味着每次改前端都要重发大插件包。
 
 - **索引缓存**：成功 60 秒、失败 20 秒。失败也缓存，否则「设置页 ↔ 插件页」
@@ -263,7 +263,7 @@ powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter 'ProcessI
 
 `manifest.json` 放在插件 zip 内。安装器允许 zip 多包**一层**目录
 （`find_plugin_root` 只向下找一层），再深就找不到。
-apiserver / danmu-api / drpy 的 manifest 在 `server/plugin-manifests/`，由各打包脚本（`server/build-plugin*.ps1`）复制成
+apiserver / danmu-api / drpy / pyrt 的 manifest 在 `server/plugin-manifests/`，由各打包脚本（`server/build-plugin*.ps1`）复制成
 插件目录里的 `manifest.json`；改字段改那里，不要直接改 `build/` 下的产物。
 node 的 manifest 内联在 `server/build-release.ps1` 里手工拼（PS 5.1 的
 `ConvertTo-Json` 会把中文写成乱码、嵌套空数组写成 `{}`）。

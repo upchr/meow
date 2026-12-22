@@ -255,11 +255,11 @@ compose 不做 manifest list，要发布多架构镜像用 `build-push-docker.ps
 | 变量 | 默认 | 组 | 什么时候改 |
 |---|---|---|---|
 | `MEOW_VERSION` | `latest` | A | 默认跟随最新发布；要固定版本才填（`build.yml` 的兜底 tag 仍随发版） |
-| `DRPY_VERSION` | compose 兜底值 | A | drpy tag，**独立版本线** |
+| `DRPY_VERSION` / `PYRT_VERSION` | compose 兜底值 / `latest` | A | 两个运行时 tag，**独立版本线** |
 | `WEB_IMAGE` / `APISERVER_IMAGE` | `chrplus/meow-*:${MEOW_VERSION:-latest}` | A | 换自己的仓库 |
-| `DRPY_IMAGE` | `chrplus/meow-drpy:${DRPY_VERSION}` | A | 跨两个 compose 共用时钉死 |
+| `DRPY_IMAGE` / `PYRT_IMAGE` | `chrplus/meow-drpy:${DRPY_VERSION}` / `chrplus/meow-pyrt:${PYRT_VERSION}` | A | 换自己的仓库 / 跨 compose 共用时钉死 |
 | `DANMU_API_IMAGE` | `logvar/danmu-api:1.21.6` | A | 升级弹幕服务 |
-| `WEB_PORT` / `APISERVER_PORT` / `DANMU_API_PORT` / `DRPY_PORT` | `30010` / `30011` / `30012` / `30013` | A | 端口冲突 |
+| `WEB_PORT` / `APISERVER_PORT` / `DANMU_API_PORT` / `DRPY_PORT` / `PYRT_PORT` | `30010` / `30011` / `30012` / `30013` / `30014` | A | 端口冲突 |
 | `APISERVER_BIND` / `DANMU_BIND` | `127.0.0.1` | A | 给 TV / 局域网直连改 `0.0.0.0`；danmu 同理 |
 | `MEOW_APISERVER` | `http://apiserver:9979` | B | web 连外部后端时改绝对地址 |
 | `MEOW_JS_RUNTIME` / `MEOW_PY_RUNTIME` / `MEOW_DANMAKU_API` | `http://drpy:9330` / `http://pyrt:19331` / `http://danmu_api:9321` | B | 不启动对应服务时置空 |
@@ -425,7 +425,7 @@ Mac 上报 `exec format error`；要让一条 `docker pull` 两种架构都能�
 
 ```powershell
 docker login
-# 演练：只构建不推送；去掉 -DryRun 即推送 web / apiserver / drpy 三个镜像
+# 演练：只构建不推送；去掉 -DryRun 即推送 web / apiserver / drpy / pyrt 四个镜像
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/build-push-docker.ps1 `
   -User yourname -DryRun
 ```

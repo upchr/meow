@@ -59,10 +59,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/release.ps1 -
 | 问题 | 答案 |
 |---|---|
 | 打包入口在哪 | 本地：`deploy/scripts/release.ps1`；CI：`git tag release-v*` |
-| 有哪些产物 | `deploy/units.json`（PC / TV / Docker / 4 个插件 / 清单） |
+| 有哪些产物 | `deploy/units.json`（PC / TV / Docker / 7 个插件单元 / 清单） |
 | 加一个插件怎么改 | 只改 `deploy/units.json` 加一条，然后跑 `verify.ps1` |
 | 改了脚本会不会漏改文档 | 跑 `verify.ps1`，第 3 项和第 7 项就是查这个 |
-| 版本号怎么改 | `./deploy/scripts/bump-version.ps1 -Version x.y.z`（10 处一次改齐） |
+| 版本号怎么改 | `./deploy/scripts/bump-version.ps1 -Version x.y.z`（11 个文件一次改齐） |
 | TV 签名会不会丢 | keystore 未入库，**必须异地备份**，见 [docs/46](../site/docs/dev/tv-signing.md) |
 
 **三条硬约束**（违反会出事）：
@@ -98,9 +98,11 @@ deploy/
 │   ├── docker-compose.build.yml ← 主栈构建 + 启动（不含 sources）
 │   ├── docker-compose.with-sources.yml ← 主栈 + sources 一键启动
 │   ├── docker-compose.sources.yml ← 只启动源服务
+│   ├── docker-compose.standalone.yml ← 独立编排（下载即用）
 │   ├── Dockerfile.web           ← nginx + 静态文件
 │   ├── Dockerfile.apiserver     ← JRE + classes + libs + ffmpeg
 │   ├── Dockerfile.drpy          ← Node 运行时
+│   ├── Dockerfile.pyrt          ← Python 运行时
 │   ├── nginx.conf.template      ← web 容器反代配置
 │   └── .env.example             ← 变量模板（复制成 .env 用）
 ├── source-pack/
@@ -111,8 +113,8 @@ deploy/
     ├── verify.ps1               ← ★自检（改完脚本/文档必跑）
     ├── release.ps1              ← 本地全量发版编排
     ├── build-plugins.ps1        ← 只构建插件（CI 与本地共用）
-    ├── bump-version.ps1         ← 版本号 10 处一次改齐
-    └── build-push-docker.ps1    ← 三镜像构建并推送
+    ├── bump-version.ps1         ← 版本号 11 个文件一次改齐
+    └── build-push-docker.ps1    ← 四镜像构建并推送
 ```
 
 > **源包服务（2026-11-11 拆分）**：主栈和 build compose 都不含 sources。
@@ -179,7 +181,7 @@ python client/apps/tv/check-payload.py                          # TV 入库载�
 | 3 | **全库脚本已被清单覆盖** | **新增脚本没登记**（这就是"文档记录不及时"的机器化检查） |
 | 4 | 打包脚本语法 | PS 解析失败（BOM 缺失等） |
 | 5 | **载荷契约覆盖** | **源目录有文件既没 include 也没 exclude**（新增载荷漏登记） |
-| 6 | 版本号一致 10 处 | 漏改（含 Cargo.lock 滞后） |
+| 6 | 版本号一致（11 个文件） | 漏改（含 Cargo.lock 滞后） |
 | 7 | compose 配置有效 | context/dockerfile 路径漂移 |
 | 8 | **文档里的脚本路径** | **文档过时**（引用了不存在的脚本；扫 43 份活文档 + workflow） |
 | 9 | **文档里的部署文件路径** | **命令在错误目录执行**（如根目录跑 `-f docker-compose.yml`，实测会 file not found） |
@@ -273,7 +275,7 @@ docker compose pull && docker compose up -d
 ### 3.1 标准流程
 
 ```bash
-# 0. 改版本号（10 处一次改齐，含 TV versionCode 与 build.yml 兜底）
+# 0. 改版本号（11 个文件一次改齐，含 TV versionCode 与 build.yml 兜底）
 ./deploy/scripts/bump-version.ps1 -Next              # 不指定版本时按 patch 顺延
 # 或：./deploy/scripts/bump-version.ps1 -Version 0.9.17
 git diff                                # 人工过目
@@ -338,14 +340,14 @@ CI 发版要烧约 45 分钟额度且要盯十几分钟。**日常发版不必�
 **`bump-version.ps1`**
 
 ```powershell
-./deploy/scripts/bump-version.ps1 -Check              # 只校验 10 处是否一致
+./deploy/scripts/bump-version.ps1 -Check              # 只校验 11 个文件是否一致
 ./deploy/scripts/bump-version.ps1 -Version 0.9.17     # 提升
 ./deploy/scripts/bump-version.ps1 -Version 0.9.17 -DryRun   # 预演不写盘
 ```
 
-管辖 10 处：3×package.json、tauri.conf、Cargo.toml、**Cargo.lock（仅 meow-player 条目）**、
+管辖 11 个文件：3×package.json、tauri.conf、Cargo.toml、**Cargo.lock（仅 meow-player 条目）**、
 apiserver.manifest、TV build.gradle（versionName + versionCode）、
-`docker-compose.build.yml` 的 `${MEOW_VERSION:-x}`、fnOS fpk manifest。
+`docker-compose.build.yml` 的 `${MEOW_VERSION:-x}`、fnOS fpk manifest、iOS `Info.plist`。
 拉取型 compose 与 `.env.example` 用 `latest`，不随版本走。
 
 `versionCode` = `major*1000 + minor*100 + patch`（0.9.17 → 917）。**拒绝降版本**。
@@ -427,14 +429,14 @@ fnOS 索引按 Release 实际资产名写 url，新旧都能解析。）
 | 触发 | 实际跑的 job | 建 Release | 发 Publish 后的 sync scope | 实测 |
 |---|---|---|---|---|
 | **`v1.0.10`**（无前缀） | **什么都不跑**——纯版本标记 | ❌ | — | 0 |
-| `release-v1.0.10` | docker + tv + pc_shell + **ios（未签名 IPA）** + plugins（**4 个 PC 插件**；tv-node 归 `tv-plugins-v*`）+ **fpk ×2（x86/arm，Publish 后写 FnDepot + fpk-updates）** | ✅ draft | `meow-pc` `meow-tv` `plugins` + fpk 两条索引 | **9m58s**（1.2.4 实测；iOS 另加约 2–13 min，macOS runner 2× 计费） |
+| `release-v1.0.10` | docker + tv + pc_shell + **ios（未签名 IPA）** + plugins（**6 个 PC 插件**；tv-node 归 `tv-plugins-v*`）+ **fpk ×2（x86/arm，Publish 后写 FnDepot + fpk-updates）** | ✅ draft | `meow-pc` `meow-tv` `plugins` + fpk 两条索引 | **9m58s**（1.2.4 实测；iOS 另加约 2–13 min，macOS runner 2× 计费） |
 | `tv-v1.0.10` | tv（**不含模块**） | ✅ draft | `meow-tv` | 2.7 min |
 | `tv-plugins-v18.20.4.1`（示例） | tv_plugins（模块 ×3 ABI）；tag 用模块版本，不是壳版本 | ✅ draft | `tv-module`（只模块三条） | 163 s |
 | `pc-v1.0.10` | pc_shell + plugins（**仅 apiserver**） | ✅ draft | `meow-pc` `plugins` | 13 min（Windows ×2） |
 | `pc-macos-v1.3.7` | pc_macos（**macOS 壳 + 插件，arm64 + x64 矩阵，macos-15**；全量 `release-v*` 也带） | ✅ draft | `plugins`（顺带刷新主清单与 `packages-macos-*.json`） | 首次 20–30 min（Rust/插件缓存后 8–15） |
 | `pcmacos-plugins-v0.1.5`（示例） | pc_macos（**plugins_only=true：只出 macOS 6 插件 ×2 架构**，跳过 dmg；内容指纹没变则直接复用缓存）；tag 用插件批次版本 | ✅ draft | `plugins` + 生成 `packages-macos-*.json` | 缓存命中约 2 min；全建 8–15 min |
-| `plugins-v1.0.10`（示例） | plugins（**4 个 PC 插件**，Windows runner，无壳；tv-node 不在此链）；tag 可用插件批次版本 | ✅ draft | `plugins` | 5 min+ |
-| `docker-v1.0.10` | docker（三镜像推 Hub） | ❌ | — | 6 min |
+| `plugins-v1.0.10`（示例） | plugins（**6 个 PC 插件**，Windows runner，无壳；tv-node 不在此链）；tag 可用插件批次版本 | ✅ draft | `plugins` | 5 min+ |
+| `docker-v1.0.10` | docker（四镜像推 Hub） | ❌ | — | 6 min |
 | `fpk-v1.0.10` | 另一 workflow：fpk plan + build(x86/arm) + **本 tag 的 draft Release**（补包用；全量 `release-v*` 会调它构建但包进主 Release） | ✅ draft（仅单链） | 不走 sync-packages；**Publish 后**写 FnDepot + fpk-updates | ~3m |
 | `workflow_dispatch`（release.yml） | **按勾选**：tv / pc / ios / plugins / docker / tv_plugins（默认全 true；全不勾会被 plan 判错）。fpk 走自己的 dispatch，建 Release 只允许 tag | ❌ | — | 按勾选 |
 | `tv-verify-1.0.10` | 什么都不跑——前缀后不是数字 | ❌ | — | 0 |
@@ -468,7 +470,7 @@ fnOS 索引按 Release 实际资产名写 url，新旧都能解析。）
 # ① 只打版本标记（本地发完版常用）—— 零额度
 git tag v0.9.17 && git push origin v0.9.17
 
-# ② 要 CI 构建，必须带前缀（先对齐 10 处版本号）
+# ② 要 CI 构建，必须带前缀（先对齐 11 个文件版本号）
 git tag release-v0.9.17 && git push origin release-v0.9.17   # 全量
 git tag docker-v0.9.17  && git push origin docker-v0.9.17    # 只镜像
 ```
@@ -492,7 +494,7 @@ git tag docker-v0.9.17  && git push origin docker-v0.9.17    # 只镜像
    会建出叫 `main` 的 Release（2026-10-26 就因此手工清理过）。要出正式版必须打 tag。
 
 **`pcplugins-v*` 已删除**（2026-11-06）。现在：
-- `pc-v*` = PC 壳 + apiserver（`plugins_only=apiserver`），不会构建 drpy/danmu/ffmpeg/node；
+- `pc-v*` = PC 壳 + apiserver（`plugins_only=apiserver`），不会构建 drpy/danmu/pyrt/ffmpeg/node；
 - 要 PC 全插件：单独打 `plugins-v*`（或 dispatch 勾选插件），不要指望 `pc-v*` 全带；
 - 插件链已拆到 `_plugins.yml`（Windows runner，2× 计费），PC 壳在 `_pc_shell.yml`
   （Windows runner，2× 计费）；两者独立运行，互不等对方。
@@ -530,7 +532,7 @@ git tag docker-v0.9.17  && git push origin docker-v0.9.17    # 只镜像
 Actions → **release** → Run workflow，勾选框任意组合：
 
 ```
-[ ] Docker 三镜像    [ ] TV APK    [ ] PC 安装包    [ ] 插件（频率低）
+[ ] Docker 四镜像    [ ] TV APK    [ ] PC 安装包    [ ] 插件（频率低）
 [ ] Docker 更新 latest
 ```
 
@@ -543,7 +545,7 @@ Actions → **release** → Run workflow，勾选框任意组合：
 
 ```
 release.yml             主入口：plan 判定范围 → 按需 call → publish
-├── _docker.yml         Docker 三镜像（可复用）
+├── _docker.yml         Docker 四镜像（可复用）
 ├── _tv.yml             TV APK（可复用）
 ├── _tv_plugins.yml     TV 运行时模块 APK ×3 ABI（可复用）
 ├── _plugins.yml        插件包（Windows runner，可复用）
@@ -569,7 +571,7 @@ ci.yml                  质量检查（PR / 手动 dispatch；release.yml 的 ci
 
 | Secret | 级别 | 用途 |
 |---|---|---|
-| `DOCKER_HUB_TOKEN` | **Environment「dockerhub」** | 推三镜像（用户名 `chrplus` 写在 workflow 里） |
+| `DOCKER_HUB_TOKEN` | **Environment「dockerhub」** | 推四镜像（用户名 `chrplus` 写在 workflow 里） |
 | `TV_KEYSTORE_B64` | 仓库级 | TV keystore 的 base64 |
 | `TV_STORE_PASSWORD` / `TV_KEY_ALIAS` / `TV_KEY_PASSWORD` | 仓库级 | TV 签名密码 |
 | `FNPACK_KEY_B64` / `FNPACK_CRT_B64` | 仓库级 | 飞牛 fpk 开发者签名材料（fnpack 1.3.3+，私钥/证书 base64；本地原件 `client/apps/fnos/signing/` 已 gitignore，私仓 `signing` 分支留底） |
@@ -608,7 +610,7 @@ ci.yml                  质量检查（PR / 手动 dispatch；release.yml 的 ci
   · tv-node 不在插件链构建（版本线 `18.20.4.<N>` 与壳无关，归 `tv-plugins-v*`）
   · 其余：gradle、buildx（`type=gha, mode=max`）、fpk 的 cargo
 - ★ 插件产物缓存的 key **必须带 `plugins_only`**：`pc-v*`/`tv-v*` 只建 apiserver，
-  曾与全量共用 key → 全量命中后跳过构建、Release 少 4 个插件（2026-11-13 修）
+  曾与全量共用 key → 全量命中后跳过构建、Release 少 5 个插件（2026-11-13 修）
 
 ### 4.7 ★ 清单与在线更新（`packages.json` + `CHANGELOG.md`）
 
@@ -772,7 +774,7 @@ git tag release-v* / tv-v* / pc-v* / plugins-v* / tv-plugins-v*
 
 ### 5.1 构建前
 
-- [ ] `./deploy/scripts/bump-version.ps1 -Check` 通过（10 处一致）
+- [ ] `./deploy/scripts/bump-version.ps1 -Check` 通过（11 个文件一致）
 - [ ] **`CHANGELOG.md` 里有本次版本的 `## x.y.z` 小节**（否则客户端弹框
       显示的是 git log 原始提交信息或模板串，见 §4.7）
 - [ ] 工作区没有未提交的意外改动（`git status`）
@@ -817,12 +819,12 @@ git tag release-v* / tv-v* / pc-v* / plugins-v* / tv-plugins-v*
 
 | 你改了什么 | 打哪个 tag | 会构建 | 不会构建 |
 |---|---|---|---|
-| 前端任意代码（样式/bug） | `tv-v1.0.10` **+** `pc-v1.0.10` | TV APK、PC exe、apiserver | 插件其余三个、Docker、模块 |
+| 前端任意代码（样式/bug） | `tv-v1.0.10` **+** `pc-v1.0.10` | TV APK、PC exe、apiserver | 插件其余五个、Docker、模块 |
 | TV 本地网关（`ApiServer`/`LocalSites`/routes） | `tv-v1.0.10` | TV APK | 其余全部 |
 | TV 侧插件（node 模块：载荷/桥/node 版本） | `tv-plugins-v18.20.4.1`（示例） | 模块 ×3 ABI | 壳、PC、Docker |
 | PC 壳 Rust（`src-tauri/`） | `pc-v1.0.10` | PC exe + apiserver | TV、Docker、模块 |
 | 后端 Java（`server/host/`） | `release-v1.0.10` 或 `docker-v*` + `plugins-v*` | 镜像 + apiserver 插件 | — |
-| drpy / danmu-api / ffmpeg 插件 | `plugins-v1.0.10` | 插件 4 个（无壳） | 其余全部 |
+| drpy / danmu-api / pyrt / ffmpeg 插件 | `plugins-v1.0.10` | PC 插件 6 个（无壳） | 其余全部 |
 | fnOS 壳/资源 | `release-v1.0.10`（或单链 `fpk-v1.0.10`） | fpk ×2（进主 Release）+ FnDepot / fpk-updates 索引 | 其余全部 |
 | 只有 `docs/`、`README` | 不用发版 | — | — |
 
@@ -845,7 +847,7 @@ git tag release-v* / tv-v* / pc-v* / plugins-v* / tv-plugins-v*
 
 ### 6.2 版本号
 
-- **唯一源** `client/package.json` 的 `version`；`bump-version.ps1` 一次改齐 **10 处**（含 TV `versionName`/`versionCode`、`docker-compose.build.yml` 的 tag）
+- **唯一源** `client/package.json` 的 `version`；`bump-version.ps1` 一次改齐 **11 个文件**（含 TV `versionName`/`versionCode`、`docker-compose.build.yml` 的 tag）
 - `versionCode = major*1000 + minor*100 + patch`（1.0.9 → 1009），Android 只增
 - **一次 bump 可以打多条 tag**（都指同一个 commit），版本号天然对齐
 - `release.yml` 已加 tag 版本校验：壳 tag（release/tv/pc/fpk）必须等于 `client/package.json`；

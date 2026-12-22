@@ -34,7 +34,7 @@ docker run -d --name meow-sources -p 18080:8080 \
 - **不用传部署机器的 IP**：新镜像按客户端请求的 `Host` 生成 jar 地址——电视 / 手机
   用哪个 IP 访问，配置里的 jar 就跟着哪个地址。
 - 镜像版本真源在 `deploy/docker/default-sources/source-pack.json` 的 `version` 字段；
-  构建走 `deploy/scripts/build-push-sources.ps1`（独立于 Docker 三镜像 CI：
+  构建走 `deploy/scripts/build-push-sources.ps1`（独立于 Docker 四镜像 CI：
   读真源、amd64+arm64 双架构、tag 已存在拒绝覆盖），源包内容更新就升这个字段，
   不要手工 `docker tag`/`push` 更大的空版本号
   （曾出现 `2.2.0` 号大但内容旧、`2.1.2` 号小但内容新的混乱）。

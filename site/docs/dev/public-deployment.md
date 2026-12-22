@@ -232,7 +232,7 @@ TLS 可以放在：
 
 | 形态 | 谁在跑 | Web 页面来自 | 后端 API 在哪 | 谁需要登录 |
 |---|---|---|---|---|
-| **Docker 一体** | web(nginx)+apiserver+drpy+danmu | 同一部署的 web | 同部署 apiserver | 浏览器登录；TV/PC 令牌；Fongmi key |
+| **Docker 一体** | web(nginx)+apiserver+drpy+pyrt+danmu | 同一部署的 web | 同部署 apiserver | 浏览器登录；TV/PC 令牌；Fongmi key |
 | **fnOS 一体（直连 30010）** | meowd+apiserver+web | meowd 静态目录 | meowd/内嵌 apiserver | 浏览器登录；TV/PC 令牌；Fongmi key |
 | **fnOS（仅 5666 网关）** | 同上，入口走 fnOS 网关 | 网关代理的同一 web | 网关后的 meowd | 浏览器：fnOS 登录（启用应用账号时再加一次应用登录）；TV 远程不可用 |
 | **TV 本地网关** | 端内 GatewayServer + 复用 ApiServer | TV 本地打包资源（`meow.local`） | 端内 127.0.0.1 | **不登录**（只在本机回环） |
@@ -251,11 +251,11 @@ TLS 可以放在：
 公网 30010（或 443，web 容器内 nginx）
  ├─ /api/* ... 应用内会话/令牌
  └─ /config.json?key=...
-只发布 web；apiserver/drpy/danmu 全部 127.0.0.1
+只发布 web；apiserver/drpy/danmu 全部 127.0.0.1（pyrt 当前 compose 仍映射 0.0.0.0:30014，公网部署需用防火墙拦截）
 ```
 
 - `MEOW_AUTH_MODE=on`：首启生成 setup 令牌并打印；
-- `APISERVER_BIND=127.0.0.1`、`DRPY_PORT=127.0.0.1:30013`、`DANMU_BIND=127.0.0.1`；
+- `APISERVER_BIND=127.0.0.1`、`DRPY_PORT=30013`、`DANMU_BIND=127.0.0.1`；pyrt 由防火墙拦截 30014；
 - `MEOW_CORS=https://域名,http://meow.local,http://tauri.localhost,tauri://localhost`；
 - 若用 443：证书挂载到 web 容器；若坚持 HTTP：只开 30010，按 §9.2。
 
@@ -418,7 +418,7 @@ TLS 可以放在：
 | # | 改动 | 判据 |
 |---|---|---|
 | C1 | `MEOW_AUTH_MODE`、`MEOW_CONFIG_KEY`、`MEOW_ALLOW_CIDR` 进 `.env.example` | 默认不改变旧部署 |
-| C2 | drpy/danmu 端口收口；web 只发布一个入口 | `ss` 无 0.0.0.0:30013 |
+| C2 | drpy/pyrt/danmu 端口收口；web 只发布一个入口 | `ss` 无 0.0.0.0:30013/30014 |
 | C3 | web 容器 nginx TLS 模板（可选 443）；限流**不覆盖** `/api/proxy/`、`/api/library/stream`（播放并发分片） | 证书可用；HTTP→HTTPS；播放不被 503 |
 | C4 | fnOS：`MEOW_SHELL_BIND` 策略/向导（直连 vs 仅网关） | 两种模式都能启动 |
 | C5 | fnOS：meowd rustls（可选 TLS） | 证书路径生效 |
@@ -471,7 +471,7 @@ curl -b c.jar -H 'Content-Type: application/json' \
 curl -o /dev/null -w '%{http_code}\n' "$H/api/proxy/danmaku?url=http://127.0.0.1:9979/api/config" # 拒
 
 # 端口
-ss -lntp | grep -E ':(30010|30011|30012|30013|443)'   # 只有入口在 0.0.0.0
+ss -lntp | grep -E ':(30010|30011|30012|30013|30014|443)'   # 只有入口在 0.0.0.0
 ```
 
 ## 十四、回滚

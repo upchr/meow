@@ -31,6 +31,7 @@ docker compose up -d
 |---|---|---|
 | `MEOW_VERSION` | web + apiserver 镜像 tag | `latest`（跟随最新发布；要固定才填） |
 | `DRPY_VERSION` | drpy tag，**独立版本线**，不要跟着 `MEOW_VERSION` 改 | 编排内钉死的版本 |
+| `PYRT_VERSION` | pyrt tag，**独立版本线**，不要跟着 `MEOW_VERSION` 改 | `latest` |
 | `WEB_PORT` | 浏览器访问端口 | `30010` |
 | `APISERVER_BIND` / `APISERVER_PORT` | 后端绑定地址与端口 | `127.0.0.1` / `30011` |
 | `DANMU_BIND` / `DANMU_API_PORT` | 弹幕服务绑定地址与端口 | `127.0.0.1` / `30012` |
@@ -80,7 +81,7 @@ docker compose -f docker-compose.build.yml up -d --build   # 或：在本地把�
 ```
 
 与「直接下编排文件」的区别只是多了一份仓库与示例配置；项目名与容器名一致，两种方式无缝切换。
-三个镜像都支持 amd64 + arm64，Docker 按本机架构自动选。
+仓库构建的四个镜像（web / apiserver / drpy / pyrt）都支持 amd64 + arm64，Docker 按本机架构自动选；弹幕聚合官方镜像同为双架构。
 
 ::: details 只想起一部分容器
 
@@ -104,7 +105,7 @@ docker compose up -d web                         # 只起前端，连远端后�
 
 ### 局域网访问与令牌
 
-默认 `apiserver` 与 `danmu_api` 只绑 `127.0.0.1`，外部只能走 web 的 nginx 反代。
+默认 `apiserver`、`drpy` 与 `danmu_api` 只绑 `127.0.0.1`，正常访问统一走 web 的 nginx 反代；`pyrt` 当前 compose 仍映射宿主 `0.0.0.0:30014`，公网部署需在防火墙拦截 30014。
 TV / 手机直连后端要三件事：**`APISERVER_BIND=0.0.0.0`**、
 **设 `MEOW_AUTH_TOKEN`**（否则同网段任何人都能清空你的收藏与配置）、
 **客户端在设置 →「连接」→「写操作令牌」填同一个值**（令牌只注入后端，web 不转发，不填会 401）。

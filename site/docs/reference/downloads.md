@@ -110,7 +110,7 @@ Web 形态不下载安装包，直接拉镜像：
 
 - 默认拉 `latest`，跟随最新发布；要固定版本：`meow-web` / `meow-apiserver` 用 `MEOW_VERSION`，
   `meow-drpy` 用 `DRPY_VERSION`，`meow-pyrt` 用 `PYRT_VERSION`。
-  `chrplus/meow-web` / `meow-apiserver` / `meow-drpy` 都含 amd64 + arm64，Docker 按本机架构自动选。
+  `chrplus/meow-web` / `meow-apiserver` / `meow-drpy` / `meow-pyrt` 都含 amd64 + arm64，Docker 按本机架构自动选。
 - `chrplus/meow-sources` 当前为 **2.2.3**（默认五仓，349 个站点条目；`latest` 同版本），
   要固定就写 `chrplus/meow-sources:2.2.3`。
 - **升级要 `docker compose pull`**：`up -d` 看到本地已有同名镜像就不会重新拉，版本会一直停在旧的。

@@ -9,7 +9,8 @@
 
 它分四段：`chains` 四条链路入口（pc / pc_macos / tv / docker，各带 `runner` 与理由）；`plugins` 七个插件
 （`apiserver`/`drpy` 为 required，其余失败不阻断；每个单元用 `chain` 声明归属：
-`plugins` 链建 5 个 PC 插件，`tv-python` / `tv-node` 归 `tv-plugins` 链）；`index` 指向
+`plugins` 链登记 5 个 PC 插件单元，`tv-python` / `tv-node` 归 `tv-plugins` 链；`node` 由
+danmu 构建脚本一并产出，实际发布 6 个 PC 插件包）；`index` 指向
 `server/build-release.ps1`（打 zip 并生成带 sha256 的 `packages.json`）；`version` 指向
 `bump-version.ps1`。
 
@@ -37,7 +38,7 @@
 `-Check` 在三个 workflow 都会跑；`Cargo.lock` 未同步时，报错会给出 `cargo update` 的修法。
 
 ::: danger 版本线不统一
-壳和 `apiserver` 插件跟 `client/package.json`；`drpy`、`danmu-api`、TV 模块是**独立版本线**。
+壳和 `apiserver` 插件跟 `client/package.json`；`drpy`、`pyrt`、`danmu-api`、`node`、TV 模块是**独立版本线**。
 `release.yml` 只对壳类 tag 校验“tag 后缀 == package.json”，`plugins-v*` / `tv-plugins-v*`
 不校验；不要拿壳版本去推模块 tag。★ TV 模块版本**随 App 版本单调**（1.3.0 起，release
 plan 算好传参）：`tv-python = 0.<App 次版本>.<App 修订号>`、
@@ -49,10 +50,10 @@ plan 算好传参）：`tv-python = 0.<App 次版本>.<App 修订号>`、
 
 | tag | 构建什么 | 建 Release |
 |---|---|---|
-| `release-v*` | Web + TV + PC + macOS dmg + iOS IPA + 全量插件 + Docker 三镜像 + **fnOS fpk ×2** | ✅ draft |
+| `release-v*` | Web + TV + PC + macOS dmg + iOS IPA + 全量插件 + Docker 四镜像 + **fnOS fpk ×2** | ✅ draft |
 | `tv-v*` | TV APK（不带运行时模块） | ✅ draft |
 | `pc-v*` | PC 壳 + apiserver 插件 | ✅ draft |
-| `plugins-v*` | PC 插件 ×5（`chain: plugins`；tv-node 归 `tv-plugins-v*`） | ✅ draft |
+| `plugins-v*` | PC 插件 ×6（apiserver / drpy / pyrt / ffmpeg / danmu-api / node；tv-node 归 `tv-plugins-v*`） | ✅ draft |
 | `tv-plugins-v*` | TV 运行时模块 ×3 ABI | ✅ draft |
 | `fpk-v*` | 另一 workflow：x86/arm 套件（补包用）；全量 `release-v*` 也调它构建，但包进主 Release | ✅ draft（仅单链） |
 
@@ -64,7 +65,7 @@ pyrt 四个镜像，不含 sources。源包更新后由私仓
 `1.5.9` 同期源导入镜像为 **2.2.3**，不要拿 `MEOW_VERSION` 去找它。
 :::
 
-**产物体积（1.2.22 实测）**：`apiserver-*.zip` ≈46MB；`meow_*_x86.fpk` ≈38MB、`arm` ≈37MB。
+**产物体积（1.6.7 实测）**：`apiserver-*.zip` ≈47MB；`meow_*_x86.fpk` ≈46MB、`arm` ≈44MB。
 体积比 1.2.21 之前那版小，不是漏打依赖 —— `server/host/guard-libs` 源目录 34MB（unidbg/
 unicorn/keystone 等），构建期按目标 CPU 平台裁剪到 15~16MB，规则与断言在
 `server/tools/guard/trim-guard-libs.sh|ps1`，裁剪后由 `jvm.GuardNativeProbe` 验证本平台
@@ -140,13 +141,14 @@ CI 建 draft Release → 人工 Publish → release:published
 |---|---|---|---|---|
 | PC（Tauri） | `meow-pc`（exe） | — | 插件源（`packages.json`/`index.json`） | JS 算候选 → Rust 单次 GET |
 | TV（Android） | `meow-tv`（apk） | `tv-node-<abi>` / `danmu-payload` | — | JS 算候选 → 原生 pipe 并发竞速 |
+| macOS（Tauri） | `meow-pc-macos-arm64` / `meow-pc-macos-x64`（dmg） | — | `packages-macos-arm64.json` / `packages-macos-x64.json`（同 6 个插件 id，按架构） | JS 算候选 → Rust 单次 GET |
 | Web / Docker | 无自更新（更新中心隐藏该行） | — | — | — |
 | fnOS | fpk（FnDepot `fnpack.json` 主 + 主仓 `fpk-updates` 镜像） | — | — | `fpkUpgrade.ts` → meowd RPC |
 
 - **源优先级**：手填 `Prefs.updateSource` > 内置默认 > 插件源（`getPluginSource()`，仅 Tauri）。
   备用源只在主源失败后试，**不自动回落官方源**（自定义源可能是 fork/内网，静默换源会
   提示错误版本）。TV 的模块/载荷用同一份源与令牌。
-- **校验**：两端原生都要求 `sha256` 非空并校验，不匹配不落盘；只接受 `http(s)`。
+- **校验**：各端原生都要求 `sha256` 非空并校验，不匹配不落盘；只接受 `http(s)`。
   清单缺 `sha256` 时直接拒绝下载。
 - **令牌**：`Prefs.updateToken` 只进原生请求头（不进 URL/日志）；带 token 的请求不挂代理
   （私有仓必须直连）。

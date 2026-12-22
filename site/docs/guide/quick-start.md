@@ -40,7 +40,7 @@ docker compose up -d
 | `web` | nginx + 静态文件（不含 JVM） | 30010 |
 | `apiserver` | 后端（Java）+ 爬虫包 + ffmpeg（不含 nginx） | 30011，默认只绑本机 |
 | `drpy` | JS 源的运行时（跑 `.js` 源） | 30013 |
-| `pyrt` | Python 源运行时（`.py`） | 30014，默认只绑本机 |
+| `pyrt` | Python 源运行时（`.py`） | 30014 |
 | `danmu_api` | 弹幕聚合（可选） | 30012，默认只绑本机 |
 
 **drpy 不建议省**：导入大型配置时，几百个 JS 源没有它会直接判「不可用」。
