@@ -3018,6 +3018,33 @@ html[data-mode='light'] {
   transform: scale(1.12);
   transition: opacity 0.3s ease;
 }
+/*
+ * 有真实播放帧快照时：保留可辨认的画面内容（轻模糊、不放大裁切），
+ * 深色主题下额外压暗 scrim，保证左侧文字对比度；浅色仍用原有的亮纱。
+ */
+.hero-bg--frame {
+  opacity: 0.82;
+  filter: blur(1.5px) saturate(1.05) brightness(0.78);
+  transform: scale(1.02);
+}
+@media (hover: hover) and (pointer: fine) {
+  .hero-card--snapshot:hover .hero-bg--frame {
+    opacity: 0.88;
+  }
+}
+html:not([data-mode='light']) .hero-card--snapshot {
+  --hero-scrim: linear-gradient(
+    to right,
+    rgba(0, 0, 0, 0.84),
+    rgba(0, 0, 0, 0.58) 55%,
+    rgba(0, 0, 0, 0.76)
+  );
+}
+html[data-mode='light'] .hero-bg--frame {
+  opacity: 0.42;
+  filter: blur(2px) saturate(1.02) brightness(1.08);
+  transform: scale(1.02);
+}
 @media (hover: hover) and (pointer: fine) {
   .hero-card:hover .hero-bg {
     opacity: 0.85;

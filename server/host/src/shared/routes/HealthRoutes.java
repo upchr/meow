@@ -201,6 +201,13 @@ public final class HealthRoutes {
         public volatile long lastSlowEmptyAt;
         /** 上一次慢空 TTL 到期放行的时刻（放行本身也要节流）。 */
         public volatile long lastSlowEmptyProbeAt;
+        /** 最近一次手动「站点体检」（/api/health/probe）的时间和结果；与 lastProbeAt 的 TTL 放行含义无关。 */
+        public volatile long probeAt;
+        public volatile boolean probeOk;
+        public volatile long probeMs;
+        public volatile String probeError = "";
+        public volatile int probeClasses;
+        public volatile int probeItems;
     }
 
     private static final Map<String, SiteHealth> HEALTH = new ConcurrentHashMap<>();
@@ -859,6 +866,20 @@ public final class HealthRoutes {
         saveQuietly();
     }
 
+    /** 记录一次手动站点体检结果（/api/health/probe）；不改累计健康计数，只供摘要展示。 */
+    public static void recordProbeResult(
+            String site, boolean ok, long ms, String error, int classes, int items) {
+        if (site == null || site.isEmpty()) return;
+        SiteHealth h = healthOf(site);
+        h.probeAt = System.currentTimeMillis();
+        h.probeOk = ok;
+        h.probeMs = Math.max(0L, ms);
+        h.probeError = error == null ? "" : error;
+        h.probeClasses = Math.max(0, classes);
+        h.probeItems = Math.max(0, items);
+        saveQuietly();
+    }
+
     /** {@code /api/health/state} 的响应体。 */
     public static String stateJson() {
         JSONArray degraded = new JSONArray();
@@ -876,7 +897,13 @@ public final class HealthRoutes {
                         .put("unsupportedReason", h.unsupportedReason)
                         .put("lastCount", h.lastCount)
                         .put("lastCostMs", h.lastCostMs)
-                        .put("lastOkAt", h.lastOkAt).put("lastFailAt", h.lastFailAt);
+                        .put("lastOkAt", h.lastOkAt).put("lastFailAt", h.lastFailAt)
+                        .put("probeAt", h.probeAt)
+                        .put("probeOk", h.probeOk)
+                        .put("probeMs", h.probeMs)
+                        .put("probeError", h.probeError)
+                        .put("probeClasses", h.probeClasses)
+                        .put("probeItems", h.probeItems);
                 if (h.degraded) degraded.put(e.getKey());
                 if (h.disabled) disabled.put(e.getKey());
                 if (h.unsupported) unsupported.put(e.getKey());
@@ -973,7 +1000,13 @@ public final class HealthRoutes {
                          * （timeoutStreak 还在、但没有基准时间）。
                          */
                         .put("lastTimeoutAt", h.lastTimeoutAt)
-                        .put("lastProbeAt", h.lastProbeAt);
+                        .put("lastProbeAt", h.lastProbeAt)
+                        .put("probeAt", h.probeAt)
+                        .put("probeOk", h.probeOk)
+                        .put("probeMs", h.probeMs)
+                        .put("probeError", h.probeError)
+                        .put("probeClasses", h.probeClasses)
+                        .put("probeItems", h.probeItems);
                 items.put(e.getKey(), o);
             }
             JSONObject root = new JSONObject();
@@ -1040,6 +1073,12 @@ public final class HealthRoutes {
                 h.timeoutStreak = o.optInt("timeoutStreak");
                 h.lastTimeoutAt = o.optLong("lastTimeoutAt");
                 h.lastProbeAt = o.optLong("lastProbeAt");
+                h.probeAt = o.optLong("probeAt");
+                h.probeOk = o.optBoolean("probeOk");
+                h.probeMs = o.optLong("probeMs");
+                h.probeError = o.optString("probeError", "");
+                h.probeClasses = o.optInt("probeClasses");
+                h.probeItems = o.optInt("probeItems");
                 // 窗口是老版本没有的字段：读不到就保持空窗口，
                 // 第一次调用会自然填上（分数从 0 开始，不偏袒任何源）
                 String win = o.optString("win", "");

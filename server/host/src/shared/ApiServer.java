@@ -4761,6 +4761,8 @@ public class ApiServer {
         long t0 = System.currentTimeMillis();
         String error = "";
         boolean okFlag = false;
+        int classes = 0;
+        int items = 0;
         try {
             // 单独起线程 + Future.get(timeout)：spider 内部没有统一超时约束
             // （搜索那边也是这么处理的），不套一层的话卡在 socket 读上的源
@@ -4773,6 +4775,17 @@ public class ApiServer {
             String out = ft.get(routes.HealthRoutes.PROBE_SITE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             okFlag = out != null && !out.trim().isEmpty() && !isErrorPayload(out);
             if (!okFlag) error = "empty or error payload";
+            if (okFlag) {
+                try {
+                    JSONObject home = new JSONObject(out);
+                    JSONArray c = home.optJSONArray("class");
+                    if (c != null) classes = c.length();
+                    JSONArray l = home.optJSONArray("list");
+                    if (l != null) items = l.length();
+                } catch (Throwable ignored) {
+                    // 非标准 home 结构仍算探活成功，只是摘要没有分类/条目数字
+                }
+            }
         } catch (java.util.concurrent.TimeoutException te) {
             error = "timeout";
             // 超时也要让健康表知道：call() 自己还没返回，recordHealth 不会记这笔
@@ -4800,7 +4813,14 @@ public class ApiServer {
             r.put("ok", okFlag);
             r.put("ms", ms);
             r.put("error", okFlag ? "" : error);
+            r.put("classes", classes);
+            r.put("items", items);
         } catch (Exception ignored) {
+        }
+        // 体检结果单独落一份摘要（不改变健康分/累计成功失败）；前端刷新后仍能看到上次摘要
+        try {
+            routes.HealthRoutes.recordProbeResult(site, okFlag, ms, okFlag ? "" : error, classes, items);
+        } catch (Throwable ignored) {
         }
         return r;
     }

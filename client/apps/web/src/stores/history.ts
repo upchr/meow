@@ -18,6 +18,7 @@
  */
 
 import { getPrefs } from './prefs'
+import { clearWatchSnapshots, deleteWatchSnapshot } from './watchSnapshot'
 // 删除要把远端那份也删掉，否则下一次启动的并集合并会把它拉回来（见下方墓碑）。
 // api 只在类型层依赖本模块（`import type { HistoryItem }`），运行期无循环。
 import { clearStateProgress, deleteStateProgress } from '@/api'
@@ -425,6 +426,8 @@ export function clearProgress(
   key: { site: string; vod_id: string },
   opts: { notify?: boolean } = {},
 ): void {
+  // 进度清掉时一并丢弃旧画面快照：下次从头看不该还显示上一次看到一半的截图
+  deleteWatchSnapshot(key.site, key.vod_id)
   const list = listHistory()
   const idx = list.findIndex((x) => x.site === key.site && x.vod_id === key.vod_id)
   if (idx < 0) return
@@ -440,6 +443,7 @@ export function clearProgress(
 }
 
 export function removeHistory(site: string, vodId: string) {
+  deleteWatchSnapshot(site, vodId)
   persist(listHistory().filter((x) => !(x.site === site && x.vod_id === vodId)))
   // 只删本地的话，下一次启动的并集合并又会把它拉回来
   queueTombstone(site, vodId)
@@ -447,6 +451,7 @@ export function removeHistory(site: string, vodId: string) {
 }
 
 export function clearHistory() {
+  clearWatchSnapshots()
   persist([])
   /*
    * 清空必须同时清远端：后端 `state-progress.json` 是跨端共享的，

@@ -33,6 +33,7 @@ import {
   type Prefs,
 } from '@/stores/prefs'
 import { getSkipMarks, setSkipMark, type SkipMarks } from '@/stores/skipMarks'
+import { captureVideoFrame } from '@/stores/watchSnapshot'
 import { isTvEnv } from '@/composables/useCardCols'
 import { isIosPhone } from '@/compat/ua'
 import { hasFinePointer, isFnosAppWebView, isIosShell, isTvShell } from '@/compat/shell'
@@ -10825,6 +10826,8 @@ defineExpose({
   restart,
   seekTo,
   getTime,
+  /** 截当前视频帧为 320×180 JPEG dataURL；原生播放/画布污染/未就绪返回 null */
+  captureSnapshot: () => captureVideoFrame(video.value),
   pause,
   /** 程序性暂停（换集/换线）：不标记"用户想暂停"，不压制随后的自动起播 */
   pauseSilent,

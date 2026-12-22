@@ -44,6 +44,13 @@ export interface SiteHealthDetail {
   lastError: string
   lastOkAt: number
   lastFailAt: number
+  /** 最近一次手动站点体检（/api/health/probe）的时间与结果摘要 */
+  probeAt?: number
+  probeOk?: boolean
+  probeMs?: number
+  probeError?: string
+  probeClasses?: number
+  probeItems?: number
 }
 
 export interface HealthState {
@@ -63,6 +70,10 @@ export interface ProbeResult {
   ms: number
   /** 失败原因；ok 时为空串。后端已剥掉 FutureTask/InvocationTarget 外壳 */
   error: string
+  /** 体检 home 返回的分类数（非标准结构可能为 0） */
+  classes?: number
+  /** 体检 home 返回的条目数（非标准结构可能为 0） */
+  items?: number
 }
 
 export async function fetchHealthState(): Promise<HealthState> {

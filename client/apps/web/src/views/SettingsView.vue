@@ -182,7 +182,8 @@ import {
 // 片库的配置与增删改已挪到「片库」页本身（设置页只管应用行为，
 // 不管内容来源）；这里只剩离线缓存的列表与删除。
 import { controlCache, invalidateTranscodeProbe, listCache } from '@/api/library'
-import { clearGuardBreaker, fetchHealthState, fetchGuardBreaker, probeSites, resetHealth, setSitesDisabled } from '@/api/health'
+import { clearGuardBreaker, fetchHealthState, fetchGuardBreaker, probeSites, resetHealth, setSitesDisabled, type SiteHealthDetail } from '@/api/health'
+import { probeDetailText, summarizeSiteProbes } from '@/utils/siteProbeSummary'
 import type { Site } from '@/api/types'
 import { listFavorites } from '@/stores/favorites'
 import {
@@ -2861,7 +2862,12 @@ const probing = ref(false)
  * 用它补 tooltip 里的细节，列表本身仍以 /api/sites 为准——
  * 站点表才是"有哪些源"的真源，state 只记"调过的源"。
  */
-const healthDetailMap = ref<Record<string, { streak: number; lastOkAt: number; lastFailAt: number }>>({})
+const healthDetailMap = ref<Record<string, SiteHealthDetail>>({})
+/** 最近一次手动站点体检摘要（按当前站点表盘点，不混累计健康状态） */
+const siteProbeSummary = computed(() => summarizeSiteProbes(store.sortedSites, healthDetailMap.value))
+function siteProbeDetail(s: Site): string {
+  return probeDetailText(s, healthDetailMap.value[s.key])
+}
 /**
  * GuardBreaker 熔断状态（/api/debug/guard-breaker）：只有加密 Guard 源会被熔断，
  * 和上面的 HealthRoutes 是两套独立状态，必须单独拉取合并展示。
@@ -2907,12 +2913,7 @@ function ago(at: number): string {
 async function loadHealthDetail() {
   try {
     const s = await fetchHealthState()
-    const map: Record<string, { streak: number; lastOkAt: number; lastFailAt: number }> = {}
-    for (const key of Object.keys(s.sites || {})) {
-      const v = s.sites[key]
-      map[key] = { streak: v.streak, lastOkAt: v.lastOkAt, lastFailAt: v.lastFailAt }
-    }
-    healthDetailMap.value = map
+    healthDetailMap.value = s.sites || {}
   } catch {
     /* state 拿不到不影响列表：/api/sites 那份已经够渲染 */
   }
@@ -7223,6 +7224,8 @@ onMounted(async () => {
   window.addEventListener('meow:sync-pull-error', onPullErrorChanged)
   searchWordCount.value = listSearchHistory().length
   await loadPolicy()
+  // 站点体检摘要/源健康要在「搜索与源」区块和弹层首次打开前就绪
+  void loadHealthDetail()
   danmakuSavedSnap.value = danmakuSnap()
   void refreshBackendAuth()
   void refreshPanStatus()
@@ -10120,8 +10123,22 @@ onBeforeUnmount(() => {
       >
         {{ sourceHealthMsg }}
       </p>
+      <div
+        v-if="siteProbeSummary.checked > 0"
+        data-site-probe-summary
+        class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3"
+      >
+        <span>上次站点体检：</span>
+        <span class="text-ok">可用 {{ siteProbeSummary.ok }}</span>
+        <span v-if="siteProbeSummary.failed" class="text-hot">失败 {{ siteProbeSummary.failed }}</span>
+        <span v-if="siteProbeSummary.timeout" class="text-warn">超时 {{ siteProbeSummary.timeout }}</span>
+        <span v-if="siteProbeSummary.unsupported">待配置 {{ siteProbeSummary.unsupported }}</span>
+        <span v-if="siteProbeSummary.disabled">已停用 {{ siteProbeSummary.disabled }}</span>
+        <span v-if="siteProbeSummary.unchecked">未体检 {{ siteProbeSummary.unchecked }}</span>
+        <span v-if="siteProbeSummary.lastAt">· {{ ago(siteProbeSummary.lastAt) }}</span>
+      </div>
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
-        清掉跳过/降档标记，下次全量重搜。
+        清掉跳过/降档标记，下次全量重搜。站点体检在「站点明细」里点「检测全部」，按每站首页返回的分类数/耗时给出摘要。
       </p>
 
       <!-- 源运行环境：决定 .js/.py 源由哪台机器执行；广告过滤是可选后端策略 -->
@@ -12633,9 +12650,9 @@ onBeforeUnmount(() => {
             class="rounded-md bg-card px-2.5 py-1 text-[11px] hover:bg-card-hover"
             @click="probeSelected()"
             :disabled="probing"
-            :title="siteSel.size ? `探测选中的 ${siteSel.size} 个源` : '探测当前筛选里的全部源'"
+            :title="siteSel.size ? `体检选中的 ${siteSel.size} 个源` : '体检当前筛选里的全部源（只请求首页）'"
           >
-            {{ probing ? '探活中…' : siteSel.size ? `探测选中(${siteSel.size})` : siteFilter === 'all' ? '检测全部' : '检测当前' }}
+            {{ probing ? '体检中…' : siteSel.size ? `体检选中(${siteSel.size})` : siteFilter === 'all' ? '检测全部' : '检测当前' }}
           </button>
           <button
             class="rounded-md bg-card px-2.5 py-1 text-[11px] hover:bg-card-hover"
@@ -12643,6 +12660,28 @@ onBeforeUnmount(() => {
           >
             返回
           </button>
+        </div>
+
+        <!-- 体检摘要：最近一次手动 /api/health/probe 的汇总，刷新/重开弹层后仍保留 -->
+        <div
+          data-site-probe-summary
+          class="mt-1.5 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-field px-2.5 py-1.5 text-[11px] text-ink-3"
+        >
+          <template v-if="siteProbeSummary.checked > 0">
+            <span class="font-medium text-ink-2">体检摘要</span>
+            <span class="text-ok">可用 {{ siteProbeSummary.ok }}</span>
+            <span v-if="siteProbeSummary.failed" class="text-hot">失败 {{ siteProbeSummary.failed }}</span>
+            <span v-if="siteProbeSummary.timeout" class="text-warn">超时 {{ siteProbeSummary.timeout }}</span>
+            <span v-if="siteProbeSummary.unsupported">待配置 {{ siteProbeSummary.unsupported }}</span>
+            <span v-if="siteProbeSummary.disabled">已停用 {{ siteProbeSummary.disabled }}</span>
+            <span v-if="siteProbeSummary.unchecked">未体检 {{ siteProbeSummary.unchecked }}</span>
+            <span class="flex-1" />
+            <span>上次 {{ ago(siteProbeSummary.lastAt) }}</span>
+          </template>
+          <template v-else>
+            <span>体检摘要</span>
+            <span>还没有体检记录，点右上角「检测全部」开始</span>
+          </template>
         </div>
 
         <!-- 筛选页签：按状态找源。270 个源靠滚动找不到的。 -->
@@ -12809,6 +12848,14 @@ onBeforeUnmount(() => {
                 </span>
               </div>
               <div class="flex min-w-0 items-center gap-2 text-[10px] text-ink-3">
+                <!-- 最近一次手动体检摘要：分类数 / 耗时 / 失败原因；与累计健康计数分开 -->
+                <span
+                  v-if="siteProbeDetail(s)"
+                  class="min-w-0 max-w-[17rem] shrink truncate rounded bg-field px-1.5 py-0.5"
+                  :title="siteProbeDetail(s)"
+                >
+                  {{ siteProbeDetail(s) }}
+                </span>
                 <!-- api 可收缩 + 截断；title 保留全文 -->
                 <code class="min-w-0 max-w-[22rem] shrink truncate rounded bg-field px-1.5 py-0.5" :title="s.api">
                   {{ s.api }}

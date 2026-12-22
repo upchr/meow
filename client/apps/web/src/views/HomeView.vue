@@ -10,6 +10,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import { useAppStore } from '@/stores/app'
 import { pushHistory, listHistory, type HistoryItem } from '@/stores/history'
+import { getWatchSnapshot, snapshotMatchesEpisode, type WatchSnapshot } from '@/stores/watchSnapshot'
 import { getPrefs } from '@/stores/prefs'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
@@ -134,6 +135,36 @@ function onPrefsChanged(e: Event): void {
   const d = (e as CustomEvent<{ homeHero?: boolean }>).detail
   heroEnabled.value = typeof d?.homeHero === 'boolean' ? d.homeHero : getPrefs().homeHero !== false
 }
+
+/**
+ * 最近一次播放画面快照：有且集数对得上时，hero 背景用真实帧而不是海报模糊版；
+ * 没有（老用户 / 原生播放 / 跨域画布失败）完整回退到原来的海报氛围背景。
+ */
+const resumeSnapshot = ref<WatchSnapshot | null>(null)
+
+function refreshResumeSnapshot(): void {
+  const it = resume.value
+  if (!it || !heroEnabled.value) {
+    resumeSnapshot.value = null
+    return
+  }
+  const s = getWatchSnapshot(it.site, it.vod_id)
+  resumeSnapshot.value = s && snapshotMatchesEpisode(s, it.ep || '') ? s : null
+}
+
+watch(
+  () =>
+    [
+      resume.value?.site,
+      resume.value?.vod_id,
+      resume.value?.ep,
+      resume.value?.ep_at,
+      resume.value?.at,
+      heroEnabled.value,
+    ] as const,
+  refreshResumeSnapshot,
+  { immediate: true },
+)
 
 /**
  * 续播片的元数据（简介/年份/地区/主演…）。
@@ -265,6 +296,12 @@ const resumePct = computed(() => {
   const it = resume.value
   if (!it?.dur || !it.pos) return 0
   return Math.min(100, Math.max(0, (it.pos / it.dur) * 100))
+})
+
+/** 有真实画面快照用快照，否则用海报（代理）——模板里只看这一个值 */
+const resumeBg = computed(() => {
+  if (resumeSnapshot.value?.image) return resumeSnapshot.value.image
+  return resumePic.value ? proxyImage(resumePic.value) : ''
 })
 
 function fmtClock(sec: number): string {
@@ -1104,11 +1141,13 @@ watch(
         v-if="online && heroEnabled && resume"
         data-tv-col="hero"
         class="surface-1 hero-card group relative mb-5 overflow-hidden rounded-panel"
+        :class="{ 'hero-card--snapshot': !!resumeSnapshot }"
       >
-        <!-- 背景：同一张海报放大 + 模糊，只做氛围；TV/老内核由 CSS 关掉 filter -->
+        <!-- 背景：有播放快照用真实帧；否则海报放大 + 模糊做氛围。TV/老内核由 CSS 关掉 filter -->
         <div
           class="hero-bg pointer-events-none absolute inset-0"
-          :style="heroImgOn ? { backgroundImage: `url(${proxyImage(resumePic)})` } : undefined"
+          :class="{ 'hero-bg--frame': !!resumeSnapshot }"
+          :style="heroImgOn && resumeBg ? { backgroundImage: `url('${resumeBg}')` } : undefined"
           aria-hidden="true"
         />
         <div class="hero-scrim pointer-events-none absolute inset-0" />
