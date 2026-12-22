@@ -9,6 +9,8 @@ on:
       - 'server/qqbot/**'
       - '.github/workflows/qqbot-test.yml'
   push:
+    # GitHub 对 tag push 不评估 paths 过滤；必须限定 branches，否则推 tag 也会触发。
+    branches: ['**']
     paths:
       - 'server/qqbot/**'
       - '.github/workflows/qqbot-test.yml'
