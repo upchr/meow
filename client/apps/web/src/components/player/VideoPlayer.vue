@@ -1752,6 +1752,22 @@ function applyNoAudioCrossOrigin() {
   }
 }
 
+/**
+ * 是否跨源的后端代理直连流（TV 壳页面在 meow.local，媒体走 127.0.0.1:9978）。
+ *
+ * <p>代理响应会回显 ACAO；给这种直连 `<video>` 开 crossorigin=anonymous，
+ * canvas 才不会被判跨源污染，首页续播快照才能截到真实播放帧。只认 `/api/proxy/`
+ * 路径，第三方直链不带 CORS 头，贸然开 CORS 反而会播不了。
+ */
+function isCrossOriginBackendProxy(url: string): boolean {
+  try {
+    const u = new URL(url, location.href)
+    return u.origin !== location.origin && /\/api\/proxy\//.test(u.pathname)
+  } catch {
+    return false
+  }
+}
+
 /** 采样一拍 WebAudio 能量；返回 null = 通道不可用/元素不在播 */
 function sampleNoAudioEnergy(): number | null {
   const v = video.value
@@ -3349,6 +3365,10 @@ function setupSource(url: string) {
   const isMpd = String(props.playFormat || '').toLowerCase().includes('dash')
     || lower.includes('.mpd') || lower.includes('dash+xml')
     || /[?&]type=mpd(?:&|$)/.test(lower)
+  // TV 壳跨源代理直连：开 CORS 才能截帧快照（见 isCrossOriginBackendProxy）
+  if (!isM3u8 && !isMpd && isCrossOriginBackendProxy(url)) {
+    if (v.crossOrigin !== 'anonymous') v.crossOrigin = 'anonymous'
+  }
 
   if (isMpd && typeof MediaSource !== 'undefined') {
     import('dashjs')
