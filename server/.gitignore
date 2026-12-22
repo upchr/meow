@@ -37,6 +37,8 @@ host/policy.json
 host/policy.json.bak
 # 运行时可能生成的数据目录
 host/data/
+# 宿主机运行期生成的设备身份/链路密钥（server/config/apikeys.json），按机器绑定
+/config/
 
 # ── 调试抓包残留：代码零引用，不入库 ────────────────────────
 # 弹幕 XML 与搜索 JSON 快照。实测 f_srch/srch/v2 三者 md5 完全相同
