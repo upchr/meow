@@ -115,6 +115,20 @@ iqiyi / tencent / danmu_api / aggregator
 - 前端预取调试桥 `window.__meowPrefetch.state` 由 `PlayView.vue` 的 `watch(prefetchState, ..., { flush: 'sync' })` 同步，
   切集清空与界面同一拍生效。
 
+### 4.2 离线缓存快照（1.6.7）
+
+离线缓存不再依赖上面的全局磁盘缓存作为权威。下载完成前 `VideoCache.finishDone` 调
+`ApiServer.resolveDanmakuForCache`：先试精确直取地址（与在线同一解析链）；失败或没有直取地址时，
+按片名 + 集数 + 年份 + 上/中/下分段并发搜各源，最多等 15 秒收敛（`CACHE_DANMAKU_BEST_WAIT_MS`），
+聚合源在条数不低于单源最大 50% 时优先，否则取条数最多单源；标题搜索候选少于 **120 条**
+（`CACHE_DANMAKU_MIN_TAGS`）按低质量 / 误匹配丢弃（`status=low_quality`）。
+
+结果以临时文件 + 原子改名写入 `cache/video/<id>/danmaku.xml`（任务专属，随视频缓存删除/淘汰），
+状态写进该集 `meta.json`（`danmakuCached / danmakuSource / danmakuCount / danmakuParams / danmakuStatus`）。
+`GET /api/cache?id=` 有快照时返回 `danmakuCacheUrl=/api/proxy/danmaku/xml?id=cache:<id>`；
+离线播放优先读快照，不依赖全局缓存的 30 天 TTL / LRU，也不会被同名不同年或错集覆盖。
+全局缓存「清过期 / 全清」不动快照。
+
 ## 五、播放器侧的调度
 
 三条硬规则：

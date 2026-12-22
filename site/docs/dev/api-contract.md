@@ -600,7 +600,7 @@ id 由我们自己的 `/list` 或 `/search` 生成，不依赖上游临时地址
 |---|---|---|
 | `GET/POST /api/library`、`GET /api/library/stream` | 片库配置、列目录、流 | `path` 是**相对库根**的路径，服务端拼接；`stream` 必须透传 Range |
 | `POST /api/webdav` | WebDAV 转发（PUT/GET/DELETE/MKCOL/PROPFIND） | **始终 200** + `{ok,status,body}`；传输失败 `ok:false,status:0,msg`；`PROPFIND` 默认 `Depth: 1`；body 截断 200KB |
-| `/api/cache*`（10 条） | 离线缓存：批次、状态、续传、导出 | `GET /api/cache` 带 `cacheDirReloadRequired`；导出格式由 `X-Meow-Export-Format`（mp4/ts）说明；`export-to` 仅回环可用 |
+| `/api/cache*`（10+ 条） | 离线缓存：批次、状态、续传、导出 | `GET /api/cache` 带 `cacheDirReloadRequired`、`quotaAuto`；`GET /api/cache?id=` 带弹幕快照字段与 `danmakuCacheUrl`；导出格式由 `X-Meow-Export-Format`（mp4/ts）说明；`export-to` 仅回环可用（当前 UI 无入口） |
 | `POST/GET/DELETE /api/transcode` | MKV/HEVC 现转 HLS | 不带 `src` 回 `{available,bytes}`（探测 ffmpeg）；首次 `state=running` 且清单为空**不能判失败**；状态 JSON 含 `duration`（源真实总时长，秒）/ `readySeconds`（已转出，含 `startOffset`，按清单 EXTINF 求和）/ `startOffset`；`start=N` 从源第 N 秒起转（参与幂等键，status/DELETE 必须带同一个值） |
 | `GET/POST/DELETE /api/scrape` | 刮削 | 缺 `groups` / `title` → 400 |
 | `GET/POST /api/cast` | DLNA 发现 / 控制 | POST 需 `device{controlUrl,…}`；投的 url 走宽松档 SSRF |

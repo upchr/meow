@@ -5,8 +5,8 @@ const platforms = [
   {
     key: 'web',
     kicker: 'WEB · DOCKER / fnOS',
-    title: '四容器，一条命令',
-    desc: 'nginx 前端、JVM 后端、drpy 运行时与弹幕服务各自成容器，按需组合；fnOS 是同一形态的套件封装。',
+    title: '五容器，一条命令',
+    desc: 'nginx 前端、JVM 后端、drpy（JS 源）与 pyrt（Python 源）运行时、弹幕服务各自成容器，按需组合；fnOS 是同一形态的套件封装。',
     points: ['amd64 + arm64 双架构', 'apiserver 默认只绑本机', 'fnOS 在应用中心装，免维护 compose'],
     code: 'docker compose up -d',
     href: withBase('/guide/web-docker.html'),

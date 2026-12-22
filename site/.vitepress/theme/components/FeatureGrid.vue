@@ -33,7 +33,7 @@ const features = [
   {
     tag: '插件',
     title: '插件按需下载',
-    desc: '安装包只有壳。后端、drpy、弹幕、Node 运行时都是插件，校验 SHA256 后原子替换，失败自动回滚。',
+    desc: 'Windows / macOS 安装包只有壳；后端、drpy、Python、弹幕、Node 运行时都是插件，校验 SHA256 后原子替换，失败自动回滚；TV 的 Node / Python 运行时按 ABI 以模块安装。',
     icon: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
   },
 ]

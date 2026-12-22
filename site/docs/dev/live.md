@@ -54,7 +54,7 @@ zho 独有 78 个（港澳台、CCTV-4 各洲版、CGTN 等）。一条顶替 cn
 
 - 总预算 **12 秒**（`LIVE_TOTAL_TIMEOUT_MS`，`ApiServer.java:2745`）。`CompletionService` 谁先回谁先收，但响应在预算结束（或全部返回）时**一次发出**，不是流式（`:2796-2873`）。
 - body 可带 `sites` 收窄目标；默认全量并跳过 `isSiteSkipped`（`:2768-2782`）。
-- 只有 `/api/live` 没给分组时才自动解析并合并播放列表；有分组就直接用站点分组（`LiveView.vue:696-712`）。
+- **直播页首屏不再等 `/api/live`**（1.6.7）：`LiveView` 先从毫秒级的 `/api/lives` 拿源表、逐条解析 m3u/txt 并渐进合并展示；`/api/live` 的 spider 聚合只在后台刷新，有新分组才更新（`LiveView.vue` 的 `load` 与后台 `fetchLive`）。
 
 ### 2.1 播放列表解析 `/api/live/playlist`
 
@@ -91,13 +91,18 @@ zho 独有 78 个（港澳台、CCTV-4 各洲版、CGTN 等）。一条顶替 cn
 
 ```
 起播 4.5 秒没画面（readyState < 3 且 currentTime == 0）
-  ├─ 同台还有线路 → 换线路（lineTryCount++，上限 urls.length-1）
-  └─ 线路试完     → 换下一个台（autoSkipCount++，到 5 就停）
+  ├─ 同台还有未尝试线路 → 未超过 9 秒试线预算 → 换线路（记录线路失败）
+  │                         └─ 预算用完 → 停，给「继续试剩余线路」
+  └─ 同台线路试完       → 换下一个台（跳过已知坏台；autoSkipCount++，到 5 停）
+                            └─ 停，给「继续看下一个台」
 ```
 
 同一个出口 `markBadAndAdvance()` 被四个入口触发：起播看门狗超时、hls.js
 `fatal`、`<video>` 的 `@error`、以及"自动播放被策略拒绝 8 秒"（缓冲看门狗）。
-每次判定都会 `noteLiveFail(频道名)` 落盘。
+每次判定先记**线路级**失败 `noteLiveLineFail(频道名, 来源, URL)` 并给来源扣分；
+**频道级**失败 `markLiveFail(频道名)` 同一轮只记一次（`channelFailCycle`），
+避免一台 6 条死线把频道连记 6 次坏。错误浮层已停在等待用户决定（`recoveryAction`）时，
+后续看门狗不再重复累加失败。
 
 - 起播窗口 `BAD_CHANNEL_MS = 4500`。原来 3 秒会把「慢但能播」的 HLS 台判成坏台
   （实测首屏 5–8 秒），整组跳完还报「全都放不出来」。
@@ -106,14 +111,29 @@ zho 独有 78 个（港澳台、CCTV-4 各洲版、CGTN 等）。一条顶替 cn
   `playing` 没来）会被误判成"这个台好的"，永远不跳台也不报错（#3）。
 - 两个计数器**必须分开**。混用会让「试试下一条线路」被算成「跳了 N 个台」，
   整组很快被误判成全坏，用户看到的是「换台了但没播」。
-- `MAX_AUTO_SKIP = 5`，超过就停下提示。换台/换线定位用对象引用或下标，不能用台名：
+- `MAX_AUTO_SKIP = 5`，超过就停下提示「连续 5 个频道都放不出来，先停在这里。可能是网络或播放列表过期了。」，
+  并给「继续看下一个台」按钮；换台/换线定位用对象引用或下标，不能用台名：
   同名频道很多（CCTV1 × 200），按名字 `findIndex` 会「换到自己」。
+- **同台试线预算 `LINE_TRIAL_BUDGET_MS = 9000`**（1.6.7）：同台多条线路共享 9 秒总预算，
+  未尝试集合用 `lineAttempted`，不用旧的 `lineTryCount < urls.length - 1`；预算耗尽不再继续自动试线，
+  停下提示「当前频道自动试线超过 9 秒，已停止自动尝试。可继续试剩余线路或换下一个台。」，
+  `recoveryAction='continue-lines'`；`continueAfterLimit()` 会重置预算起点再切下一条未试线。
+- 自动跳台用 `nextHealthyChannelIndex()`，优先跳过 `isLiveBad()` 的已知坏台（24h 内连续失败 ≥2
+  且之后没成功过），全坏则回到下一个台。成功后 `clearSkipError()` 只清掉连续跳台/自动试线错误，
+  避免「画面已出来但红字还说全挂了」。
 - `<video>` 必须挂 `@error`：`v.src = src` 的原生 HLS 分支（Safari/桌面无 hls.js、
   安卓原生 HLS、混合内容被拦）失败时没有任何事件，只有 `buffering` 永远 true（#3）。
 - 自动播放：`autoPlayPending` 标记"已发起 play() 但还没 playing"；缓冲看门狗据此
   区分"用户暂停"和"策略拒绝"，后者 8 秒后按坏台处理。
 
-### 4.1 频道级健康（`meow.live.health.v1`）
+### 4.1 线路级健康（`meow.live.lineHealth.v1`，1.6.7）
+
+`stores/liveHealth.ts` 的线路健康按 `频道名 | 来源名 | 去 query/hash 的 URL` 记，TTL **7 天**，
+最多 6000 条：失败 `fails++`，真的出画面 `noteLiveLineOk()` 清零。`sortLiveLines()` 稳定排序：
+上次成功过的排最前 → 有失败但没到坏线 → 坏线（≥2 次失败且之后没成功）最后 → 未知保持原顺序。
+线路健康只影响排序与提示，不会永久禁掉一条线。
+
+### 4.2 频道级健康（`meow.live.health.v1`）
 
 `/api/live` 的 `tried/failed` 是**源级**统计（多少站点返回了频道），完全不碰频道 URL；
 原来界面写「已试 N 源 · 无直播 M」，用户以为"源健康 = 每个台都能播"（#1）。

@@ -38,7 +38,7 @@
 | `library.json` | 片库配置（**含密码**） | 重新配片库 | ❌ |
 | `scrape-cache.json` | 刮削结果（命中永久、未命中 10 分钟） | 重新刮 | ✅ |
 | `posters/` / `jars/` | 海报落盘（1GB 配额）与 spider jar 缓存 | 重新拉 / 下载 | ✅ |
-| `cache/{video,transcode,danmaku}/` | 离线分片、转码产物、弹幕缓存（30 天 TTL） | 重新下载 / 转码 / 拉取 | ✅ |
+| `cache/{video,transcode,danmaku}/` | 离线视频（HLS / DASH / 直链文件 + 本集专属 `danmaku.xml` 快照）、转码产物、全局在线弹幕缓存（30 天 TTL + 200MB LRU） | 重新下载 / 转码 / 拉取 | ✅ |
 | `cache/tasks.json` | 未完成任务 / 批次索引 | 丢「继续下载」入口，分片还在 | ⚠️ |
 | `catnode/` | 猫源 bundle 缓存与各源独立 profile（`CATRT_DATA`，各端路径见 [源运行时矩阵 §十二](./source-runtimes.md#十二猫源-jsmd5-node-整包配置源-1622026-12-19)） | 重新打开猫源会重新下载；源站登录态/profile 丢失 | ✅ |
 

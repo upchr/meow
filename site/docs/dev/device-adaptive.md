@@ -91,11 +91,11 @@ cd client/apps/web && npx vitest run tests/device-profile.test.ts
 | **1024** | 触屏小屏隐藏底栏重播/刷新 + 顶栏导航文字图标化（**同一判据**，原 899/1023 已删除） | `tokens.css`（`max-width: 1024px` + `pointer: coarse`） |
 | **1280**（`xl`） | 顶栏同步徽标文字 | `AppHeader.vue` |
 | **520** | 海报行距收紧 / `compact`（CSS `max-height` 与 JS `isShortViewport()` **同源**，原 560 已删除） | `tokens.css` / `compat/deviceProfile.ts` |
-| **600**（`max-height`，投影仪/短屏压缩档） | TV 顶栏 4.5→3.5rem、分类条/hero 收紧、隐藏年份行与 hero 侧栏 | `tokens.css`（grep `max-height: 600px`） |
+| **600**（`max-height`，仅横屏，投影仪/短屏压缩档） | TV 横屏顶栏 4.5→3.5rem、分类条/hero 收紧、隐藏年份行与 hero 侧栏；竖屏 TV 不套压缩档 | `tokens.css`（grep `orientation: landscape` + `max-height: 600px`） |
 | **≥1024** 或 **(`pointer: coarse` + 横屏)** | 自定义变体 `wide`（设置页双栏）；960–1023 无鼠标电视 → 单列胶囊 | `tokens.css` `@custom-variant` |
 | 卡宽 76 / 104 / 112 + 矮屏加列 | 海报列数算法（76 仍只在 TV 视口 ≥640 时生效） | `resolveCardCols()` |
 | `prefs.homeCols` | 列数上限（用户设置） | 设置页「外观」 |
-| `--header-h` | 默认 4rem / TV 4.5rem / ≤600px TV 3.5rem / 手机 `3.5rem + safe-area` | `tokens.css` |
+| `--header-h` | 默认 4rem；TV **横屏** 4.5rem（≤600 高 3.5rem）；TV **竖屏** 4rem / ≤639px 3.5rem，均 `+ --meow-safe-top`；普通手机竖屏 `3.5rem + env(safe-area-inset-top)` | `tokens.css` |
 | 方向 | **唯一出口 `html[data-orient]`**（`compat/deviceProfile.ts`）；CSS 的 `wide` 是样式变体，不是 JS 判据 | `compat/deviceProfile.ts` / `tokens.css` |
 | `visualViewport` 键盘 | 布局视口高 − visualViewport 高 **> 120** → 键盘弹起（隐藏底部 tabbar） | `MobileTabBar.vue` |
 | **359**（超窄屏） | 设置页 `.set-grid` 变单列（Galaxy Fold 外屏 / iPhone SE 一类） | `tokens.css` |
@@ -232,7 +232,7 @@ IPA 壳的形态与能力契约见 [ios-integration](./ios-integration.md)。
 | 设置页端专属分区 | `desktopOnly`：本机插件 / 桌面端行为；`tvOnly`：本机执行 / 运行时模块 | PC / TV 壳 | `SettingsView.vue` `NAV_ITEMS` + `tvMode` |
 | 远程调试 | TV：DebugServer 开关 + 令牌（每次重开更换）；PC：只读展示；Web：不显示 | TV / PC / Web | `SettingsView.vue`（维护分区） |
 | 页面缩放锁 1 | TV 壳把 viewport `min/max-scale` 写 1（旋转后保持 100%） | TV 壳 | `index.html` 首帧脚本 |
-| 安全区 | 顶栏 `--header-h`、`--tabbar-h`、`--tabbar-clear`、AI 面板 padding 读 `env(safe-area-inset-*)` | 手机（刘海/手势条） | `tokens.css`、`MobileTabBar.vue`、`AiPanel.vue` |
+| 安全区 | 顶栏 `--header-h`、`--tabbar-h`、`--tabbar-clear`、AI 面板 padding 读 `env(safe-area-inset-*)`；Android TV 壳另有原生挖孔高度写入的 `--meow-safe-top`（竖屏顶栏叠加它，`index.html` 为 MeowTV 写 `viewport-fit=cover`） | 手机（刘海/手势条/挖孔） | `tokens.css`、`MobileTabBar.vue`、`AiPanel.vue`、`MainActivity.java`、`index.html` |
 | 弹层焦点作用域 | `data-tv-scope`（方向键收窄到弹层内，全仓约 100 处） | TV 壳 | 几乎每个浮层（VideoPlayer 26 处最多） |
 | 初始焦点 | `data-tv-first`（打开弹层后落点；优先级最高） | TV 壳 | AiPanel/DetailView/播放器面板 |
 | 滚动停靠点 | `data-tv-scroll`（焦点跟随滚动） | TV 壳 | 长列表/设置页/日志 |
@@ -742,6 +742,29 @@ logo 聚焦为**圆角**双环；AI→设置直接落在「11 AI」；弹框在�
 刷新续播实测：`currentTime` 30s → 点 ⟳ → 重新 loaded 后 34s（继续播放，不是 0）。
 投影仪真机：返回键 DOM 数量 0、弹幕按钮图标 `dx=dy=0`、弹框打开即 Webdav 有框。
 
+### 9.6 2026-12-21 竖屏 TV / 安卓挖孔 / 首页 hero 与分类间距
+
+- **TV 压缩档只作用于横屏**：`html[data-tv='1'] .hero-*` 的紧凑布局（隐藏右栏以外的简介、
+  18rem 侧栏、6rem 海报等）全部包在 `@media (orientation: landscape)` 里；竖屏 TV 沿用 Web
+  响应式规则（`<lg` 隐藏 hero 右栏、海报 `w-20`），避免 TV APK 装在安卓手机竖屏时左栏被压成 0 宽、
+  标题/按钮单字竖排。
+- **竖屏 TV 的 hero 两处例外**：`@media (orientation: portrait)` 下 `.hero-card` 恢复
+  `box-shadow: var(--shadow-1)`，`.hero-chip` 恢复 `font-size: 0.6875rem`（11px）；横屏 TV 的
+  去阴影与胶囊放大档完全保留。
+- **竖屏 TV 顶栏高度与 Web / iOS 统一**：TV 全局 `4.5rem` 只留横屏；竖屏下 `--header-h` 与
+  `.app-header` 为 `4rem + var(--meow-safe-top)`，`≤639px` 为 `3.5rem + var(--meow-safe-top)`。
+  横屏 TV（含 ≤600 高 3.5rem）不变。
+- **安卓挖孔安全区**：`MainActivity.installDisplayCutoutSupport()` 把窗口设成铺进挖孔
+  （`LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` / `SHORT_EDGES`），用 `WindowInsets` 监听与旋转后的
+  `refreshSafeTopInset()` 读取 `DisplayCutout.getSafeInsetTop()`，按 density 换成 CSS px 后
+  `evaluateJavascript` 写入 `document.documentElement.style --meow-safe-top`；`index.html` 为 MeowTV
+  添加 `viewport-fit=cover`，WebView 老内核不认 `env(safe-area-inset-top)` 时也能把顶栏内容让开，
+  顶栏背景仍铺到屏幕顶边。
+- **首页顶部分类胶囊间距收紧**：`HomeView` 根容器由 `py-6` 改为 `pt-4 pb-6`（`max-sm` `pt-2 pb-4`），
+  手机端分类胶囊条 `py-3` → `py-2`；横竖屏与各端共用同一模板。
+- **实机/视口复核（1.6.7）**：`.77` 真机 640×1138 竖屏与 1138×640 横屏、CDP 393×852 / 360×780、
+  dev Web 393px 和 iOS 对比 hero 卡无挤压；挖孔模拟下顶部无黑块。
+
 ## 10. 相关文档
 
 - 前端不可回退决策：[frontend](./frontend.md)
@@ -766,4 +789,4 @@ logo 聚焦为**圆角**双环；AI→设置直接落在「11 AI」；弹框在�
 | 列数算法 | `composables/useCardCols.ts` `resolveCardCols`（`tvLarge` 由 `form` 给） |
 | 更新能力 | `stores/appUpdate.ts` `capability` / `probeCapability`、`api/appUpdate.ts` `currentPlatform` |
 | 判据门禁 | `tests/device-profile.test.ts` |
-| 顶栏高度 | `styles/tokens.css` `--header-h` 三档 |
+| 顶栏高度 | `styles/tokens.css` 的 `--header-h` / `.app-header`（横屏 TV、竖屏 TV、手机分别有档） |

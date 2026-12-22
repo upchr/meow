@@ -6,16 +6,21 @@
 
 | 端 | 入口 | 实际内容 |
 |---|---|---|
-| **PC 桌面端** | 设置 → 本机插件 | 影视后端（JVM）、弹幕聚合、drpy、Python、Node、FFmpeg |
+| **PC 桌面端（Windows）** | 设置 → 本机插件 | 影视后端（JVM）、弹幕聚合、drpy、Python、Node、FFmpeg（`MeowTV_04_win_*`） |
+| **macOS 桌面端** | 设置 → 本机插件 | 同上；按芯片取 `MeowTV_05_macos_arm64_*` / `MeowTV_05_macos_x64_*`，清单为 `packages-macos-arm64.json` / `packages-macos-x64.json` |
 | **TV / 盒子** | 设置 → 运行时 / 本机执行 | 运行时模块（Node / QuickJS）、Python 运行时；本机执行可脱离后端直接跑 jar |
 | **iPhone / iPad** | 设置 → 运行时 | 端内 drpy + CPython，`.js/.py` 源在本机执行 |
 | **Web / Docker / 飞牛** | 设置 → 运行时（只读状态） | 由 `meowd` / 容器提供 java、node、python |
 
 ## 安装与升级
 
-1. 先配「插件源」（一份 JSON 清单），再点「检查更新」。
+1. 到 设置 →「本机插件」：**插件源留空就使用内置官方源**（也可填自建清单）；再点「检查更新」。官方清单也可手动填 `https://github.com/upchr/meow/releases/latest/download/packages.json`。
 2. 每个插件后面有「下载 / 升级」，装完自动出现在列表里。
-3. 没有网络时：点「粘贴 JSON」贴清单，或「导入本地包」选 zip。
+3. 没有网络时：点「粘贴 JSON」贴清单，或「导入本地包」选 zip（自己选对平台 / 架构）。
+
+**1.6.4 起按平台 / 架构匹配更新**：Windows 与 macOS 的应用更新、插件更新都只拉本机平台 / 芯片的清单与包；
+macOS 不会再收到 Windows `.exe` 或另一种芯片的插件。手动导入本地包不经过过滤，仍需自己选对
+`MeowTV_04_win_*` 或 `MeowTV_05_macos_<arch>_*`（arm64 / x64）。
 
 ## 开关与启停
 
@@ -36,7 +41,8 @@
 
 | 现象 | 先查 |
 |---|---|
-| 插件列表空 | 插件源是否配置；能否访问清单地址 |
+| 插件列表空 | 插件源留空即内置官方源；仍为空时看能否访问清单 / GitHub，或「粘贴 JSON」 |
+| macOS 提示更新到 Windows 包 / 另一种芯片 | 1.6.4 已按平台 / 架构过滤；老版本先手动换对应芯片安装包 |
 | 下载后「未运行」 | 看插件行里的错误；端口被占时会自动顺延 |
 | 升级失败提示文件被占用 | 先停止插件再升级；仍失败则重启应用 |
 | 装完仍提示「需要运行时」 | 运行时装在对应 CPU 架构上（arm64 / x64） |

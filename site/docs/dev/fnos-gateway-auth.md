@@ -164,6 +164,13 @@ fnOS 网关 ──unix socket──▶ meowd ──HTTP──▶ Java(ApiServer)
 - 建议再加一个 `MEOW_PUBLIC_BASE`（显式声明对外地址）作为最高优先级；
 - 公网部署时，反代必须覆盖 `Host` / `X-Forwarded-*`，不能透传客户端的值。
 
+> **现状补记（2026-12-21，1.6.7）**：`meowd/src/http.rs` 已收敛入口前缀的信任边界——
+> 网关 socket 入口的 `set_forwarded_prefix` 无条件覆盖客户端自带的 `X-Forwarded-Prefix` 写为
+> 网关前缀 `/app/meowtv`，TCP 直连 `:30010` 入口的 `strip_forwarded_prefix` 删除该头；直连根路径仍 307 到
+> `/app/meowtv/`，两种入口下的页面资源、配置与播放地址都按当前入口前缀生成（已由单测和 `.34` 实机验证）。
+> 本文其余“现状差距 / 建议”（`X-Trim-*` 身份头尚未接入、30010 默认未收回回环等）仍是设计目标，
+> 不要当成已经实现。
+
 ## 五、三条链路的完整时序
 
 ### 5.1 浏览器经 fnOS 网关（同机）

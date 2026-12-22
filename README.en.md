@@ -56,7 +56,7 @@
 5. 🗂️ **Library & offline: your media, even offline** — WebDAV / local / SMB library with poster scraping and on-demand transcoding; per-episode or whole-season cache with resumable downloads and offline-first playback.
 6. 🔄 **Same state everywhere: start on phone, finish on TV** — Favorites, progress, history, watch stats and preferences sync across devices; WebDAV snapshot backup and restore.
 7. 🤖 **AI assistant: finds media and diagnoses problems** — Queries search, source health, playback URLs, logs and cache to give actionable answers; works locally without a model and scales up when you add one.
-8. 🧩 **Every client: one frontend, same experience** — Web (four Docker containers), Windows / macOS desktop (plugins + built-in MCP + in-app updates), iPhone / iPad, Android TV / projector (on-device gateway + remote navigation + QR config; the same APK also installs on phones / tablets), fnOS.
+8. 🧩 **Every client: one frontend, same experience** — Web (five Docker containers), Windows / macOS desktop (plugins + built-in MCP + in-app updates), iPhone / iPad, Android TV / projector (on-device gateway + remote navigation + QR config; the same APK also installs on phones / tablets), fnOS.
 
 Known limitations:
 

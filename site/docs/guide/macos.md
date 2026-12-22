@@ -58,14 +58,22 @@ macOS 的插件按 **本机架构**分发（`packages-macos-arm64.json` / `packa
 
 | 插件 | 作用 | 必需 | 大小量级 |
 |---|---|---|---|
-| 影视后端（`apiserver`） | 搜索 / 详情 / 播放 / 代理 | 是 | 约 31 MB |
-| drpy 运行时 | 跑 `.js` 源、内置红果门面与猫源引擎，大型配置离不开 | 强烈建议 | 约 4 MB |
-| 弹幕聚合（`danmu-api`） | 弹幕源从 1 个变 20+ | 否 | 约 10 MB |
-| ffmpeg | 转码：片库和浏览器解不了的格式靠它 | 否 | 约 39 MB |
-| Node 运行时 | `danmu-api` / `drpy` / 猫源引擎的依赖 | 装弹幕聚合或 drpy 前先装 | 约 30 MB |
-| Python 运行时（`pyrt`） | 跑 `.py` 源 | 否 | 约 18 MB |
+| 影视后端（`apiserver`） | 搜索 / 详情 / 播放 / 代理 | 是 | 约 64 MB |
+| drpy 运行时 | 跑 `.js` 源、内置红果门面与猫源引擎，大型配置离不开 | 强烈建议 | 约 5 MB |
+| 弹幕聚合（`danmu-api`） | 弹幕源从 1 个变 20+ | 否 | 约 18 MB |
+| ffmpeg | 转码：片库和浏览器解不了的格式靠它 | 否 | 约 18–24 MB（按芯片） |
+| Node 运行时 | `danmu-api` / `drpy` / 猫源引擎的依赖 | 装弹幕聚合或 drpy 前先装 | 约 35–37 MB |
+| Python 运行时（`pyrt`） | 跑 `.py` 源 | 否 | 约 36 MB |
 
 :::
+
+### 更新应用与插件（1.6.4+）
+
+- **应用本体**：设置 →「更新」→ 检查更新。1.6.4 起按本机芯片下载 `MeowTV_05_macos_arm64_<版本>.dmg` 或
+  `MeowTV_05_macos_x64_<版本>.dmg`，下载校验后自动打开 dmg，把「猫窝」拖入 Applications 替换旧版即可；
+  不会再误收 Windows `.exe`。
+- **插件**：设置 →「本机插件」检查更新；只显示当前芯片的清单（`packages-macos-arm64.json` / `packages-macos-x64.json`），
+  不会跨架构错装。手动导入也认准同芯片的 `MeowTV_05_macos_<arch>_*.zip`。
 
 装不上 / 起不来：见 [常见问题 · 安装与启动](/guide/faq#安装与启动)。
 

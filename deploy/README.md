@@ -198,7 +198,7 @@ python client/apps/tv/check-payload.py                          # TV 入库载�
 
 ---
 
-## 二、部署（Docker 四容器）
+## 二、部署（Docker 五容器）
 
 ### 2.1 快速开始
 
@@ -216,13 +216,14 @@ cd deploy/docker
 docker compose -f docker-compose.build.yml up -d --build
 ```
 
-### 2.2 四个容器
+### 2.2 五个容器
 
 | 容器 | 内容 | 端口 |
 |---|---|---|
 | `web` | nginx + 静态文件（**无 JVM**） | 30010 |
 | `apiserver` | JRE + classes + libs + **ffmpeg**（**无 nginx**） | 30011（默认绑 127.0.0.1） |
 | `drpy` | Node 运行时（跑 `.js`/drpy 源） | 30013 → 容器内 9330 |
+| `pyrt` | Python 运行时（跑 `.py` 源） | 30014 → 容器内 19331 |
 | `danmu_api` | 官方镜像 `logvar/danmu-api:1.21.6` | 30012（默认绑 127.0.0.1） |
 
 `drpy` 不能省：没有它，配置里 200+ 个 drpy 站会被判"不可用"。
@@ -253,7 +254,7 @@ docker compose pull && docker compose up -d
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `MEOW_VERSION` | `latest` | 镜像 tag；默认跟随最新发布，要固定版本才填（`bump-version.ps1` 不再维护） |
-| `WEB_PORT` / `APISERVER_PORT` / `DRPY_PORT` / `DANMU_API_PORT` | 30010/30011/30013/30012 | 端口冲突时改 |
+| `WEB_PORT` / `APISERVER_PORT` / `DRPY_PORT` / `PYRT_PORT` / `DANMU_API_PORT` | 30010/30011/30013/30014/30012 | 端口冲突时改 |
 | `APISERVER_BIND` | `127.0.0.1` | 给 TV / 局域网直连改 `0.0.0.0` |
 | `MEOW_APISERVER` | `http://apiserver:9979` | web 连外部后端时改绝对地址 |
 | `MEOW_JS_RUNTIME` | `http://drpy:9330` | 不启动 drpy 时置空 |
@@ -439,7 +440,7 @@ fnOS 索引按 Release 实际资产名写 url，新旧都能解析。）
 | `tv-verify-1.0.10` | 什么都不跑——前缀后不是数字 | ❌ | — | 0 |
 
 > **产物体积（1.2.22 实测；构建期按平台裁剪 guard-libs 后）**
-> `MeowTV_04_win_apiserver_*.zip` ≈46MB；`MeowTV_01_fnos_*_*.fpk` ≈38MB、`arm` ≈37MB；Docker apiserver 镜像的
+> `MeowTV_04_win_apiserver_*.zip` ≈47MB；`MeowTV_01_fnos_*_*.fpk` x86 ≈46MB、`arm` ≈44MB（1.6.7 实测）；Docker apiserver 镜像的
 > 拉取体积比 1.2.21 少约 18MB。`server/host/guard-libs` 源目录 34MB（unidbg / unicorn /
 > keystone 等），构建时只保留目标 CPU 平台的原生库 → 15~16MB，规则与断言见
 > `server/tools/guard/trim-guard-libs.sh`（Windows 用同名 `.ps1`）。**不要因为这组数字
@@ -784,8 +785,8 @@ git tag release-v* / tv-v* / pc-v* / plugins-v* / tv-plugins-v*
 - [ ] `release/v<版本>/` 齐全：TV apk、PC setup.exe、裸 exe、插件目录
 - [ ] `sha256sum -c SHA256SUMS.txt` 全 OK
 - [ ] 插件 `index.json` 里的 sha256 与 zip 实际值一致
-- [ ] 体积合理（PC 安装包约 4.5MB；**apiserver 插件约 46MB**、fpk x86 ≈38MB / arm ≈37MB ——
-      1.2.22 起 guard-libs 按平台裁剪，34MB → 15~16MB；低于这组太多才要怀疑漏打依赖）
+- [ ] 体积合理（PC 安装包约 6MB；**apiserver 插件约 47MB**、fpk x86 ≈46MB / arm ≈44MB ——
+      1.2.22 起 guard-libs 按平台裁剪，34MB → 15~16MB；1.6.7 实测值，体积随版本变化，低于这组太多才要怀疑漏打依赖）
 
 ### 5.3 冒烟（不能只看"构建成功"）
 

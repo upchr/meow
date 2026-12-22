@@ -44,21 +44,21 @@
 
 | 文件 | 平台 · 说明 |
 |---|---|
-| `MeowTV_01_fnos_x86_<版本>.fpk` | 飞牛 fnOS x86_64 · 原生套件，约 44MB |
-| `MeowTV_01_fnos_arm_<版本>.fpk` | 飞牛 fnOS arm64 · 原生套件，约 42MB |
-| `MeowTV_02_tv_<版本>.apk` | TV / 投影仪 / 安卓手机 · 壳，release 签名，约 24MB |
+| `MeowTV_01_fnos_x86_<版本>.fpk` | 飞牛 fnOS x86_64 · 原生套件，约 46MB |
+| `MeowTV_01_fnos_arm_<版本>.fpk` | 飞牛 fnOS arm64 · 原生套件，约 44MB |
+| `MeowTV_02_tv_<版本>.apk` | TV / 投影仪 / 安卓手机 · 壳，release 签名，约 28MB |
 | `MeowTV_02_tv_node_arm64_v8a_<node版本>.apk` | TV 运行时 · arm64-v8a · Node 模块（多数设备），约 50MB |
 | `MeowTV_02_tv_node_armeabi_v7a_<node版本>.apk` | TV 运行时 · armeabi-v7a · Node 模块（老设备），约 46MB |
 | `MeowTV_02_tv_node_x86_64_<node版本>.apk` | TV 运行时 · x86_64 · Node 模块（模拟器 / x86 盒子），约 54MB |
 | `MeowTV_02_tv_python_arm64_v8a_<pyrt版本>.apk` | TV 运行时 · arm64-v8a · Python 模块（跑 `.py` 源），约 21MB |
-| `MeowTV_02_tv_python_armeabi_v7a_<pyrt版本>.apk` | TV 运行时 · armeabi-v7a · Python 模块（老设备），约 16MB |
+| `MeowTV_02_tv_python_armeabi_v7a_<pyrt版本>.apk` | TV 运行时 · armeabi-v7a · Python 模块（老设备），约 17MB |
 | `MeowTV_02_tv_python_x86_64_<pyrt版本>.apk` | TV 运行时 · x86_64 · Python 模块（模拟器 / x86 盒子），约 21MB |
-| `MeowTV_03_ios_<版本>.ipa` | iPhone / iPad（iOS 15+）· 未签名，需 Apple ID 自签侧载，约 101MB |
+| `MeowTV_03_ios_<版本>.ipa` | iPhone / iPad（iOS 15+）· 未签名，需 Apple ID 自签侧载，约 105MB |
 | `Meow-unsigned.ipa` | 同上 · 固定名，与上一条同一份（sha256 相同），始终指向最新 |
-| `MeowTV_04_win_setup_<版本>.exe` | Windows · 安装版（NSIS），带开始菜单与卸载，约 5.6MB |
-| `MeowTV_04_win_portable_<版本>.zip` | Windows · 免安装便携版（含运行库 DLL），解压后双击即用，约 26MB（1.3.17 及更早叫 `win_bare`） |
-| `MeowTV_05_macos_arm64_<版本>.dmg` | macOS Apple 芯片 · 未签名，右键打开，约 5.4MB |
-| `MeowTV_05_macos_x64_<版本>.dmg` | macOS Intel · 未签名，右键打开，约 5.5MB |
+| `MeowTV_04_win_setup_<版本>.exe` | Windows · 安装版（NSIS），带开始菜单与卸载，约 6.1MB |
+| `MeowTV_04_win_portable_<版本>.zip` | Windows · 免安装便携版（含运行库 DLL），解压后双击即用，压缩包约 8.3MB、解压后约 27MB（1.3.17 及更早叫 `win_bare`） |
+| `MeowTV_05_macos_arm64_<版本>.dmg` | macOS Apple 芯片 · 未签名，右键打开，约 5.7MB |
+| `MeowTV_05_macos_x64_<版本>.dmg` | macOS Intel · 未签名，右键打开，约 5.7MB |
 | `packages.json` | 客户端「检查更新」读的清单，**不用手动下** |
 | `packages-macos-arm64.json` / `packages-macos-x64.json` | macOS 按架构分的插件清单，应用内自动取，**不用手动下** |
 | `altstore-source.json` | 侧载商店源（AltStore / SideStore / LiveContainer） |
@@ -78,13 +78,13 @@
 
 | 文件 | 说明 |
 |---|---|
-| `MeowTV_04_win_apiserver_<版本>.zip` | Windows 后端插件，约 46 MB；也可在「本机插件」里手动导入 |
-| `MeowTV_04_win_drpy_<drpy版本>.zip` | JS 源运行时，约 4 MB |
+| `MeowTV_04_win_apiserver_<版本>.zip` | Windows 后端插件，约 47 MB；也可在「本机插件」里手动导入 |
+| `MeowTV_04_win_drpy_<drpy版本>.zip` | JS 源运行时，约 5 MB |
 | `MeowTV_04_win_node_<node版本>.zip` | Node 运行时，约 32 MB；装弹幕聚合前先装它 |
 | `MeowTV_04_win_pyrt_<pyrt版本>.zip` | Python 源运行时，约 18 MB |
 | `MeowTV_04_win_ffmpeg_<ffmpeg版本>.zip` | 转码，约 39 MB；片库 / 播放转码才需要 |
-| `MeowTV_04_win_danmu_api_<danmu版本>.zip` | 弹幕聚合，约 11 MB |
-| `MeowTV_05_macos_<arch>_<id>_<版本>.zip` | macOS 插件，同 6 个 `id`；按本机芯片分 `arm64` / `x64`，应用内自动匹配 |
+| `MeowTV_04_win_danmu_api_<danmu版本>.zip` | 弹幕聚合，约 15 MB |
+| `MeowTV_05_macos_<arch>_<id>_<版本>.zip` | macOS 插件，同 6 个 `id`；按本机芯片分 `arm64` / `x64`，应用内自动匹配（apiserver 约 64 MB，ffmpeg / pyrt 约 18–36 MB 按芯片） |
 
 插件文件名里的版本号是**各自的版本线**（`drpy` / `pyrt` / `node` / `ffmpeg` / `danmu_api` 各走各的），
 和安装包的应用版本对不上是正常的；`apiserver` 跟应用版本一致。

@@ -115,7 +115,7 @@ TV 的弹幕与脚本源走运行时模块（独立 APK：Node 跑在单独的 `
 有 `.py` 源还要装 Python 运行时。
 组件说明、版本线与清单校验见 [TV 运行时模块](/ecosystem/runtime-module)。
 
-<img src="/screenshots/tv-runtime-modules.png" alt="TV 设置页「运行时」：Node 运行时（约 60MB，按 CPU 架构单独安装）、Python 运行时（约 20MB）与弹幕组件（约 10MB）三项，各自有检查更新 / 重启 / 卸载" width="1533" height="863" loading="lazy" decoding="async">
+<img src="/screenshots/tv-runtime-modules.png" alt="TV 设置页「运行时」：Node 运行时（按 CPU 架构单独安装）、Python 运行时与弹幕组件三项，各自有检查更新 / 重启 / 卸载" width="1533" height="863" loading="lazy" decoding="async">
 
 三个模块相互独立：Node 运行时给弹幕、`.js` 源、猫源与内置红果门面；Python 运行时给 `.py` 源；弹幕组件是业务载荷，
 换载荷不用重装模块。下载时应用会按设备 ABI 自动匹配，装错架构会在安装阶段被拒。

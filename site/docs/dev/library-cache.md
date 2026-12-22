@@ -32,8 +32,9 @@
    （`grep -rn '\.nfo' server/host/src` 只命中 `Library.java:362` 的 MIME 映射
    与 `Scrape.java:20` 的一句注释）。刮削走豆瓣 `subject_suggest`，结果落盘、
    失败退化成文件名（`Scrape.java:30-33`）。
-4. **缓存已实现到"断网能播完一集"**：分片 + 本地清单 + 弹幕 + 海报都在磁盘上，
-   播放页查到 `state=done` 就直接播本地清单，不再打源站（`PlayView.vue:450-488`）。
+4. **缓存已实现到"断网能播完一集"**：分片 / 单文件 / DASH 分轨 + 本地清单 + 任务专属弹幕快照 + 海报
+   都在磁盘上；播放页查到 `state=done` 就直接播本地清单，不再打源站，弹幕优先用本集快照
+   （`PlayView.vue` 的 `pickCachedPlay`）。
 
 ---
 
@@ -367,10 +368,12 @@ udevadm control --reload && udevadm trigger /dev/mpp_service /dev/rga
 判据只有一条：**拔掉网线后能完整看完一集**——画面、弹幕、拖进度、退出再进能续播
 （`VideoCache.java:22-26`）。由此推出四个前提，实现分别落在：
 
-1. 播放地址本地可达 → 缓存命中时返回 `/api/cache/{id}/playlist.m3u8`；
-2. 清单内引用全部本地化 → 分片、`EXT-X-KEY`、`EXT-X-MAP`、字幕都改成同目录相对文件名；
+1. 播放地址本地可达 → 按缓存类型返回本地 `playlist.m3u8` / `manifest.mpd` / `media.<ext>`；
+2. 清单内引用全部本地化 → HLS 的分片、`EXT-X-KEY`、`EXT-X-MAP`、字幕改成同目录相对文件名；
+   DASH 只保留选中的音视频单文件轨，MPD 改写成同目录 `dash-*.m4s`；
 3. 前端不被后端离线挡住 → 播放页先查本地缓存，命中则不调 `fetchPlay`；
-4. 弹幕本地读 → `danmakuDiskGet` 先于上游请求。
+4. 弹幕本地读 → 缓存任务完成时写入本集专属快照 `cache/video/<id>/danmaku.xml`；
+   离线播放请求 `/api/proxy/danmaku/xml?id=cache:<id>`，优先于在线弹幕解析；老缓存无快照时才退回原精确地址或标题搜索。
 
 ### 4.2 落盘布局与 id
 
@@ -382,9 +385,13 @@ data/
   cache/
     tasks.json                      任务/批次清单（刻意不在 cacheRoot 下）
     video/<id>/                     一集
-      playlist.m3u8                 引用已改成同目录文件名
-      seg-00001.ts ...
+      playlist.m3u8                 HLS：引用已改成同目录文件名
+      seg-00001.ts ...              HLS 分片
       res-0.bin ...                 KEY / MAP / EXT-X-MEDIA 的产物
+      media.mp4                     直链单文件（扩展名按 Content-Type / URL 嗅探）
+      manifest.mpd                  DASH：本地改写后的静态清单
+      dash-video.m4s / dash-audio.m4s  DASH 选中的单文件音视频轨
+      danmaku.xml                   本集专属弹幕快照（下载完成后预取）
       poster.jpg                    按魔数嗅探扩展名
       meta.json
     danmaku/<md5(key)>.xml          全局弹幕缓存（不占视频配额）
@@ -394,31 +401,52 @@ data/
 - 缓存 id 是 `md5(site|vodId|ep)` 前 16 位（`VideoCache.java:211-221`）；前端有一份同算法的
   纯 JS 实现，用来"进播放页前先看本地有没有"而不多打一次网络（`library.ts:1066-1075`）。
 - `meta.json` 字段：`id / site / vodId / ep / name / sourceUrl / bytes / segments /
-  createdAt / at / percent / poster / posterFile / vodName / vodYear / vodArea / vodRemarks`。
+  createdAt / at / percent / poster / posterFile / vodName / vodYear / vodArea / vodRemarks`；
+  1.6.7 起另有 `kind`（`hls`/`dash`/`file`）、`file`（本地媒体文件名）、`mime`、`danmakuUrl/danmakuHeader` 与
+  `danmakuCached/danmakuSource/danmakuCount/danmakuParams/danmakuStatus`。
   `at` 是最近一次访问，配额淘汰按它排序，与 `createdAt` 分开（`VideoCache.java:702-726`）。
 - 缓存根默认 `cache/video`，可用 `policy.cacheDir` 指到别的盘；相对路径按数据目录解析，
   绝对路径原样用；建不出来或不可写就退回默认（`VideoCache.java:66-89`）。
 
 ### 4.3 一集的下载过程
 
-`VideoCache.run`（`VideoCache.java:513-746`）的顺序是有意为之：
+`VideoCache.run` 先探测播放地址类型（`probeSource`）：HLS m3u8、DASH MPD（仅 `SegmentBase`
+单文件轨）或单文件媒体（MP4 / WebM / MKV / TS 等）。三种完成后都走 `finishDone`：预取弹幕快照、
+置 `state=done`、执行配额淘汰。
+
+**HLS**
 
 1. **先抓海报**。几 KB，视频几百 MB；m3u8 被防盗链拦时，卡片上至少还有图和片名。
 2. 拉清单，必须以 `#EXTM3U` 开头，否则判失败（"这不是 m3u8 清单"）。
 3. 主清单只取**第一档**（`EXT-X-STREAM-INF` 后第一条），多码率并存会把"缓存一集"
-   变成缓存整部片的所有码率（`VideoCache.java:782-793`）。
+   变成缓存整部片的所有码率（`VideoCache.java` 的 `firstVariant`）。
 4. 收集资源：分片行 + 所有 `URI="..."`（KEY / MAP / MEDIA）。字幕也一起下，否则断网时字幕消失。
 5. 4 路并发下载（`PARALLEL=4`），每片先写 `.part` 再原子改名。
 6. 重写清单：所有引用换成同目录文件名；没下到的分片保留原地址（这一段断网会失败，但整集
-   不会全废）；缺 `#EXT-X-ENDLIST` 就补上，否则部分播放器当直播一直等（`VideoCache.java:697-699`）。
-7. 一个分片都没下到 → 失败；否则 **分片齐了才预取弹幕**（抢带宽会让下载更慢，
+   不会全废）；缺 `#EXT-X-ENDLIST` 就补上，否则部分播放器当直播一直等。
+7. 一个分片都没下到 → 失败；分片齐了才预取弹幕（抢带宽会让下载更慢，
    且 m3u8 都拉不到时白花时间）。
 
 `EXT-X-BYTERANGE` 的分片按"整份文件各存一次"处理：同一 URL 在多行出现时按行号区分文件名。
-浪费空间但不会播错——存字节区间需要额外解析 Range 语义（`VideoCache.java:574-580`）。
+浪费空间但不会播错——存字节区间需要额外解析 Range 语义。
 
 不做的事：**不把 HLS 合成 mp4**。仓库没有 ffmpeg 之外的复用能力，拼容器会丢掉"边下边播"；
 导出时才有合并（见 §4.9）。
+
+**DASH（1.6.7）**
+
+- 只支持 `SegmentBase` 单文件轨：视频 / 音频 `Representation` 必须有 `<BaseURL>`、`SegmentBase`
+  的 `indexRange` 与 `Initialization` 的 `range`；分片型 `SegmentTemplate` / `SegmentList` 会明确失败
+  （"仅支持 SegmentBase 单文件轨"）。
+- 视频按带宽 / 编码偏好选一档，音频有则选一档；分别流式下载成 `dash-video.m4s`、`dash-audio.m4s`
+  （`.part` 支持 Range 续传）。
+- 本地生成静态 `manifest.mpd` 指向两条分轨；`kind=dash`、`file=manifest.mpd`，完成后走 `finishDone`。
+
+**单文件直链（1.6.7）**
+
+- 非 m3u8 / MPD 的 `http(s)` 媒体按 `media.<ext>` 流式落盘（`downloadDirectFile`）；扩展名与 MIME
+  由 `Content-Type` 和 URL 后缀推断（mp4 / ts / webm / mkv / mov / flv 等）。
+- `.part` 支持 Range 续传、暂停 / 取消；`kind=file`、`file=media.<ext>`，完成后走 `finishDone`。
 
 ### 4.4 断点续传
 
@@ -435,19 +463,24 @@ data/
 
 ### 4.5 配额与淘汰
 
-| 项 | 默认 | 说明 |
+| 项 | 默认 / 行为 | 说明 |
 |---|---|---|
-| `policy.cacheQuotaGb` | 8 | `<=0` 表示不限制（`VideoCache.java:239-243`） |
-| `policy.cacheEvictMode` | `lru` | `off` 只告警不删（`:245-248`） |
-| 淘汰对象 | `state=done` | 按 `meta.at` 从小到大删，直到回到配额内（`:259-286`） |
-| 淘汰豁免 | 正在下载的任务 | 它们还持有目录句柄，删了会让下载报错 |
+| `policy.cacheQuotaGb` | **缺失 / null = 自动配额** | `quotaAuto()`；安卓 / TV（ART/Dalvik）基础 8GB，其他端（桌面 / NAS / Docker 等）基础 32GB；按磁盘可用空间一半封顶（至少 128MB）。显式写入（含 0）后固定 |
+| `policy.cacheEvictMode` | `lru` | `off` 只告警 / 返回提示，不删除 |
+| 淘汰对象 | `state=done` | 按 `meta.at` 从小到大删，直到回到配额内；未下完、暂停、失败可续任务都不参与 |
+| 磁盘安全垫 | `DISK_RESERVE_BYTES=128MB` | 可用空间 < 128MB 时，即使配额为 0（不限制）或设置了固定大配额，`lru` 也会清理最旧完成缓存；`off` 仍不删 |
+| 写入值 | `0` = 不限制 | 自动配额在极端可用空间下最低 128MB（`MIN_AUTO_QUOTA_BYTES`） |
 
-`at` 在**读取本地清单时**刷新（`handleCacheFile` 里 `.m3u8` 分支调 `touch`），
-不按创建时间：老片重看时 `createdAt` 不变，`at` 会刷新（`CacheRoutes.java:758-760`）。
+`at` 在**读取本地播放文件时**刷新（`handleCacheFile` 对 `.m3u8` 与 `media.*` 调 `touch`；DASH 的
+`manifest.mpd` 目前没有触发 touch），不按创建时间：老片重看时 `createdAt` 不变，`at` 会刷新。
+
+`GET /api/cache` 会返回 `quotaAuto` 与磁盘可用空间（`diskFreeBytes`）；缓存页「调整配额」在 4 / 8 / 16 / 32GB、
+不限制、自定义 GB 与超限策略间保存，保存即把 `cacheQuotaGb` 固定写入 policy（不再走自动）。
+页面「存储详情」同时展示实际缓存目录与可用空间。
 
 改 `cacheDir` 必须重启后端：缓存根**进程内只解析一次**，否则任务跑到一半换盘，分片散落
 两个目录、看起来"永远差几片"。`GET /api/cache` 的 `cacheDirReloadRequired` 就是告诉前端
-这件事（`VideoCache.java:57-61`、`:95-101`）。
+这件事。
 
 ### 4.6 任务清单与重启恢复
 
@@ -472,54 +505,63 @@ data/
 - 批次返回全部集的 id（含还没轮到的），没轮到的在任务表里是 `idle`，
   前端一拿到批次号就能渲染完整集列表（`VideoCache.java:1087-1093`）。
 
-### 4.8 弹幕缓存
+### 4.8 弹幕缓存与离线快照
 
-弹幕是"离线看完一集"的一部分，所以有两层缓存：
+弹幕是"离线看完一集"的一部分，分为职责不同的两层：
 
-| 层 | 位置 | TTL | 说明 |
+| 层 | 位置 | TTL / 生命周期 | 用途 |
 |---|---|---|---|
-| 内存 | `TtlCache DANMAKU_CACHE` | 成功 30 分钟 / 失败 30 秒 | 上限 8 条（`ApiServer.java` 的 `DANMAKU_CACHE` 初始化） |
-| 磁盘 | `cache/danmaku/<md5(key)>.xml` | 30 天 | 读取时判过期，`VideoCache.DANMAKU_TTL_MS` |
+| **离线快照** | `cache/video/<id>/danmaku.xml` + `meta.json` 中的 `danmaku*` 字段 | 随该集缓存；删除 / 配额淘汰视频时一起删；不受全局 30 天 TTL / LRU 影响 | 断网播放的权威来源 |
+| 全局缓存（内存） | `TtlCache DANMAKU_CACHE` | 成功 30 分钟 / 失败 30 秒；上限 8 条 | 在线播放与预取复用 |
+| 全局缓存（磁盘） | `cache/danmaku/<md5(key)>.xml` | 30 天（`VideoCache.DANMAKU_TTL_MS`），另有 200MB LRU 配额 | 在线播放跨重启复用；**不再是离线权威** |
 
-磁盘 key 是 `dm|剧名|集`（`ApiServer.java:7569`），文件名取它的 MD5（`:8385-8388`）；
-剧名要先去集号后缀，否则和播放时的 key 对不上。
+全局磁盘 key 是 `dm|剧名|集`，综艺上下分段追加 `|上/下`（`ApiServer.fetchDanmakuAuto`）；
+文件名取 key 的 MD5；剧名先去集号后缀，否则和播放时 key 对不上。
 
-三条必须遵守的规则：
+**离线快照（1.6.7）**
 
-1. **缓存一集时要预取弹幕**。弹幕原本只在播放时抓，于是"从没在线播过、直接点缓存"的剧
-   断网后弹幕是空的。`VideoCache.run` 在分片齐后通过 `bindDanmakuPrefetcher` 回调
-   `ApiServer.fetchDanmakuAuto`（`VideoCache.java:468-511`、`ApiServer.java:228-243`）。预取失败不算缓存失败。
-2. **预取必须复用播放时同一个函数**。磁盘 key 是 `dm|<剧名>|<集>`，剧名 strip 规则或集数
-   解析差一点就永远命中不了；core 包通过回调避免反向依赖入口类（`VideoCache.java:476-479`）。
-3. **内存命中也要补落盘**。内存 30 分钟、磁盘 30 天，原来内存命中直接 return，
-   "先在线看过再点缓存"的路径永远不写盘——日志说成功、磁盘零文件
-   （`ApiServer.java:7573-7584`）。
+- 媒体全部下完后 `finishDone` 调 `prefetchDanmaku` → `ApiServer.resolveDanmakuForCache`，解析走与在线点播同一条链：
+  1. 有精确直取地址且成功 → 直接作为快照来源（`status=direct` / `empty`，`source=spider` 或具体源）；
+  2. 否则按 **片名 + 集数 + 年份 + 上/中/下分段** 并发跑各弹幕源，等到结果收敛或 15 秒上限
+     （`CACHE_DANMAKU_BEST_WAIT_MS`），按在线补全同一套偏好选最优：聚合源条数不低于单源最大值的 50%
+     时优先聚合源，否则取条数最多的单源；
+  3. **质量门槛 `CACHE_DANMAKU_MIN_TAGS=120`**：标题搜索候选少于 120 条视为残缺 / 误匹配，直接丢弃
+     （`status=low_quality`，不写快照）——离线宁可不显示，也不给错剧的弹幕。
+- 快照用临时文件 + 原子改名写入 `cache/video/<id>/danmaku.xml`，同时把
+  `danmakuCached / danmakuSource / danmakuCount / danmakuParams / danmakuStatus`
+  写进该集 `meta.json`；`GET /api/cache?id=` 在有快照时返回
+  `danmakuCacheUrl=/api/proxy/danmaku/xml?id=cache:<id>`。
+- `GET /api/proxy/danmaku/xml?id=cache:<id>` 只读任务专属快照，不走上游；
+  离线播放 `pickCachedPlay` 优先用它；老缓存没有快照时才退回原 `danmakuUrl` 或标题搜索。
+- 预取失败 / 无结果 / 低质量**不算缓存失败**：视频照常 `done`，只是该集离线可能没有弹幕。
+  删除该集缓存或配额淘汰时，快照随目录一起删除；设置页「清过期 / 全清弹幕」只清全局缓存，
+  不动任何离线快照。
 
-第四条是后来补的坑：
+**全局在线缓存（仍服务在线播放）**
 
-4. **"只查有没有"的探测不能复用 `danmakuDiskGet`**。那个函数命中会刷新 lastModified 并
-   把 activeKey 改成被探测的那一集——"检查下一集有没有缓存"这个纯读操作，反过来把正在播
-   那集踢出保护范围。预取端点要用 `danmakuOnDiskUnread`（`ApiServer.java:8406-8419`）。
-
-清理与配额：
-
-- `GET /api/cache` 的 `danmakuBytes` / `danmakuCount` 与视频缓存分开统计，不占视频配额。
-- `POST /api/cache/control` 的 `clearDanmaku` + `mode=expired|all`（默认 expired）。
-- 配额 `policy.danmakuCacheQuotaMb` 默认 200MB，`danmakuCacheEvictMode` 同 `lru|off`
-  （`VideoCache.java:1423-1437`）。判据是文件 `lastModified`：每次命中都会刷新，
-  所以"最久没动"就是 LRU。
-- 淘汰**永不动正在播的那一集**（`danmakuActiveKey`），写盘后额外保护刚写完的 key
-  （`extraProtectKey`）。不能用 `touchDanmaku` 做这件事——那等于宣称"正在播"，
-  预取下一集会顶掉真正在播那集的保护（`VideoCache.java:1440-1492`）。
-- 设置页「存储」给两个按钮：清过期 / 全清。后端不返回 `danmakuBytes` 时显示 `—` 而不是 `0`。
+1. **预取复用同一解析链**，但离线采用任务专属快照，不再靠全局 key 碰运气，也不会因同名不同年 /
+   错集覆盖丢弹幕。预取失败不算缓存失败。
+2. **内存命中也要补落盘**：内存 30 分钟、磁盘 30 天；原来内存命中直接 return，
+   "先在线看过再点缓存"的路径永远不写盘——日志说成功、磁盘零文件。
+3. **"只查有没有"的探测不能复用 `danmakuDiskGet`**：那个函数命中会刷新 lastModified 并把
+   activeKey 改成被探测的那一集。预取端点要用 `danmakuOnDiskUnread`。
+4. **淘汰保护**：`danmakuCacheQuotaMb` 默认 200MB，`danmakuCacheEvictMode` 同 `lru|off`；
+   判据是文件 `lastModified`（每次命中刷新，最久没动 = LRU）。淘汰**永不动正在播的那一集**
+   （`danmakuActiveKey`），写盘后额外保护刚写完的 key（`extraProtectKey`）。
+5. `GET /api/cache` 的 `danmakuBytes` / `danmakuCount` 只统计全局缓存，不占视频配额；
+   `POST /api/cache/control` 的 `clearDanmaku` + `mode=expired|all` 也只清全局缓存；
+   设置页「存储」给两个按钮：清过期 / 全清，后端不返回 `danmakuBytes` 时显示 `—` 而不是 `0`。
 
 ### 4.9 导出
 
 | 端点 | 行为 |
 |---|---|
-| `GET /api/cache/export?id=` | 下载单个文件；有 ffmpeg 则 `-c copy` remux 成 mp4，否则按序拼成 `.ts` |
-| `POST /api/cache/export-to` | PC 直存到本机目录；**仅回环地址**可调 |
+| `GET /api/cache/export?id=` | 下载单个文件；有 ffmpeg 则 `-c copy` remux 成 mp4，否则按序拼成 `.ts`。Web 浏览器下载与 TV 原生「存到U盘」都用它 |
+| `POST /api/cache/export-to` | 后端直接写到本机目录；**仅回环地址**可调。API 保留，但 PC / Web 的「保存到本机」入口已于 2026-10-30 删除，当前 UI 无调用方 |
 
+- TV 的 U 盘导出在「我的缓存 → 打开某剧 → 卡片详情」：`存到U盘` 把第一集可播的已缓存集交给原生桥，
+  由壳走 SAF 写 `content://` 外接存储；同一处可授权 / 更换导出目录（只做导出目的地，不是离线缓存目录），
+  已导出文件列在缓存页顶部可直接播放。只有 TV 壳显示这个入口（`v-if="onTv"`）。
 - 实际格式由响应头 `X-Meow-Export-Format` 说明（`CacheRoutes.java:437`）。
   浏览器下载读不到响应头，所以 Web 端只用它下载，格式提示交给 PC/TV。
 - 合并只做 `-c copy`，超时 180 秒；`MERGING` 表挡住同一集并发导出，
@@ -531,7 +573,7 @@ data/
 ```
 # 必须进 ApiServer 的显式路由表（否则会被 /api/{site}/{action} 兜底当成站点名）
 GET    /api/cache                      列表 + 总占用 + 配额 + 弹幕占用 + cacheDir
-GET    /api/cache?id=                  单个任务状态
+GET    /api/cache?id=                  单个任务状态 + 弹幕快照字段（danmakuCached/Source/Count/Params/Status/CacheUrl）
 POST   /api/cache                      开始下载（单集；items 分支已不推荐）
 DELETE /api/cache?id=                  删除缓存
 POST   /api/cache/batch                整季批量（全局 2 路队列）
@@ -545,8 +587,10 @@ GET    /api/cache/grouped              按剧聚合（「我的缓存」数据�
 GET    /api/cache/poster               本地海报
 
 # 前缀分支，必须排在 /api/cache/ 兜底之前
-GET    /api/cache/{id}/playlist.m3u8   本地清单（断网时播它）
-GET    /api/cache/{id}/{file}          本地分片 / 密钥
+GET    /api/cache/{id}/playlist.m3u8   本地 HLS 清单（断网时播它）
+GET    /api/cache/{id}/manifest.mpd    DASH 本地清单（同一文件分支）
+GET    /api/cache/{id}/media.<ext>     单文件直链缓存（同一文件分支）
+GET    /api/cache/{id}/{file}          本地分片 / 密钥 / 弹幕快照
 ```
 
 排序不是风格问题：`/api/cache/batch`、`status`、`tasks`、`resume`、`export`、`export-to`、
