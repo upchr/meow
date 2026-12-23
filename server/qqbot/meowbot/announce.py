@@ -566,10 +566,14 @@ class AnnouncementService:
             return True, ""
         return False, _err(data, code)
 
-    def send_image(self, group: str, file_info: str) -> tuple[bool, str]:
+    def send_image(
+        self, group: str, file_info: str, content: str = ""
+    ) -> tuple[bool, str]:
+        # 原生富媒体支持 media 图片 + content 配文同条展示；手机 QQ / 电脑 QQ 都能正常显示图片。
+        # 不要用 Markdown 内嵌 qqbot-media:// 图片，手机端只显示 alt 文本。
         code, data = self._http(
             f"{API}/v2/groups/{group}/messages",
-            {"msg_type": 7, "content": "", "media": {"file_info": file_info}},
+            {"msg_type": 7, "content": content or "", "media": {"file_info": file_info}},
             self._headers(),
         )
         if code == 200:
@@ -593,20 +597,32 @@ class AnnouncementService:
             return False, "内容为空"
         sent_any = False
         if image:
-            # 上传图片 + 配文：一条 markdown 同时展示正文和图片，不再拆成图片/文字两条消息。
+            # 上传图片 + 配文：普通场景走原生富媒体 msg_type=7（media 图片 + content 配文），
+            # 手机 QQ / 电脑 QQ 都能显示；带 @群成员 时原生 content 不渲染 @ 标签，
+            # 仍用单条 markdown（正文 + 配图 + @标签）。
             if text and image_mode != "card":
+                if mentions:
+                    try:
+                        image_id, media_url = self.upload_material(image)
+                    except RuntimeError as exc:
+                        return False, str(exc)
+                    prefix = self._markdown_prefix(mentions)
+                    body = (AT_ALL if at_all else "") + text
+                    content = f"{prefix}{body}\n\n![配图]({media_url})"
+                    try:
+                        ok, error = self.send_markdown(group, content)
+                    finally:
+                        if image_id:
+                            self.delete_material(image_id)
+                    if not ok:
+                        return False, f"图文消息发送失败：{error}"
+                    return True, ""
                 try:
-                    image_id, media_url = self.upload_material(image)
+                    info = self.upload_image(group, image)
                 except RuntimeError as exc:
                     return False, str(exc)
-                prefix = self._markdown_prefix(mentions)
-                body = (AT_ALL if at_all else "") + text
-                content = f"{prefix}{body}\n\n![配图]({media_url})"
-                try:
-                    ok, error = self.send_markdown(group, content)
-                finally:
-                    if image_id:
-                        self.delete_material(image_id)
+                caption = (AT_ALL if at_all else "") + text
+                ok, error = self.send_image(group, info, content=caption)
                 if not ok:
                     return False, f"图文消息发送失败：{error}"
                 return True, ""
