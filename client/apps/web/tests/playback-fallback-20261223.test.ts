@@ -14,6 +14,9 @@ const PLAY = read('client', 'apps', 'web', 'src', 'views', 'PlayView.vue')
 const PLAYER = read('client', 'apps', 'web', 'src', 'components', 'player', 'VideoPlayer.vue')
 const LIB = read('client', 'apps', 'web', 'src', 'api', 'library.ts')
 const TRANSCODE = read('server', 'host', 'src', 'shared', 'core', 'Transcode.java')
+const TV_GRADLE = read('client', 'apps', 'tv', 'app', 'build.gradle')
+const NATIVE_ACT = read('client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'NativePlayerActivity.java')
+const EMBED_HOST = read('client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'EmbedPlayerHost.java')
 
 describe('转码能力前置与 Hi10P 出路', () => {
   it('进入播放页 load() 就预热一次 ensureTranscodeProbe', () => {
@@ -31,8 +34,8 @@ describe('转码能力前置与 Hi10P 出路', () => {
     expect(body).toContain('switchLine(next.name, { auto: true })')
   })
 
-  it('错误页在 Hi10P 时去掉 native 死路按钮，文案不再提 TV 本机转码', () => {
-    expect(PLAY).toContain("actions: hi10p ? ['open_playback_guide', 'retry']")
+  it('错误页在 Hi10P/原生不支持时去掉 native 死路按钮，文案不再提 TV 本机转码', () => {
+    expect(PLAY).toContain("actions: nativeDead ? ['open_playback_guide', 'retry']")
     expect(PLAY).not.toContain('PC 装插件 / Docker / TV 本机执行')
   })
 })
@@ -71,5 +74,25 @@ describe('ffprobe 区分源无音轨与音轨解码失败', () => {
     expect(LIB).toContain('hasVideo?: boolean')
     expect(LIB).toContain('hasAudio?: boolean')
     expect(PLAY).toContain('该片源本身没有音轨')
+  })
+})
+
+describe('TV 原生播放器：DASH 源与音频能力死路修正', () => {
+  it('引入 media3-exoplayer-dash 并在两处 buildSource 按 mpd 选择 DashMediaSource', () => {
+    expect(TV_GRADLE).toContain("androidx.media3:media3-exoplayer-dash:1.4.1")
+    for (const src of [NATIVE_ACT, EMBED_HOST]) {
+      expect(src).toContain('import androidx.media3.exoplayer.dash.DashMediaSource;')
+      expect(src).toContain('new DashMediaSource.Factory(factory)')
+      expect(src).toContain('lower.contains(".mpd")')
+      expect(src).toContain('lower.contains("type=mpd")')
+    }
+  })
+
+  it('TV 原生音频能力明确不支持时，不再给出原生播放死路按钮', () => {
+    expect(PLAY).toContain('nativeCanDecodeProbe(p && p.ok ? p : null, nativeCodecCaps())')
+    expect(PLAY).toContain('showNativeUnsupportedHint')
+    expect(PLAY).toContain('当前设备原生不支持该音轨')
+    expect(PLAY).toContain('isHi10p(mediaProbe.value || {}) || !nativeCapsCanPlayProbe()')
+    expect(PLAY).toContain('if (!nativeCapsCanPlayProbe()) {\n      // 记住的')
   })
 })

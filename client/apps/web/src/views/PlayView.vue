@@ -38,7 +38,7 @@ import {
   waitTranscode,
 } from '@/api/library'
 import { skipWindowFrom, startAtFrom, subTracksFrom, subtitleFormat } from '@/api/playExtras'
-import { isHi10p, resolvePlaybackRoute, webCanDecodeVideo, webviewAudioCodecs } from '@/utils/playRoute'
+import { isHi10p, nativeCanDecodeProbe, resolvePlaybackRoute, webCanDecodeVideo, webviewAudioCodecs } from '@/utils/playRoute'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
 import { detectCodecCaps } from '@/utils/codecCaps'
 import { transcodeBadge, transcodeMediaInfo, type MediaSourceInfo } from '@/utils/mediaInfo'
@@ -2020,6 +2020,7 @@ function handleTranscodeUnavailable(silent: boolean): void {
   loadingText.value = ''
   const userMessage = transcodeUnavailableMain()
   const hi10p = isHi10p(mediaProbe.value || {})
+  const nativeDead = hi10p || !nativeCapsCanPlayProbe()
   finalizePlayFailure(createPlayFailure({
     code: isIosShell() ? 'PLAY_TRANSCODE_NO_FFMPEG_IOS' : 'PLAY_TRANSCODE_NO_FFMPEG',
     kind: 'media',
@@ -2028,8 +2029,8 @@ function handleTranscodeUnavailable(silent: boolean): void {
     retryable: false,
     userMessage,
     detail: 'ffmpeg 不可用（本端没有转码能力）',
-    // 10-bit H.264 原生也解不了，不给「用原生播放」这种死路按钮
-    actions: hi10p ? ['open_playback_guide', 'retry'] : ['native', 'open_playback_guide', 'retry'],
+    // 10-bit H.264 或设备原生明确不支持该音轨/编码：不给「用原生播放」死路按钮
+    actions: nativeDead ? ['open_playback_guide', 'retry'] : ['native', 'open_playback_guide', 'retry'],
   }), { source: 'play', hop: 'ffmpeg 不可用（本端没有转码能力）' })
 }
 
@@ -2922,6 +2923,39 @@ async function tryLibraryTranscode(lib: string, file: string, copy = false, repa
   }
 }
 
+/** 当前端原生播放器按实测能力能不能完整播这个 probe（老壳/未探测按可试）。 */
+function nativeCapsCanPlayProbe(): boolean {
+  const p = mediaProbe.value
+  return nativeCanDecodeProbe(p && p.ok ? p : null, nativeCodecCaps())
+}
+
+/**
+ * 原生能力明确不支持时的出路：有下一条线路就自动换，否则给出人话提示。
+ * 典型是 TV 盒子没有 Dolby 解码器（AC3/EAC3/DTS），再点原生播放也没声音。
+ */
+function showNativeUnsupportedHint(kind: 'audio' | 'video'): void {
+  const next = nextLineCandidate.value
+  if (next && !isLibraryPlay.value) {
+    showSilentHint(
+      kind === 'audio'
+        ? '当前设备原生不支持该音轨，正在切换下一条线路…'
+        : '当前设备原生也无法解码画面，正在切换下一条线路…',
+      false,
+      false,
+    )
+    switchLine(next.name, { auto: true })
+    return
+  }
+  const ac = String(mediaProbe.value?.acodec || 'AC3').toUpperCase()
+  showSilentHint(
+    kind === 'audio'
+      ? `当前设备原生不支持该音轨（${ac}），建议换带 AAC 音轨的线路或使用带 ffmpeg 的后端`
+      : '当前设备原生也无法解码该画面，建议换一条线路或使用带 ffmpeg 的后端',
+    false,
+    false,
+  )
+}
+
 /**
  * 本端没有转码能力时的统一出路：优先换线，其次原生，不再给死路提示。
  *
@@ -2939,6 +2973,11 @@ function showNoTranscodeHint(kind: 'audio' | 'video'): void {
       return
     }
     showSilentHint('10-bit 片源，当前端不支持转码，且原生也无法解码，建议换 8-bit 线路', false, false)
+    return
+  }
+  // 能力表明确说原生解不了（如老盒子没 Dolby 音频解码）：不给原生按钮
+  if (!nativeCapsCanPlayProbe()) {
+    showNativeUnsupportedHint(kind)
     return
   }
   if (!canUseNative.value) {
@@ -2967,7 +3006,7 @@ function onNoVideo() {
   dbg('noVideo', 'native=' + canUseNative.value)
   // 源本身没有视频轨（音频文件）不是解码故障，不触发兜底
   if (mediaProbe.value?.ok && mediaProbe.value.hasVideo === false) return
-  if (canUseNative.value) {
+  if (canUseNative.value && nativeCapsCanPlayProbe()) {
     showSilentHint(
       '当前线路有声音但无法显示画面（WebView 不支持该视频编码），请用原生播放',
       true,
@@ -3097,6 +3136,16 @@ function onNoAudio(zeroAudio = false) {
         : route
   if (effective === 'native') {
     transcodeTried = true
+    if (!nativeCapsCanPlayProbe()) {
+      // 记住的“原生”选择也可能遇到不支持的设备/音轨：不要跳进去变成无声死路
+      loading.value = false
+      error.value = ''
+      playError.value = ''
+      if (isLibraryPlay.value) libraryNoDirect.value = true
+      player.value?.stop?.()
+      showNativeUnsupportedHint('audio')
+      return
+    }
     player.value?.pauseSilent?.()
     switchToNativePlayer()
     return
@@ -3125,8 +3174,8 @@ function onNoAudio(zeroAudio = false) {
   }
   if (effective === 'native-hint') {
     transcodeTried = true
-    if (isHi10p(mediaProbe.value || {})) {
-      // 10-bit H.264 原生也解不了：不能给“原生播放”死路提示
+    if (isHi10p(mediaProbe.value || {}) || !nativeCapsCanPlayProbe()) {
+      // 10-bit H.264 或设备原生明确不支持该音轨/编码：不能给“原生播放”死路提示
       loading.value = false
       error.value = ''
       playError.value = ''

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolvePlaybackRoute } from '../src/utils/playRoute'
+import { nativeCanDecodeProbe, resolvePlaybackRoute } from '../src/utils/playRoute'
 
 /**
  * 播放分配决策矩阵（2026-11-21）：纯函数全用例。
@@ -117,6 +117,33 @@ describe('播放分配：10-bit H.264（Hi10P，2026-11-23 片库实报）', () 
   it('p010le / yuv420p12le 都识别为高位深', () => {
     expect(tv({ probe: { ...AAC, pixfmt: 'p010le' } })).toBe('transcode')
     expect(pc({ probe: { ...AAC, pixfmt: 'yuv420p12le' } })).toBe('transcode')
+  })
+})
+
+describe('运行时原生提示：按 nativeCaps 实测能力判断是否死路', () => {
+  const caps = (audio: string[], video = ['h264', 'hevc']) => ({
+    probed: true,
+    video,
+    highBitVideo: ['hevc', 'av1'],
+    audio,
+  })
+  it('设备缺 AC3/DTS 解码能力 → 明确不能播，不能再提示原生播放', () => {
+    expect(nativeCanDecodeProbe({ acodec: 'ac3', vcodec: 'h264' }, caps(['aac', 'mp3']))).toBe(false)
+    expect(nativeCanDecodeProbe({ acodec: 'dts', vcodec: 'hevc' }, caps(['aac', 'mp3']))).toBe(false)
+  })
+  it('设备支持该音轨/视频 → 可走原生', () => {
+    expect(nativeCanDecodeProbe({ acodec: 'ac3', vcodec: 'hevc' }, caps(['aac', 'ac3']))).toBe(true)
+  })
+  it('Hi10P 即使设备上报支持 h264 也不能原生', () => {
+    expect(nativeCanDecodeProbe(
+      { acodec: 'aac', vcodec: 'h264', pixfmt: 'yuv420p10le' },
+      caps(['aac']),
+    )).toBe(false)
+  })
+  it('老壳 / 无 probe / 未探测 → 保持旧行为（按可试）', () => {
+    expect(nativeCanDecodeProbe({ acodec: 'ac3', vcodec: 'h264' }, { probed: false, video: [], highBitVideo: [], audio: [] })).toBe(true)
+    expect(nativeCanDecodeProbe(null, caps([]))).toBe(true)
+    expect(nativeCanDecodeProbe({ acodec: 'ac3' }, null)).toBe(true)
   })
 })
 

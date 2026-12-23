@@ -176,6 +176,31 @@ export function nativeCanDecodeAudio(p: MediaProbe, i: PlaybackRouteInput): bool
   return caps.audio.includes(acodec)
 }
 
+/**
+ * 原生播放器按实测能力能不能完整播这个 probe（音视频都要过）。
+ *
+ * <p>用于运行时的“原生提示”出口：如果设备 MediaCodec 明确不支持这条音轨，
+ * 再给「用原生播放」按钮就是死路（例如无 Dolby 解码的老盒子放 AC3）。
+ * 没有能力表（老壳/非 TV 端）按“未知 = 可试”返回 true，保持旧行为。
+ */
+export function nativeCanDecodeProbe(
+  p: MediaProbe | null | undefined,
+  caps: NativeCodecCaps | null | undefined,
+): boolean {
+  if (!p || !caps || !caps.probed) return true
+  const vcodec = (p.vcodec || '').toLowerCase()
+  if (vcodec) {
+    if (isHi10p(p)) return false
+    const videoOk = probeBitDepth(p) >= 10
+      ? caps.highBitVideo.includes(vcodec)
+      : caps.video.includes(vcodec)
+    if (!videoOk) return false
+  }
+  const acodec = (p.acodec || '').toLowerCase()
+  if (acodec && !caps.audio.includes(acodec)) return false
+  return true
+}
+
 export function resolvePlaybackRoute(i: PlaybackRouteInput): PlaybackRoute {
   const p = i.probe
   if (!p) return 'direct'
