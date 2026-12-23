@@ -259,7 +259,7 @@ public final class LibraryRoutes {
                     Api.sendJson(ex, 403, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
                     return;
                 }
-            } else if ("smb".equals(ptype) || "alist".equals(ptype)) {
+            } else if ("smb".equals(ptype) || "alist".equals(ptype) || "pan".equals(ptype)) {
                 int gwPort = core.Transcode.apiPort;
                 if (gwPort <= 0) {
                     Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":\"api port unknown\"}");
@@ -541,6 +541,10 @@ public final class LibraryRoutes {
             sendAlistLibraryFile(ex, lib, path);
             return;
         }
+        if ("pan".equals(libType)) {
+            sendPanLibraryFile(ex, lib, path);
+            return;
+        }
         String url;
         try {
             url = core.Library.joinUrl(lib.optString("base", ""),
@@ -646,6 +650,34 @@ public final class LibraryRoutes {
         }
         pipeUpstreamHttp(ex, rb);
     }
+
+    /**
+     * 原生网盘片库文件流：后端现取网盘签名地址，再带上网盘要求的请求头代理
+     * 并透传 Range。地址每次现取，避免签名过期后前端缓存旧链接。
+     */
+    public static void sendPanLibraryFile(HttpExchange ex, JSONObject lib, String rel)
+            throws IOException {
+        core.PanLibrary.Link link;
+        try {
+            link = core.PanLibrary.link(lib, rel);
+        } catch (Exception e) {
+            Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":"
+                    + JSONObject.quote(core.Library.explain(e)) + "}");
+            return;
+        }
+        okhttp3.Request.Builder rb;
+        try {
+            rb = new okhttp3.Request.Builder().url(link.url).get();
+        } catch (Exception e) {
+            Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"bad url\"}");
+            return;
+        }
+        for (java.util.Map.Entry<String, String> h : link.headers.entrySet()) {
+            if (h.getKey() != null && h.getValue() != null) rb.header(h.getKey(), h.getValue());
+        }
+        pipeUpstreamHttp(ex, rb);
+    }
+
     /**
      * 本地目录里的文件。
      *
@@ -1051,6 +1083,15 @@ public final class LibraryRoutes {
         } else if ("alist".equals(type)) {
             // Alist 的 /d/ 地址要现取 sign、且可能 302 到网盘；交给内部回环流统一代理
             //（Range 原样转发，ffmpeg seek 才有效），不把 token/sign 暴露给 ffmpeg 命令行。
+            int p = core.Transcode.apiPort;
+            if (p <= 0) {
+                Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":\"api port unknown\"}");
+                return;
+            }
+            source = "http://127.0.0.1:" + p + "/api/library/stream?lib="
+                    + urlEnc(libId) + "&path=" + urlEnc(libPath);
+        } else if ("pan".equals(type)) {
+            // 原生网盘直链同样现取并带请求头，交给内部回环流代理（Range 透传，ffmpeg seek 才有效）
             int p = core.Transcode.apiPort;
             if (p <= 0) {
                 Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":\"api port unknown\"}");

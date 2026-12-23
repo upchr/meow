@@ -20,6 +20,7 @@ import { apiBase, backendIsLocal } from '@/api'
 import { haptic } from '@/utils/haptic'
 import CachePanel from '@/components/library/CachePanel.vue'
 import LibraryAddDialog from '@/components/library/LibraryAddDialog.vue'
+import PanLibraryDialog from '@/components/library/PanLibraryDialog.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
@@ -71,9 +72,10 @@ useReturnRestore('library')
 const route = useRoute()
 const router = useRouter()
 
-/** 页签：片库 / 缓存。缓存原先是本页下方的一块，把片库挤到屏幕外 */
-type Tab = 'lib' | 'cache'
-const tab = ref<Tab>('lib')
+/** 页签：本地片库 / 网盘片库 / 缓存。缓存原先是本页下方的一块，把片库挤到屏幕外 */
+type Tab = 'lib' | 'pan' | 'cache'
+const initialTab = String(route.query.tab || '')
+const tab = ref<Tab>(initialTab === 'cache' ? 'cache' : initialTab === 'pan' ? 'pan' : 'lib')
 /**
  * 片库页签的文案：片库的 base 是**后端那台机器**上的路径，连远程后端时
  * 叫「本地片库」会让用户以为是自己手里这台设备的目录（实测这么误会过）。
@@ -82,6 +84,17 @@ const libTabLabel = backendIsLocal() ? '本地片库' : '服务器片库'
 
 const loading = ref(true)
 const overview = ref<LibraryOverview | null>(null)
+
+/** 本地片库页签只看非原生网盘；网盘片库页签只看 type=pan。 */
+const visibleTops = computed(() => (overview.value?.tops || []).filter((t) => {
+  const l = (overview.value?.libs || []).find((x) => x.id === t.id)
+  const pan = l?.type === 'pan'
+  return tab.value === 'pan' ? pan : !pan
+}))
+const visibleLibs = computed(() => (overview.value?.libs || []).filter((l) => {
+  const pan = l.type === 'pan'
+  return tab.value === 'pan' ? pan : !pan
+}))
 /**
  * 各片库根目录直接放的影片文件（按片名归组）。
  *
@@ -361,8 +374,10 @@ async function loadRoot() {
   error.value = ''
   try {
     overview.value = await fetchLibrary()
-    if (!overview.value.libs.length) {
-      error.value = '还没有配置片库。点右上角「添加片库」配置一个即可。'
+    if (!visibleLibs.value.length) {
+      error.value = tab.value === 'pan'
+        ? '还没有配置网盘片库。点右上角「添加网盘」配置一个即可。'
+        : '还没有配置片库。点右上角「添加片库」配置一个即可。'
       return
     }
     // 根层封面：逐个库探一层（取每个分类目录里第一个视频的片名去刮）。
@@ -386,6 +401,20 @@ async function loadRoot() {
     loading.value = false
   }
 }
+
+// 在「本地片库」与「网盘片库」之间切换时回到对应页签的根层：否则会把上一页签的
+// trail/搜索态带过来，看起来像网盘里打开了一个不存在的目录。经过「我的缓存」时
+// 保留原状态（缓存页返回片库仍停在刚才的目录）。
+watch(tab, (t, prev) => {
+  if (t === 'cache' || prev === 'cache') return
+  resetSearch()
+  trail.value = []
+  activeGroup.value = null
+  dirs.value = []
+  groups.value = []
+  error.value = ''
+  void loadRoot()
+})
 
 /** 进入某目录（lib + 相对路径）。hist=false 只用于深链重建，不再压历史。 */
 async function open(lib: string, path: string, name: string, hist = true) {
@@ -427,8 +456,8 @@ async function open(lib: string, path: string, name: string, hist = true) {
     //   后退，此前全链路只用 replace，整个片库在历史栈里只占一条 → 手势一次
     //   直接退出到进入前的页面。push 之后系统返回先弹回上一层目录 query，
     //   由 route.query 的 watch 翻译成「逐级返回」。深链重建传 hist=false。
-    if (hist) router.push({ query: { lib, path } })
-    else router.replace({ query: { lib, path } })
+    if (hist) router.push({ query: { lib, path, ...(tab.value === 'pan' ? { tab: 'pan' } : {}) } })
+    else router.replace({ query: { lib, path, ...(tab.value === 'pan' ? { tab: 'pan' } : {}) } })
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -1151,6 +1180,9 @@ async function removeLib(id: string, name: string) {
         id: x.id,
         name: x.name,
         type: x.type,
+        ...(x.provider ? { provider: x.provider } : {}),
+        ...(x.clientId ? { clientId: x.clientId } : {}),
+        ...(x.driveId ? { driveId: x.driveId } : {}),
         base: x.base,
         user: x.user,
         root: x.root,
@@ -1450,7 +1482,7 @@ function handleTvBackHere(): boolean {
    * 会把 ?tab=cache 从地址栏抹掉。
    * 缓存页签自己的详情层由 CachePanel 的 consume 处理，这里直接放行。
    */
-  if (tab.value !== 'lib') return false
+  if (tab.value === 'cache') return false
   if (!trail.value.length && !activeGroup.value) return false
   back()
   return true
@@ -1468,8 +1500,10 @@ onMounted(async () => {
    */
   window.dispatchEvent(new Event('meow:tv-pageback'))
   const q = route.query
-  // 深链直达缓存页签（原 /offline 路由会带 ?tab=cache）
-  if (String(q.tab || '') === 'cache') tab.value = 'cache'
+  // 深链直达缓存 / 网盘页签
+  const qt = String(q.tab || '')
+  if (qt === 'cache') tab.value = 'cache'
+  else if (qt === 'pan') tab.value = 'pan'
   const lib = String(q.lib || '')
   const path = String(q.path || '')
   // 有 lib+path 时**不要先 loadRoot**：根列表对目录层没用，只会让
@@ -1523,6 +1557,7 @@ onBeforeUnmount(() => {
         <button
           v-for="t in [
             { id: 'lib', label: libTabLabel },
+            { id: 'pan', label: '网盘片库' },
             { id: 'cache', label: '我的缓存' },
           ]"
           :key="t.id"
@@ -1555,7 +1590,7 @@ onBeforeUnmount(() => {
             返回
           </button>
           <h1 class="truncate text-lg font-medium">
-            {{ activeGroup ? activeGroup.title : libTabLabel }}
+            {{ activeGroup ? activeGroup.title : tab === 'pan' ? '网盘片库' : libTabLabel }}
             <span v-if="trail.length && !activeGroup" class="ml-2 text-sm text-ink-3">
               <template v-for="(c, ci) in crumb" :key="ci">
                 <span v-if="ci" class="mx-1 opacity-50">›</span>{{ c }}
@@ -1584,7 +1619,7 @@ onBeforeUnmount(() => {
             class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover max-sm:px-3 max-sm:py-1.5"
             @click="goAdd($event)"
           >
-            添加片库
+            {{ tab === 'pan' ? '添加网盘' : '添加片库' }}
           </button>
           <button
             class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover max-sm:px-3 max-sm:py-1.5"
@@ -1596,7 +1631,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 片库搜索：只在库内目录显示；结果替换下方卡片墙 -->
-      <div v-if="tab === 'lib' && trail.length && !activeGroup" class="mt-3 flex items-center gap-2">
+      <div v-if="trail.length && !activeGroup" class="mt-3 flex items-center gap-2">
         <input
           v-model="searchW"
           type="search"
@@ -1870,7 +1905,7 @@ onBeforeUnmount(() => {
       <template v-else>
         <!-- 根：每个库的顶层目录（编辑/删除挂在各自区块标题右侧，见下） -->
         <template v-if="!trail.length">
-          <div v-for="top in overview?.tops || []" :key="top.id" class="mt-6">
+          <div v-for="top in visibleTops" :key="top.id" class="mt-6">
             <!--
               片库的编辑/删除跟着**它自己的区块**走（2026-12-10 用户口径）：
               原来顶部有一条「已配置」列表重复列出所有库，与下方内容两张皮。
@@ -2008,8 +2043,8 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
-          <p v-if="!(overview?.tops || []).length && !error" class="mt-16 text-center text-sm text-ink-3">
-            片库为空。点右上角「添加片库」配置一个即可。
+          <p v-if="!visibleTops.length && !error" class="mt-16 text-center text-sm text-ink-3">
+            {{ tab === 'pan' ? '网盘片库为空。点右上角「添加网盘」配置一个即可。' : '片库为空。点右上角「添加片库」配置一个即可。' }}
           </p>
         </template>
 
@@ -2164,8 +2199,14 @@ onBeforeUnmount(() => {
     </template>
 
     <!-- 添加 / 编辑片库：原位弹框（不跳路由，关掉不刷新本页） -->
+    <PanLibraryDialog
+      v-if="addOpen && tab === 'pan'"
+      :edit-id="addEditId"
+      @close="closeAdd"
+      @saved="onLibSaved"
+    />
     <LibraryAddDialog
-      v-if="addOpen"
+      v-else-if="addOpen"
       :edit-id="addEditId"
       @close="closeAdd"
       @saved="onLibSaved"
