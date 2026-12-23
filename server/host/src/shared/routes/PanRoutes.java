@@ -50,7 +50,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class PanRoutes {
 
-    private static final String FILE = "pan-cookies.json";
+    private static final String FILE = core.PanAccounts.FILE;
     /** 二维码有效期：夸克侧约 5 分钟；留 1 分钟余量给网络慢的情况。 */
     private static final long QR_TTL_MS = 4L * 60_000L;
 
@@ -132,12 +132,16 @@ public final class PanRoutes {
                             + "可从 Android/TV 端的数据目录导出）"),
             new Pan("cloud123", "123 云盘", ".cloud123.txt", "password",
                     "填 123 云盘手机号 + 密码由服务端登录；也可粘贴 Android 端导出的 token JSON"),
+            new Pan("pan115", "115 网盘", ".pan115.txt", "cookie",
+                    "浏览器登录 115 后复制完整 Cookie（含 UID、CID、SEID）"),
+            new Pan("mobile139", "中国移动云盘", ".mobile139.txt", "token",
+                    "粘贴移动云盘 Authorization（可带 Basic 前缀）"),
             new Pan("xunlei", "迅雷网盘", ".xunlei.txt", "token",
                     "粘贴迅雷登录返回的 token JSON；只给 access_token 也能用（自动补 deviceid）"),
             new Pan("guangya", "光鸭网盘", ".guangya.txt", "token",
                     "粘贴光鸭登录返回的 token JSON；只给 access_token 也能用（自动补 deviceid）"),
-            new Pan("cloud189", "天翼云盘", ".cloud189.txt", "unsupported",
-                    "天翼登录要图形验证码，本端做不了；在 Android/TV 端登录后把 .cloud189.txt 拷过来"),
+            new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie",
+                    "浏览器登录 cloud.189.cn 后复制完整 Cookie（供网盘片库直连使用）"),
     };
 
     private static Pan pan(String id) {
@@ -682,6 +686,9 @@ public final class PanRoutes {
     }
 
     private static void writeJar(Pan p, String content) {
+        // 天翼的全局 Cookie 只供原生网盘片库使用；jar 的 .cloud189.txt 是另一套 JSON 协议，
+        // 写 Cookie 进去会让旧链路误判已登录，这里跳过文件注入。
+        if ("cloud189".equals(p.id) && !content.trim().startsWith("{")) return;
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
         for (File dir : tvboxDirs()) {
             if (!dir.exists() && !dir.mkdirs()) continue;

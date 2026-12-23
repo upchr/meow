@@ -32,25 +32,12 @@ export interface LibraryInfo {
   hasToken?: boolean
   /** Alist/OpenList 是否已保存加密目录密码（真值不回显） */
   hasDirPass?: boolean
-  /** 原生网盘片库的凭据状态（真值不回显） */
-  hasCookie?: boolean
-  hasAccessToken?: boolean
-  hasRefreshToken?: boolean
-  hasClientSecret?: boolean
-  hasCaptchaToken?: boolean
-  /** 非密钥字段，编辑时可回显 */
-  clientId?: string
-  driveId?: string
+  /** 仅 type=pan：该网盘在「设置 → 网盘登录」的全局账号是否已登录 */
+  loggedIn?: boolean
   /** 仅在保存/测试/浏览的表单里提交；后端不回显 */
   token?: string
   /** Alist/OpenList 加密目录密码；仅在表单里提交，后端不回显 */
   dirPass?: string
-  cookie?: string
-  accessToken?: string
-  refreshToken?: string
-  clientSecret?: string
-  deviceId?: string
-  captchaToken?: string
   root: string
   /** SMB 域账号的域；其它类型为空串 */
   domain?: string

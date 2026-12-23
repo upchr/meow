@@ -7,8 +7,10 @@ import { describe, expect, it } from 'vitest'
  * 原生网盘片库（2026-12-23）。
  *
  * 锁住：① 片库里新增「网盘片库」胶囊，位于本地/服务器片库和我的缓存之间；
- * ② Library 的 pan 类型分派、凭据掩码/留空不改、流代理与探测/转码回路；
- * ③ 网盘 Provider 元数据与后端 Driver 一一对应，避免前端能选而后端无实现。
+ * ② 凭据统一由设置页全局网盘登录（pan-cookies.json）管理，library.json
+ *    不再保存 Cookie/Token；
+ * ③ Library 的 pan 类型分派、流代理与探测/转码回路；
+ * ④ 网盘 Provider 元数据与后端 Driver 一一对应，避免前端能选而后端无实现。
  */
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..', 'src')
@@ -37,6 +39,8 @@ const PROVIDERS = [
 describe('后端：原生网盘片库分派与凭据', () => {
   const lib = repo('server/host/src/shared/core/Library.java')
   const pan = repo('server/host/src/shared/core/PanLibrary.java')
+  const accounts = repo('server/host/src/shared/core/PanAccounts.java')
+  const panRoutes = repo('server/host/src/shared/routes/PanRoutes.java')
   const routes = repo('server/host/src/shared/routes/LibraryRoutes.java')
 
   it('browse 分派 pan → PanLibrary.browse，流、探测、转码都有 pan 分支', () => {
@@ -49,29 +53,45 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(routes).toContain('pipeUpstreamHttp(ex, rb);')
   })
 
-  it('saveConfigEx 保存 pan 字段：provider 必填、换 provider 不继承旧密钥、留空=不改', () => {
+  it('saveConfigEx 保存 pan 仅保留 provider/根目录，不再写第二份密钥', () => {
     expect(lib).toContain('if ("pan".equals(type)) {')
     expect(lib).toContain('if (!core.PanLibrary.isProvider(provider)) continue;')
     expect(lib).toContain('base = "pan://" + provider;')
-    expect(lib).toContain('boolean sameProvider = provider.equals(oldProvider.getOrDefault(id, ""));')
-    expect(lib).toContain('putPanField(o, "cookie"')
-    expect(lib).toContain('putPanField(o, "refreshToken"')
-    expect(lib).toContain('putPanField(o, "clientSecret"')
+    expect(lib).toContain('o.put("provider", provider);')
+    expect(lib).not.toContain('putPanField(')
+    expect(lib).not.toContain('oldCookie')
+    expect(lib).not.toContain('oldRefreshToken')
   })
 
-  it('publicConfig 只回 has* 状态，不回显网盘密钥；fillSecrets 按 provider 回填', () => {
-    expect(lib).toContain('o.put("hasCookie", !x.optString("cookie", "").isEmpty());')
-    expect(lib).toContain('o.put("hasAccessToken", !x.optString("accessToken", "").isEmpty());')
-    expect(lib).toContain('o.put("hasRefreshToken", !x.optString("refreshToken", "").isEmpty());')
-    expect(lib).toContain('o.put("hasClientSecret", !x.optString("clientSecret", "").isEmpty());')
+  it('publicConfig 只暴露 provider 与全局登录状态；fillSecrets 不再回填网盘密钥', () => {
+    expect(lib).toContain('o.put("provider", provider);')
+    expect(lib).toContain('o.put("loggedIn", core.PanAccounts.isLoggedIn(provider));')
+    expect(lib).not.toContain('o.put("hasCookie"')
     expect(lib).not.toContain('o.put("cookie", x.optString("cookie"')
     expect(lib).not.toContain('o.put("refreshToken", x.optString("refreshToken"')
-    expect(lib).toContain('if (prov.equals(savedProv)) {')
+    expect(lib).not.toContain('if (prov.equals(savedProv)) {')
+  })
+
+  it('统一账号中心：片库从 PanAccounts 注入凭据；设置页与片库共用 pan-cookies.json', () => {
+    expect(pan).toContain('JSONObject resolved = PanAccounts.apply(lib);')
+    expect(accounts).toContain('public static final String FILE = "pan-cookies.json";')
+    expect(accounts).toContain('public static JSONObject apply(JSONObject lib)')
+    expect(accounts).toContain('public static boolean isLoggedIn(String provider)')
+    expect(accounts).toContain('请先到「设置 → 网盘登录」完成登录')
+    expect(accounts).toContain('{"ali", "aliyun"}')
+    expect(accounts).toContain('{"cloud123", "pan123"}')
+    expect(accounts).toContain('{"xunlei", "thunder"}')
+    expect(accounts).toContain('{"cloud189", "tianyi"}')
+    expect(panRoutes).toContain('private static final String FILE = core.PanAccounts.FILE;')
+    expect(panRoutes).toContain('new Pan("pan115", "115 网盘"')
+    expect(panRoutes).toContain('new Pan("mobile139", "中国移动云盘"')
+    expect(panRoutes).toContain('new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie"')
   })
 
   it('后端每个 Provider 都有实现和目录/直链端点', () => {
     for (const p of PROVIDERS) {
       expect(pan).toContain(`"${p}"`)
+      expect(accounts).toContain(`"${p}"`)
     }
     expect(pan).toContain('class QuarkDriver')
     expect(pan).toContain('class BaiduDriver')
@@ -90,6 +110,11 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(pan).toContain('/open/ufile/files')
     expect(pan).toContain('/api/open/file/listFiles.action')
     expect(pan).toContain('/file/list')
+    // 百度 Cookie 模式（设置页全局登录保存的是网页 Cookie）
+    expect(pan).toContain('listWeb(lib, dir)')
+    expect(pan).toContain('/api/gettemplatevariable')
+    expect(pan).toContain('/api/list?order=name')
+    expect(pan).toContain('/api/filemetas?fsids=')
   })
 })
 
@@ -119,26 +144,33 @@ describe('前端：网盘片库胶囊与添加弹框', () => {
     expect(view).toContain("watch(tab, (t, prev) => {")
   })
 
-  it('弹框列出全部网盘 Provider，字段齐且密钥不回显', () => {
+  it('弹框只消费设置页全局账号：显示登录状态、可拉起登录、不再手填密钥', () => {
     for (const p of PROVIDERS) {
       expect(dlg).toContain(`id: '${p}'`)
     }
     expect(dlg).toContain("type: 'pan'")
     expect(dlg).toContain("base: 'pan://' + provider.value")
-    expect(dlg).toContain("secret: true")
+    expect(dlg).toContain('fetchPanStatus')
+    expect(dlg).toContain('PanLoginDialog')
+    expect(dlg).toContain(':site="currentProvider.siteId"')
+    expect(dlg).toContain('openLogin')
+    expect(dlg).toContain('loggedIn')
     expect(dlg).toContain('testLibrary')
     expect(dlg).toContain('saveLibrary')
     expect(dlg).toContain('fetchLibrary')
     expect(dlg).toContain('data-tv-scope')
+    expect(dlg).not.toContain('refreshToken')
+    expect(dlg).not.toContain('clientSecret')
+    expect(dlg).not.toContain('v-model="creds')
   })
 
-  it('前端 LibraryInfo 契约包含 pan 与网盘凭据字段', () => {
+  it('前端 LibraryInfo 契约包含 pan provider 与全局登录状态', () => {
     expect(api).toContain('webdav | smb | local | alist | pan')
     expect(api).toContain('provider?: string')
-    expect(api).toContain('hasCookie?: boolean')
-    expect(api).toContain('hasAccessToken?: boolean')
-    expect(api).toContain('hasRefreshToken?: boolean')
-    expect(api).toContain('refreshToken?: string')
-    expect(api).toContain('clientSecret?: string')
+    expect(api).toContain('loggedIn?: boolean')
+    expect(api).not.toContain('hasCookie?: boolean')
+    expect(api).not.toContain('hasAccessToken?: boolean')
+    expect(api).not.toContain('refreshToken?: string')
+    expect(api).not.toContain('clientSecret?: string')
   })
 })

@@ -1181,8 +1181,6 @@ async function removeLib(id: string, name: string) {
         name: x.name,
         type: x.type,
         ...(x.provider ? { provider: x.provider } : {}),
-        ...(x.clientId ? { clientId: x.clientId } : {}),
-        ...(x.driveId ? { driveId: x.driveId } : {}),
         base: x.base,
         user: x.user,
         root: x.root,

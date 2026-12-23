@@ -37,7 +37,8 @@ import java.util.concurrent.TimeUnit;
  * 直链签名和刷新逻辑都封装在下面各自的 Driver 里。
  *
  * <p>这是共享 Java 后端代码，PC / fnOS / TV 本机网关 / iOS 端内后端共用；
- * 不依赖 FUSE 或系统挂载。凭据字段与 {@link Library} 的 library.json 共用持久化。
+ * 不依赖 FUSE 或系统挂载。凭据统一由 {@link PanAccounts} 从设置页「网盘登录」
+ * 的全局账号中心读取，{@code library.json} 只保存 provider/根目录等片库配置。
  */
 public final class PanLibrary {
 
@@ -99,11 +100,13 @@ public final class PanLibrary {
     // ------------------------------------------------------------ 对外入口
 
     public static JSONObject browse(JSONObject lib, String rel) throws Exception {
-        return driverFor(lib).browse(lib, rel == null ? "" : rel);
+        JSONObject resolved = PanAccounts.apply(lib);
+        return driverFor(resolved).browse(resolved, rel == null ? "" : rel);
     }
 
     public static Link link(JSONObject lib, String rel) throws Exception {
-        return driverFor(lib).link(lib, rel == null ? "" : rel);
+        JSONObject resolved = PanAccounts.apply(lib);
+        return driverFor(resolved).link(resolved, rel == null ? "" : rel);
     }
 
     public static JSONObject test(JSONObject lib) throws Exception {
@@ -268,7 +271,40 @@ public final class PanLibrary {
             return at;
         }
 
+        private String cookie(JSONObject lib) {
+            return trim(lib.optString("cookie", ""));
+        }
+
+        private Map<String, String> webHeaders(JSONObject lib) {
+            Map<String, String> h = new LinkedHashMap<>();
+            h.put("Cookie", cookie(lib));
+            h.put("User-Agent", BROWSER_UA);
+            h.put("Referer", "https://pan.baidu.com/disk/home");
+            h.put("Accept", "application/json, text/plain, */*");
+            return h;
+        }
+
+        /** 百度网页版接口的 bdstoken（Cookie 登录时先从页面模板变量取一次）。 */
+        private String bdstoken(JSONObject lib) throws Exception {
+            String ck = cookie(lib);
+            String cacheKey = "baidu-bdstoken|" + ck.hashCode() + "|" + ck.length();
+            if (AUX.containsKey(cacheKey)) return AUX.get(cacheKey);
+            String url = "https://pan.baidu.com/api/gettemplatevariable?fields=%5B%22bdstoken%22%5D"
+                    + "&channel=chunlei&clienttype=0&app_id=250528&web=1";
+            JSONObject j = json("GET", url, webHeaders(lib), null);
+            String t = "";
+            JSONObject result = j.optJSONObject("result");
+            if (result != null) t = result.optString("bdstoken", "");
+            if (t.isEmpty()) t = j.optString("bdstoken", "");
+            if (t.isEmpty()) {
+                throw new IOException("百度网盘 Cookie 已失效或未返回 bdstoken：" + j.optString("errmsg", ""));
+            }
+            AUX.put(cacheKey, t);
+            return t;
+        }
+
         List<Node> list(JSONObject lib, String dir) throws Exception {
+            if (!cookie(lib).isEmpty()) return listWeb(lib, dir);
             String token = access(lib);
             if (dir == null || dir.isEmpty()) dir = "/";
             List<Node> out = new ArrayList<>();
@@ -301,7 +337,59 @@ public final class PanLibrary {
             return out;
         }
 
+        /** Cookie 模式：网页版目录接口（fid 直接用路径，与默认根 "/" 一致）。 */
+        private List<Node> listWeb(JSONObject lib, String dir) throws Exception {
+            if (dir == null || dir.isEmpty()) dir = "/";
+            String bdt = bdstoken(lib);
+            List<Node> out = new ArrayList<>();
+            final int num = 1000;
+            for (int page = 1; page <= 40; page++) {
+                String url = "https://pan.baidu.com/api/list?order=name&desc=0&showempty=0&web=1&page="
+                        + page + "&num=" + num + "&dir=" + enc(dir)
+                        + "&bdstoken=" + enc(bdt)
+                        + "&channel=chunlei&clienttype=0&app_id=250528";
+                JSONObject j = json("GET", url, webHeaders(lib), null);
+                int errno = j.optInt("errno", 0);
+                if (errno != 0) throw new IOException("百度网盘网页 list errno=" + errno + " " + j.optString("errmsg", ""));
+                JSONArray arr = j.optJSONArray("list");
+                if (arr == null || arr.length() == 0) break;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.optJSONObject(i);
+                    if (e == null) continue;
+                    Node n = new Node();
+                    n.id = String.valueOf(e.optLong("fs_id", 0));
+                    n.name = e.optString("server_filename", "");
+                    n.dir = e.optInt("isdir", 0) == 1;
+                    n.size = e.optLong("size", 0);
+                    long mt = e.optLong("server_mtime", e.optLong("local_mtime", 0));
+                    n.mtime = mt > 0 ? iso(mt * 1000L) : "";
+                    out.add(n);
+                }
+                if (arr.length() < num) break;
+            }
+            return out;
+        }
+
         Link link(JSONObject lib, String folderId, Node file) throws Exception {
+            if (!cookie(lib).isEmpty()) {
+                String bdt = bdstoken(lib);
+                String url = "https://pan.baidu.com/api/filemetas?fsids=%5B" + enc(file.id)
+                        + "%5D&dlink=1&bdstoken=" + enc(bdt)
+                        + "&channel=chunlei&clienttype=0&app_id=250528&web=1";
+                JSONObject j = json("GET", url, webHeaders(lib), null);
+                JSONArray arr = j.optJSONArray("list");
+                String dlink = arr == null || arr.length() == 0 ? ""
+                        : arr.optJSONObject(0).optString("dlink", "");
+                if (dlink.isEmpty()) {
+                    throw new IOException("百度网盘网页未返回文件信息：" + j.optString("errmsg", ""));
+                }
+                Link l = new Link();
+                l.url = dlink;
+                l.headers.put("User-Agent", BROWSER_UA);
+                l.headers.put("Cookie", cookie(lib));
+                l.headers.put("Referer", "https://pan.baidu.com/");
+                return l;
+            }
             String token = access(lib);
             String url = "https://pan.baidu.com/rest/2.0/xpan/multimedia?method=filemetas&fsids=["
                     + enc(file.id) + "]&dlink=1&access_token=" + enc(token);

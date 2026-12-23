@@ -2,13 +2,15 @@
 /**
  * 网盘片库添加 / 编辑弹框。
  *
- * 与「本地片库」的 LibraryAddDialog 分开：网盘只需要选服务商 + 填凭据/根目录，
- * 不涉及 WebDAV/SMB 地址和本地目录选择器；验证码/扫码等登录能力后续可在这里
- * 继续加，不影响本地片库那一套弹框。
+ * 凭据统一由设置页「网盘登录」（全局账号中心）管理：这里只选择网盘、填写名称
+ * 与根目录，不再让用户在片库里重复粘贴 Cookie/Token。未登录时直接复用现有的
+ * PanLoginDialog 完成扫码/Cookie/Token 登录，登录成功后本弹框立即刷新状态。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { fetchLibrary, saveLibrary, testLibrary, type LibraryInfo } from '@/api/library'
+import { fetchPanStatus, type PanSiteStatus } from '@/api/pan'
 import { tvInputDelegate } from '@/api/nativeBridge'
+import PanLoginDialog from '@/components/common/PanLoginDialog.vue'
 
 const props = withDefaults(defineProps<{ editId?: string }>(), { editId: '' })
 const emit = defineEmits<{
@@ -16,100 +18,98 @@ const emit = defineEmits<{
   (e: 'saved'): void
 }>()
 
-type FieldKey = 'cookie' | 'accessToken' | 'refreshToken' | 'clientId' | 'clientSecret' | 'driveId' | 'deviceId' | 'captchaToken'
-
 interface ProviderDef {
   id: string
+  /** 设置页 / /api/pan/status 使用的站点 id（历史命名与片库 provider 不完全一致） */
+  siteId: string
   name: string
   hint: string
-  fields: FieldKey[]
 }
 
 const PROVIDERS: ProviderDef[] = [
   {
     id: 'baidu',
+    siteId: 'baidu',
     name: '百度网盘',
-    hint: '填 Refresh Token（配合 Client ID / Secret），或直接填已有 Access Token',
-    fields: ['refreshToken', 'accessToken', 'clientId', 'clientSecret'],
+    hint: '使用设置页「网盘登录」保存的百度 Cookie',
   },
   {
     id: 'quark',
+    siteId: 'quark',
     name: '夸克网盘',
-    hint: '浏览器登录夸克网盘后复制 Cookie（含 __pus）',
-    fields: ['cookie'],
+    hint: '可在设置页扫码登录，或粘贴含 __pus 的 Cookie',
   },
   {
     id: 'uc',
+    siteId: 'uc',
     name: 'UC 网盘',
-    hint: '浏览器登录 UC 网盘后复制 Cookie（含 __puus）',
-    fields: ['cookie'],
+    hint: '使用设置页「网盘登录」保存的 UC Cookie',
   },
   {
     id: 'aliyun',
+    siteId: 'ali',
     name: '阿里云盘',
-    hint: '填 Refresh Token + Client ID / Secret，或已有 Access Token；Drive ID 可选',
-    fields: ['refreshToken', 'accessToken', 'clientId', 'clientSecret', 'driveId'],
+    hint: '使用设置页「网盘登录」保存的阿里云盘 Token',
   },
   {
     id: 'pan115',
+    siteId: 'pan115',
     name: '115 网盘',
-    hint: '填浏览器 Cookie；或填开放平台 Access Token / Refresh Token',
-    fields: ['cookie', 'accessToken', 'refreshToken'],
+    hint: '使用设置页「网盘登录」保存的 115 Cookie',
   },
   {
     id: 'pan123',
+    siteId: 'cloud123',
     name: '123 云盘',
-    hint: '填 Access Token，或填开放平台 Client ID / Client Secret 自动换取',
-    fields: ['accessToken', 'clientId', 'clientSecret'],
+    hint: '使用设置页「网盘登录」保存的 123 云盘登录态',
   },
   {
     id: 'tianyi',
+    siteId: 'cloud189',
     name: '天翼云盘',
-    hint: '浏览器登录 cloud.189.cn 后复制 Cookie',
-    fields: ['cookie'],
+    hint: '使用设置页「网盘登录」保存的天翼云盘 Cookie',
   },
   {
     id: 'mobile139',
+    siteId: 'mobile139',
     name: '中国移动云盘',
-    hint: '粘贴移动云盘 Authorization（可带 Basic 前缀）',
-    fields: ['accessToken'],
+    hint: '使用设置页「网盘登录」保存的移动云盘 Authorization',
   },
   {
     id: 'thunder',
+    siteId: 'xunlei',
     name: '迅雷云盘',
-    hint: '填 Refresh Token；如有验证码 Token 可一并填写',
-    fields: ['refreshToken', 'accessToken', 'captchaToken'],
+    hint: '使用设置页「网盘登录」保存的迅雷登录态',
   },
   {
     id: 'guangya',
+    siteId: 'guangya',
     name: '光鸭云盘',
-    hint: '填 Refresh Token + Client ID，或直接填 Access Token',
-    fields: ['refreshToken', 'accessToken', 'clientId'],
+    hint: '使用设置页「网盘登录」保存的光鸭登录态',
   },
 ]
-
-const FIELD_META: Record<FieldKey, { label: string; placeholder: string; secret: boolean }> = {
-  cookie: { label: 'Cookie', placeholder: '浏览器登录后的完整 Cookie', secret: true },
-  accessToken: { label: 'Access Token', placeholder: '留空 = 不修改', secret: true },
-  refreshToken: { label: 'Refresh Token', placeholder: '留空 = 不修改', secret: true },
-  clientId: { label: 'Client ID', placeholder: '开放平台应用的 Client ID', secret: false },
-  clientSecret: { label: 'Client Secret', placeholder: '留空 = 不修改', secret: true },
-  driveId: { label: 'Drive ID（可选）', placeholder: '留空自动获取默认网盘', secret: false },
-  deviceId: { label: '设备 ID（可选）', placeholder: '留空自动生成', secret: false },
-  captchaToken: { label: '验证码 Token（可选）', placeholder: '部分账号需要', secret: true },
-}
 
 const stage = ref<'pick' | 'form'>(props.editId ? 'form' : 'pick')
 const provider = ref('baidu')
 const name = ref('')
 const root = ref('')
-const creds = ref<Record<string, string>>({})
 const busy = ref(false)
 const msg = ref('')
 const msgOk = ref(false)
 const firstEl = ref<HTMLElement | null>(null)
+const sites = ref<PanSiteStatus[]>([])
+const statusLoading = ref(false)
+const statusErr = ref('')
+const loginOpen = ref(false)
+
 const currentProvider = computed(() => PROVIDERS.find((p) => p.id === provider.value) || PROVIDERS[0])
 const isEdit = computed(() => !!props.editId)
+const currentStatus = computed(() => sites.value.find((s) => s.id === currentProvider.value.siteId) || null)
+const loggedIn = computed(() => !!currentStatus.value?.loggedIn)
+
+function statusOf(siteId: string): PanSiteStatus | null {
+  return sites.value.find((s) => s.id === siteId) || null
+}
 
 function tvNav(): ((t: Element, pin?: boolean) => boolean) | null {
   const w = window as unknown as { __meowTvNav?: unknown; __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
@@ -127,26 +127,43 @@ async function focusFirst(pin = true) {
   else el.focus()
 }
 
+async function loadStatus() {
+  statusLoading.value = true
+  try {
+    const r = await fetchPanStatus()
+    sites.value = r.sites || []
+    statusErr.value = ''
+  } catch (e) {
+    statusErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    statusLoading.value = false
+  }
+}
+
 function pick(id: string) {
   provider.value = id
   if (!name.value) name.value = PROVIDERS.find((p) => p.id === id)?.name || id
   stage.value = 'form'
+  msg.value = ''
   void focusFirst()
 }
 
-function labelFor(key: FieldKey): string {
-  if (provider.value === 'mobile139' && key === 'accessToken') return 'Authorization'
-  return FIELD_META[key].label
+function openLogin() {
+  loginOpen.value = true
 }
 
-function placeholderFor(key: FieldKey): string {
-  if (provider.value === 'mobile139' && key === 'accessToken') return '粘贴移动云盘 Authorization'
-  return FIELD_META[key].placeholder
+async function onLoginSuccess() {
+  loginOpen.value = false
+  await loadStatus()
+  msgOk.value = loggedIn.value
+  msg.value = loggedIn.value
+    ? `已登录${currentProvider.value.name}，将使用设置页的全局账号`
+    : '登录已完成，但还没有拿到有效登录态，请重试或检查网络'
 }
 
 function buildPayload(): Partial<LibraryInfo> {
   const id = props.editId || 'pan' + Date.now().toString(36)
-  const item: Partial<LibraryInfo> = {
+  return {
     id,
     name: name.value.trim() || currentProvider.value.name,
     type: 'pan',
@@ -154,19 +171,14 @@ function buildPayload(): Partial<LibraryInfo> {
     base: 'pan://' + provider.value,
     root: root.value.trim(),
   }
-  for (const key of currentProvider.value.fields) {
-    const v = (creds.value[key] || '').trim()
-    if (v) (item as Record<string, unknown>)[key] = v
-  }
-  // 编辑时把已有、非密码类字段也保留上（后端仍会按 id 补未回传的密钥）
-  if (isEdit.value) {
-    if (!item.clientId && creds.value.clientId) item.clientId = creds.value.clientId
-    if (!item.driveId && creds.value.driveId) item.driveId = creds.value.driveId
-  }
-  return item
 }
 
 async function test() {
+  if (!loggedIn.value) {
+    msgOk.value = false
+    msg.value = `尚未登录${currentProvider.value.name}，请先点「去登录」或在设置页完成登录`
+    return
+  }
   busy.value = true
   msg.value = ''
   try {
@@ -177,7 +189,7 @@ async function test() {
     if (r.ok) {
       msg.value = `连接成功，根目录发现 ${r.entries || 0} 项`
     } else {
-      msg.value = r.msg || '连接失败，检查凭据和根目录'
+      msg.value = r.msg || '连接失败，检查根目录或重新登录网盘'
     }
   } catch (e) {
     msgOk.value = false
@@ -188,7 +200,11 @@ async function test() {
 }
 
 async function save() {
-  if (!name.value.trim() && !currentProvider.value.name) return
+  if (!loggedIn.value) {
+    msgOk.value = false
+    msg.value = `尚未登录${currentProvider.value.name}，请先点「去登录」或在设置页完成登录`
+    return
+  }
   busy.value = true
   msg.value = ''
   try {
@@ -225,6 +241,7 @@ function back() {
 }
 
 function onKey(e: KeyboardEvent) {
+  if (loginOpen.value) return
   if (e.key !== 'Escape' && e.key !== 'Backspace') return
   if (e.key === 'Backspace') {
     const ae = document.activeElement
@@ -237,6 +254,7 @@ function onKey(e: KeyboardEvent) {
 
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
+  await loadStatus()
   if (props.editId) {
     try {
       const cur = await fetchLibrary()
@@ -249,7 +267,6 @@ onMounted(async () => {
       provider.value = l.provider || 'baidu'
       name.value = l.name || ''
       root.value = l.root || ''
-      creds.value = { clientId: l.clientId || '', driveId: l.driveId || '' }
       stage.value = 'form'
       void focusFirst()
     } catch (e) {
@@ -302,7 +319,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               :title="o.hint"
               @click="pick(o.id)"
             >
-              <div class="font-medium">{{ o.name }}</div>
+              <div class="flex items-center gap-2">
+                <span class="font-medium">{{ o.name }}</span>
+                <span
+                  v-if="statusOf(o.siteId)"
+                  class="ml-auto rounded px-1.5 py-0.5 text-[10px]"
+                  :class="statusOf(o.siteId)?.loggedIn ? 'bg-card text-ok' : 'bg-card text-ink-3'"
+                >
+                  {{ statusOf(o.siteId)?.loggedIn ? '已登录' : '未登录' }}
+                </span>
+              </div>
               <div class="mt-1 line-clamp-2 text-[length:var(--fs-mini)] leading-snug text-ink-3">{{ o.hint }}</div>
             </button>
           </div>
@@ -319,6 +345,31 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           <div class="text-xs text-ink-3">
             网盘：<span class="text-ink-2">{{ currentProvider.name }}</span>
             <span v-if="isEdit" class="ml-2">（服务商不可修改）</span>
+          </div>
+
+          <div
+            class="rounded-lg border border-line bg-card/60 px-3 py-2 text-xs leading-relaxed"
+            :class="loggedIn ? 'text-ok' : 'text-ink-2'"
+          >
+            <template v-if="statusLoading">正在检查网盘登录状态…</template>
+            <template v-else-if="statusErr">
+              <span class="text-hot">获取登录状态失败：{{ statusErr }}</span>
+            </template>
+            <template v-else-if="loggedIn">
+              已登录 {{ currentProvider.name }}：将直接使用「设置 → 网盘登录」中的全局账号
+            </template>
+            <template v-else>
+              <div class="flex flex-wrap items-center gap-2">
+                <span>尚未登录 {{ currentProvider.name }}。网盘片库只使用「设置 → 网盘登录」的全局账号。</span>
+                <button
+                  type="button"
+                  class="rounded-md bg-card px-3 py-1 text-xs text-ink transition hover:bg-card-hover focus:ring-2 focus:ring-accent"
+                  @click="openLogin"
+                >
+                  去登录
+                </button>
+              </div>
+            </template>
           </div>
 
           <label class="block">
@@ -346,28 +397,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             </span>
           </label>
 
-          <label v-for="key in currentProvider.fields" :key="key" class="block">
-            <span class="text-xs text-ink-3">{{ labelFor(key) }}</span>
-            <input
-              v-model="creds[key]"
-              data-tv-input-owner
-              :type="FIELD_META[key].secret ? 'password' : 'text'"
-              :placeholder="placeholderFor(key)"
-              class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
-              autocomplete="off"
-            />
-          </label>
-
           <p v-if="msg" class="text-xs" :class="msgOk ? 'text-ok' : 'text-hot'">{{ msg }}</p>
           <p class="text-[11px] leading-relaxed text-ink-3">
-            凭据保存在后端数据目录的 library.json，不会回显到页面，也不会进 git。
+            片库不再单独保存 Cookie/Token；登出或切换账号会同步影响所有引用该网盘的片库。
           </p>
 
           <div class="flex items-center gap-2 pt-1">
             <button
               type="button"
               class="rounded-md bg-card px-4 py-2 text-sm transition hover:bg-card-hover disabled:opacity-50"
-              :disabled="busy"
+              :disabled="busy || statusLoading || !loggedIn"
               @click="test"
             >
               测试连接
@@ -375,7 +414,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             <button
               type="button"
               class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent disabled:opacity-50"
-              :disabled="busy"
+              :disabled="busy || statusLoading || !loggedIn"
               @click="save"
             >
               保存
@@ -392,5 +431,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
       </div>
     </div>
+
+    <PanLoginDialog
+      :open="loginOpen"
+      :site="currentProvider.siteId"
+      @close="loginOpen = false"
+      @success="onLoginSuccess"
+    />
   </Teleport>
 </template>

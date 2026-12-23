@@ -101,15 +101,6 @@ public final class Library {
         java.util.Map<String, String> oldPass = new java.util.HashMap<>();
         java.util.Map<String, String> oldToken = new java.util.HashMap<>();
         java.util.Map<String, String> oldDirPass = new java.util.HashMap<>();
-        java.util.Map<String, String> oldProvider = new java.util.HashMap<>();
-        java.util.Map<String, String> oldCookie = new java.util.HashMap<>();
-        java.util.Map<String, String> oldAccessToken = new java.util.HashMap<>();
-        java.util.Map<String, String> oldRefreshToken = new java.util.HashMap<>();
-        java.util.Map<String, String> oldClientId = new java.util.HashMap<>();
-        java.util.Map<String, String> oldClientSecret = new java.util.HashMap<>();
-        java.util.Map<String, String> oldDriveId = new java.util.HashMap<>();
-        java.util.Map<String, String> oldDeviceId = new java.util.HashMap<>();
-        java.util.Map<String, String> oldCaptchaToken = new java.util.HashMap<>();
         JSONArray prev = loadConfig().optJSONArray("libs");
         for (int i = 0; prev != null && i < prev.length(); i++) {
             JSONObject x = prev.optJSONObject(i);
@@ -118,15 +109,6 @@ public final class Library {
             oldPass.put(pid, x.optString("pass", ""));
             oldToken.put(pid, x.optString("token", ""));
             oldDirPass.put(pid, x.optString("dirPass", ""));
-            oldProvider.put(pid, x.optString("provider", ""));
-            oldCookie.put(pid, x.optString("cookie", ""));
-            oldAccessToken.put(pid, x.optString("accessToken", ""));
-            oldRefreshToken.put(pid, x.optString("refreshToken", ""));
-            oldClientId.put(pid, x.optString("clientId", ""));
-            oldClientSecret.put(pid, x.optString("clientSecret", ""));
-            oldDriveId.put(pid, x.optString("driveId", ""));
-            oldDeviceId.put(pid, x.optString("deviceId", ""));
-            oldCaptchaToken.put(pid, x.optString("captchaToken", ""));
         }
         // 只保留认识的字段，避免前端把无关东西写进磁盘
         JSONArray clean = new JSONArray();
@@ -143,7 +125,6 @@ public final class Library {
                 if (base.isEmpty()) base = "pan://" + provider;
             }
             if (id.isEmpty() || base.isEmpty()) continue;
-            boolean sameProvider = provider.equals(oldProvider.getOrDefault(id, ""));
             JSONObject o = new JSONObject();
             o.put("id", id);
             o.put("name", x.optString("name", id));
@@ -163,17 +144,10 @@ public final class Library {
             String dirPass = x.optString("dirPass", "");
             if (dirPass.isEmpty()) dirPass = oldDirPass.getOrDefault(id, "");
             if (!dirPass.isEmpty()) o.put("dirPass", dirPass);
-            // 网盘片库字段：换 provider 时不能沿用上一家的密钥；同一家留空 = 不改。
+            // 网盘片库只引用全局账号（设置 → 网盘登录），library.json 不再保存任何
+            // 网盘 Cookie/Token；凭据由 PanAccounts 在浏览/播放时按 provider 注入。
             if ("pan".equals(type)) {
                 o.put("provider", provider);
-                putPanField(o, "cookie", x, sameProvider ? oldCookie : null, id);
-                putPanField(o, "accessToken", x, sameProvider ? oldAccessToken : null, id);
-                putPanField(o, "refreshToken", x, sameProvider ? oldRefreshToken : null, id);
-                putPanField(o, "clientId", x, sameProvider ? oldClientId : null, id);
-                putPanField(o, "clientSecret", x, sameProvider ? oldClientSecret : null, id);
-                putPanField(o, "driveId", x, sameProvider ? oldDriveId : null, id);
-                putPanField(o, "deviceId", x, sameProvider ? oldDeviceId : null, id);
-                putPanField(o, "captchaToken", x, sameProvider ? oldCaptchaToken : null, id);
             }
             o.put("root", normalizeRoot(x.optString("root", "")));
             if (x.has("domain")) o.put("domain", x.optString("domain", ""));
@@ -202,13 +176,6 @@ public final class Library {
         JSONObject out = new JSONObject().put("ok", wrote);
         if (!warn.isEmpty()) out.put("warn", warn);
         return out;
-    }
-
-    private static void putPanField(JSONObject out, String key, JSONObject form,
-                                    java.util.Map<String, String> old, String id) throws Exception {
-        String v = form.optString(key, "");
-        if (v.isEmpty() && old != null) v = old.getOrDefault(id, "");
-        if (!v.isEmpty()) out.put(key, v);
     }
 
     /**
@@ -280,14 +247,9 @@ public final class Library {
             o.put("hasToken", !x.optString("token", "").isEmpty());
             o.put("hasDirPass", !x.optString("dirPass", "").isEmpty());
             if ("pan".equals(x.optString("type", ""))) {
-                o.put("provider", x.optString("provider", ""));
-                o.put("clientId", x.optString("clientId", ""));
-                o.put("driveId", x.optString("driveId", ""));
-                o.put("hasCookie", !x.optString("cookie", "").isEmpty());
-                o.put("hasAccessToken", !x.optString("accessToken", "").isEmpty());
-                o.put("hasRefreshToken", !x.optString("refreshToken", "").isEmpty());
-                o.put("hasClientSecret", !x.optString("clientSecret", "").isEmpty());
-                o.put("hasCaptchaToken", !x.optString("captchaToken", "").isEmpty());
+                String provider = x.optString("provider", "");
+                o.put("provider", provider);
+                o.put("loggedIn", core.PanAccounts.isLoggedIn(provider));
             }
             o.put("root", x.optString("root", ""));
             o.put("domain", x.optString("domain", ""));
@@ -317,19 +279,13 @@ public final class Library {
             if (out.optString("token", "").isEmpty() && !saved.optString("token", "").isEmpty()) {
                 out.put("token", saved.optString("token", ""));
             }
+            if (out.optString("dirPass", "").isEmpty() && !saved.optString("dirPass", "").isEmpty()) {
+                out.put("dirPass", saved.optString("dirPass", ""));
+            }
             String prov = out.optString("provider", "").trim().toLowerCase(java.util.Locale.ROOT);
             String savedProv = saved.optString("provider", "").trim().toLowerCase(java.util.Locale.ROOT);
             if (prov.isEmpty() && !savedProv.isEmpty()) {
                 out.put("provider", savedProv);
-                prov = savedProv;
-            }
-            if (prov.equals(savedProv)) {
-                for (String key : new String[]{"cookie", "accessToken", "refreshToken", "clientId",
-                        "clientSecret", "driveId", "deviceId", "captchaToken", "dirPass"}) {
-                    if (out.optString(key, "").isEmpty() && !saved.optString(key, "").isEmpty()) {
-                        out.put(key, saved.optString(key, ""));
-                    }
-                }
             }
             return out;
         } catch (Exception e) {
