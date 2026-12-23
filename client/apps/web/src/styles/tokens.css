@@ -3125,7 +3125,9 @@ html[data-tv='1'] .ambient-poster {
   }
 }
 
-/* 列表页 / 搜索页的吸顶玻璃条：与顶栏同一层纱，滚动时内容从下面穿过 */
+/* 列表页 / 搜索页的吸顶玻璃条：与顶栏同一层纱，滚动时内容从下面穿过。
+ * 只给鼠标 / 触屏端：TV 的方向键焦点进不了 sticky 层，tv-nav 也会把
+ * sticky 祖先当成钉住层（见 .tv-unstick 注释），所以 TV 一律退回普通流。 */
 .glass-sticky-bar {
   position: sticky;
   top: var(--header-h);
@@ -3134,6 +3136,15 @@ html[data-tv='1'] .ambient-poster {
   border-bottom: 1px solid var(--color-line);
   -webkit-backdrop-filter: var(--mat-regular);
   backdrop-filter: var(--mat-regular);
+}
+html[data-tv='1'] .glass-sticky-bar {
+  position: static !important;
+  padding-top: 0;
+  padding-bottom: 0;
+  background: transparent;
+  border-bottom-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 html[data-legacy-css='1'] .glass-sticky-bar {
   background: var(--color-elevated);
@@ -3146,7 +3157,21 @@ html[data-legacy-css='1'] .glass-sticky-bar {
   padding: 0.25rem 0.4rem;
   -webkit-backdrop-filter: var(--mat-regular);
   backdrop-filter: var(--mat-regular);
-  box-shadow: inset 0 0 0 1px var(--color-line);
+  box-shadow: inset 0 0 0 1px var(--color-line-hover), 0 6px 20px rgb(0 0 0 / 0.14);
+}
+/* 让玻璃成为搜索框本体，而不是只露出输入框外一圈 4px 的边 */
+html:not([data-tv='1']) .search-bar-glass input {
+  background: transparent;
+}
+html[data-tv='1'] .search-bar-glass {
+  position: static !important;
+  padding: 0;
+  border-radius: 0;
+  border-bottom: 0;
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 html[data-legacy-css='1'] .search-bar-glass {
   background: var(--color-elevated);

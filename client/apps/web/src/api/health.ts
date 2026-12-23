@@ -90,14 +90,17 @@ export async function fetchHealthState(): Promise<HealthState> {
  * 省略 sites = 探整张站点表（后端 24 并发 + 单站 8 秒超时）。
  * 270 个源最坏要 90 秒，所以超时给到 3 分钟而不是默认 60 秒。
  */
-export async function probeSites(sites?: string[]): Promise<{
+export async function probeSites(sites?: string[], concurrency?: number): Promise<{
   ok: boolean
   probed: number
   results: ProbeResult[]
 }> {
   return request('/api/health/probe', {
     method: 'POST',
-    body: sites && sites.length ? { sites } : {},
+    body: {
+      ...(sites && sites.length ? { sites } : {}),
+      ...(concurrency ? { concurrency } : {}),
+    },
     timeout: 180_000,
   })
 }

@@ -4721,8 +4721,12 @@ public class ApiServer {
                 new java.util.concurrent.ExecutorCompletionService<>(FANOUT);
         // 探活并发上限。FANOUT 是 cached 池，不限并发的话 270 个站会同时
         // 起 270 个探测线程（每个还要再套一层超时线程），在 TV/小机器上直接 OOM。
-        // 24 是"一屏几十个源能在 8 秒内探完"与"线程数可控"的折中。
-        java.util.concurrent.Semaphore gate = new java.util.concurrent.Semaphore(24);
+        // 24 是"一屏几十个源能在 8 秒内探完"与"线程数可控"的折中；
+        // 导入后自动体检由前端传更低的 concurrency，避免后台探测和用户操作抢资源。
+        int concurrency = req.optInt("concurrency", 24);
+        if (concurrency < 1) concurrency = 1;
+        if (concurrency > 24) concurrency = 24;
+        java.util.concurrent.Semaphore gate = new java.util.concurrent.Semaphore(concurrency);
         List<java.util.concurrent.Future<JSONObject>> futures = new ArrayList<>();
         for (String site : targets) {
             futures.add(done.submit(() -> {

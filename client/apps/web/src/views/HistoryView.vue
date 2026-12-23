@@ -475,7 +475,7 @@ onBeforeUnmount(() => {
       :class="
         props.embedded
           ? ''
-          : 'glass-sticky-bar -mx-6 -mt-8 mb-4 px-6 pb-3 pt-8 max-sm:-mx-3 max-sm:-mt-5 max-sm:px-3 max-sm:pb-2.5 max-sm:pt-5'
+          : 'glass-sticky-bar -mx-6 px-6 pb-2 pt-2 max-sm:-mx-3 max-sm:px-3 max-sm:pb-2 max-sm:pt-1'
       "
     >
     <div class="flex items-center justify-between">

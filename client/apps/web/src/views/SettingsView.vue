@@ -2860,7 +2860,8 @@ async function runImportHealthCheck(seq: number): Promise<void> {
   const st = importHealth.value
   if (!st || seq !== importHealthSeq) return
   try {
-    await probeSites()
+    // 自动体检放后台、降并发：不阻塞导入结果，也别在低端 TV 上一下占满 24 路探测
+    await probeSites(undefined, 6)
     if (seq !== importHealthSeq) return
     await Promise.all([store.refreshSites(), loadHealthDetail(), refreshPendingSites()])
     if (seq !== importHealthSeq) return

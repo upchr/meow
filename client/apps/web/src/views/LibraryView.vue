@@ -1513,7 +1513,7 @@ onBeforeUnmount(() => {
   <div ref="rootEl" class="mx-auto w-full max-w-[1400px] px-4 py-5 max-sm:px-3 max-sm:py-4">
 
     <!-- 顶部玻璃筛选条：页签切换吸顶，海报从下面滚过（桌面/TV 共用） -->
-    <div class="glass-sticky-bar -mx-4 -mt-5 mb-4 px-4 pb-2 pt-5 max-sm:-mx-3 max-sm:-mt-4 max-sm:px-3 max-sm:pb-2 max-sm:pt-4">
+    <div class="glass-sticky-bar -mx-4 px-4 pb-2 pt-2 max-sm:-mx-3 max-sm:px-3 max-sm:pb-2 max-sm:pt-1">
       <!-- 顶部三页签（历史 / 收藏 / 片库）：与「我的」同一条，滑动/点击都能切 -->
       <MeTabs active="library" />
 
