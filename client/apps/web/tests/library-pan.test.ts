@@ -164,6 +164,21 @@ describe('前端：网盘片库胶囊与添加弹框', () => {
     expect(dlg).not.toContain('v-model="creds')
   })
 
+  it('TV 遥控：弹框收窄作用域、首项落焦、输入框走原生输入、登录弹层复用', () => {
+    expect(dlg).toContain('data-tv-scope')
+    expect(dlg).toContain('@click="tvInputDelegate"')
+    expect(dlg).toContain('data-tv-input-owner')
+    expect(dlg).toContain('data-tv-first')
+    expect(dlg).toContain('void focusFirst()')
+    expect(dlg).toContain(':open="loginOpen"')
+    expect(dlg).toContain(':site="currentProvider.siteId"')
+    // 复用已有 PanLoginDialog 的 TV 作用域与落焦实现，不另起一套登录弹层
+    const loginDlg = src('components/common/PanLoginDialog.vue')
+    expect(loginDlg).toContain('data-tv-scope')
+    expect(loginDlg).toContain('focusFirst()')
+    expect(loginDlg).toContain('takeOverBackKey()')
+  })
+
   it('前端 LibraryInfo 契约包含 pan provider 与全局登录状态', () => {
     expect(api).toContain('webdav | smb | local | alist | pan')
     expect(api).toContain('provider?: string')
