@@ -1239,6 +1239,12 @@ public class ApiServer {
                         Thread.sleep(1_200L);
                         if (!WATCHDOG_ENABLED) continue;
                         if (probeState(port) < 0) {
+                            /*
+                             * 端内网关 restartInProcess() 会在 stop 前把看门狗关掉；
+                             * 这里再确认一次，避免关闭瞬间已在确认流程里的看门狗又
+                             * 把 9978 抢绑，导致新监听 EADDRINUSE。
+                             */
+                            if (!WATCHDOG_ENABLED) continue;
                             rebindListener(port, threads);
                         } else {
                             System.out.println("[watchdog] back before rebind");

@@ -205,9 +205,22 @@ public final class GatewayServer {
 
     /** 进程内重启：先停监听、清静态状态，再重新起（服务进程里调）。 */
     static synchronized boolean restartInProcess(Context ctx) {
-        try {
-            if (server != null) server.stop();
-        } catch (Throwable ignored) {
+        if (server != null) {
+            /*
+             * 必须在 stop 前关掉 ApiServer 的看门狗。
+             *
+             * stop() 到下一次 listen() 之间端口是空窗；看门狗每 5 秒探活，
+             * 发现连接被拒后等 1.2 秒确认就会自己 rebindListener() 抢占 9978。
+             * 启动稍慢（低端 TV / 站点/源包多）时，新监听随后 bind 同一个端口
+             * 直接 EADDRINUSE，且 startInProcess 失败后 started=false、端口却
+             * 被看门狗占着，后面每次 ensure 都继续失败（2026-12-23 群友实测）。
+             * 早先只有 stop() 关了看门狗，restartInProcess 漏了这一步。
+             */
+            setApiWatchdog(false);
+            try {
+                server.stop();
+            } catch (Throwable ignored) {
+            }
         }
         server = null;
         started = false;
@@ -921,6 +934,15 @@ public final class GatewayServer {
              * 再经 TvBridge.crashLog() 取出来。
              */
             writeStartFailure(cause);
+            // 监听已起来但后续初始化失败时，别留下一个没人管的监听占用 9978。
+            if (server != null) {
+                setApiWatchdog(false);
+                try {
+                    server.stop();
+                } catch (Throwable ignored) {
+                }
+                server = null;
+            }
             started = false;
             return false;
         }
