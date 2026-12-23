@@ -1512,29 +1512,32 @@ onBeforeUnmount(() => {
 <template>
   <div ref="rootEl" class="mx-auto w-full max-w-[1400px] px-4 py-5 max-sm:px-3 max-sm:py-4">
 
-    <!-- 顶部三页签（历史 / 收藏 / 片库）：与「我的」同一条，滑动/点击都能切 -->
-    <MeTabs active="library" />
+    <!-- 顶部玻璃筛选条：页签切换吸顶，海报从下面滚过（桌面/TV 共用） -->
+    <div class="glass-sticky-bar -mx-4 -mt-5 mb-4 px-4 pb-2 pt-5 max-sm:-mx-3 max-sm:-mt-4 max-sm:px-3 max-sm:pb-2 max-sm:pt-4">
+      <!-- 顶部三页签（历史 / 收藏 / 片库）：与「我的」同一条，滑动/点击都能切 -->
+      <MeTabs active="library" />
 
-    <!-- 页签：片库 / 缓存。两个都是"我本地有什么片子"，但量级差很多
-         （缓存可能只有几集，片库可能上万文件），叠在一页会让后者永远在屏幕外 -->
-    <div class="flex items-center gap-1.5">
-      <button
-        v-for="t in [
-          { id: 'lib', label: libTabLabel },
-          { id: 'cache', label: '我的缓存' },
-        ]"
-        :key="t.id"
-        type="button"
-        class="rounded-full border px-3.5 py-1.5 text-sm transition"
-        :class="
-          tab === t.id
-            ? 'border-accent bg-accent font-medium text-on-accent'
-            : 'border-line bg-card text-ink-2 hover:bg-card-hover'
-        "
-        @click="tab = (t.id as Tab)"
-      >
-        {{ t.label }}
-      </button>
+      <!-- 页签：片库 / 缓存。两个都是"我本地有什么片子"，但量级差很多
+           （缓存可能只有几集，片库可能上万文件），叠在一页会让后者永远在屏幕外 -->
+      <div class="flex items-center gap-1.5">
+        <button
+          v-for="t in [
+            { id: 'lib', label: libTabLabel },
+            { id: 'cache', label: '我的缓存' },
+          ]"
+          :key="t.id"
+          type="button"
+          class="rounded-full border px-3.5 py-1.5 text-sm transition"
+          :class="
+            tab === t.id
+              ? 'border-accent bg-accent font-medium text-on-accent'
+              : 'border-line bg-card text-ink-2 hover:bg-card-hover'
+          "
+          @click="tab = (t.id as Tab)"
+        >
+          {{ t.label }}
+        </button>
+      </div>
     </div>
 
     <!-- ══════════════ 我的缓存 ══════════════ -->
@@ -1658,7 +1661,7 @@ onBeforeUnmount(() => {
             v-if="libAmbientPic"
             :src="libAmbientPic"
             alt=""
-            class="h-full w-full scale-125 object-cover opacity-25 blur-3xl"
+            class="ambient-poster h-full w-full scale-125 object-cover opacity-25 blur-3xl"
           />
           <div class="absolute inset-0" :style="libAmbientStyle" />
         </div>

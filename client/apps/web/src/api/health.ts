@@ -49,6 +49,8 @@ export interface SiteHealthDetail {
   probeOk?: boolean
   probeMs?: number
   probeError?: string
+  /** 失败归类：missing_runtime / missing_jar / need_config / timeout / dns / tls… */
+  probeFailKind?: string
   probeClasses?: number
   probeItems?: number
 }
@@ -70,6 +72,8 @@ export interface ProbeResult {
   ms: number
   /** 失败原因；ok 时为空串。后端已剥掉 FutureTask/InvocationTarget 外壳 */
   error: string
+  /** 失败归类（缺运行时 / 缺源包 / 待配置 / 超时…）；ok 时为空串 */
+  failKind?: string
   /** 体检 home 返回的分类数（非标准结构可能为 0） */
   classes?: number
   /** 体检 home 返回的条目数（非标准结构可能为 0） */

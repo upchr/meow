@@ -183,7 +183,7 @@ import {
 // 不管内容来源）；这里只剩离线缓存的列表与删除。
 import { controlCache, invalidateTranscodeProbe, listCache } from '@/api/library'
 import { clearGuardBreaker, fetchHealthState, fetchGuardBreaker, probeSites, resetHealth, setSitesDisabled, type SiteHealthDetail } from '@/api/health'
-import { probeDetailText, summarizeSiteProbes } from '@/utils/siteProbeSummary'
+import { probeDetailText, sortedFailKinds, summarizePendingCompat, summarizeSiteProbes } from '@/utils/siteProbeSummary'
 import type { Site } from '@/api/types'
 import { listFavorites } from '@/stores/favorites'
 import {
@@ -2617,6 +2617,16 @@ async function toggleSites() {
   }
 }
 
+/** 从导入结果/体检摘要直达站点明细，并切到对应筛选页签 */
+async function openSitesWithFilter(filter: SiteFilter = 'all') {
+  siteFilter.value = filter
+  siteKeyword.value = ''
+  siteSel.clear()
+  showSites.value = true
+  await Promise.all([store.refreshSites(), loadHealthDetail(), refreshPendingSites()])
+  await loadSearchCacheStats()
+}
+
 /**
  * 关闭站点明细弹层（点遮罩 / 返回按钮 / Escape）。
  *
@@ -2840,6 +2850,36 @@ async function probeSelected() {
 }
 
 
+/**
+ * 导入成功后的后台体检：不阻塞导入结果展示，跑完刷新摘要与逐站状态。
+ *
+ * <p>旧摘要不在这里清（接口结果会覆盖 probe* 字段）；用 seq 挡掉连续两次导入时
+ * 前一次晚到的结果，避免把新导入的站点摘要写回旧口径。
+ */
+async function runImportHealthCheck(seq: number): Promise<void> {
+  const st = importHealth.value
+  if (!st || seq !== importHealthSeq) return
+  try {
+    await probeSites()
+    if (seq !== importHealthSeq) return
+    await Promise.all([store.refreshSites(), loadHealthDetail(), refreshPendingSites()])
+    if (seq !== importHealthSeq) return
+    importHealth.value = {
+      running: false,
+      startedAt: st.startedAt,
+      doneAt: Date.now(),
+    }
+  } catch (e: any) {
+    if (seq !== importHealthSeq) return
+    importHealth.value = {
+      running: false,
+      startedAt: st.startedAt,
+      doneAt: Date.now(),
+      error: e?.message || String(e),
+    }
+  }
+}
+
 // ---------------------------------------------------------------- 源健康（探活 / 停用）
 //
 // 判定只有后端 `isSiteSkipped()` 一处（搜索 / 直播 / 探活共用），前端不做二次判定：
@@ -2865,6 +2905,12 @@ const probing = ref(false)
 const healthDetailMap = ref<Record<string, SiteHealthDetail>>({})
 /** 最近一次手动站点体检摘要（按当前站点表盘点，不混累计健康状态） */
 const siteProbeSummary = computed(() => summarizeSiteProbes(store.sortedSites, healthDetailMap.value))
+/** 体检失败按可行动原因汇总（缺运行时 / 缺源包 / 待配置…） */
+const siteProbeFailKinds = computed(() => sortedFailKinds(siteProbeSummary.value.failKinds))
+function fixRuntimeFromDialog() {
+  closeSites()
+  window.setTimeout(() => gotoRuntimeSection(), 60)
+}
 function siteProbeDetail(s: Site): string {
   return probeDetailText(s, healthDetailMap.value[s.key])
 }
@@ -2989,6 +3035,7 @@ function healthDetail(s: Site): string {
     return h ? `${base} · ${counts}` : base
   }
   if (!h) return '还没有调用过'
+  if (h.unsupported && h.unsupportedReason) return `${counts} · ${h.unsupportedReason}`
   if (h.lastError) return `${counts} · ${h.lastError}`
   return counts
 }
@@ -3438,6 +3485,22 @@ const cfgHint = ref('')
 const cfgPending = ref<PendingSite[]>([])
 /** 每条外部 jar 的装载结果（md5 不匹配 / 加密壳 / 下载失败） */
 const cfgJars = ref<NonNullable<ConfigImportResult['jars']>>([])
+/** 导入后后台自动体检的状态（结果本身走 siteProbeSummary/healthDetailMap，随刷新更新） */
+const importHealth = ref<{ running: boolean; startedAt: number; doneAt?: number; error?: string } | null>(null)
+let importHealthSeq = 0
+/** 未生效站点的「缺什么」归类：缺 Python / Node 运行时、缺源包、待配置 */
+const importPendingCompat = computed(() => summarizePendingCompat(cfgPending.value))
+const importFailKinds = computed(() => sortedFailKinds(siteProbeSummary.value.failKinds))
+const importRuntimeHint = computed(() => {
+  const c = importPendingCompat.value
+  const parts: string[] = []
+  if (c.runtimePython) parts.push(`Python 运行时 ${c.runtimePython} 站`)
+  if (c.runtimeNode) parts.push(`Node 运行时 ${c.runtimeNode} 站`)
+  if (!parts.length && importFailKinds.value.some((x) => x.kind === 'missing_runtime')) {
+    parts.push('体检查出缺运行时')
+  }
+  return parts.join(' · ')
+})
 
 /**
  * 导入分两步：先预览（后端 dryRun，只算不写），看清会加什么/丢什么，再确认。
@@ -4629,6 +4692,9 @@ async function doImportConfig() {
     cfgHint.value = r.hint || ''
     cfgPending.value = r.pendingSites || []
     cfgJars.value = r.jars || []
+    // 导入后自检：先展示本地兼容结论，联网体检放后台跑（不阻塞导入结果）
+    importHealthSeq++
+    importHealth.value = { running: true, startedAt: Date.now() }
     cfgPreview.value = null
     // 多仓：后端已把"当前仓/索引/仓列表"落盘，这里同步本地状态（「当前」标记）。
     // ★ 输入框保持索引地址：切仓只是从索引里挑一个，不是把源换成那个子仓
@@ -4685,6 +4751,9 @@ async function doImportConfig() {
     // 站点表变了：立刻刷新，否则用户看到的还是旧列表
     await store.refreshSites()
     await store.boot()
+    await refreshPendingSites()
+    // 后台跑一次全站体检，把「哪些源可用 / 缺什么运行时」补进导入结果
+    void runImportHealthCheck(importHealthSeq)
   } catch (e: any) {
     cfgMsgOk.value = false
     cfgMsg.value = e?.message || String(e)
@@ -7890,6 +7959,11 @@ function stickyTopOffset(): number {
  *   所以跨区跳转一律回到这套导航逻辑（容器/窗口判定 + 让出顶栏 +
  *   smooth 兜底 + 闪框），不要再自己写滚动。
  */
+/** 从导入结果 / 体检摘要直达运行时区（缺 Node / Python 时按当前端形态落点） */
+function gotoRuntimeSection() {
+  void gotoSelector(showRuntimeNav.value ? '[data-sec="runtime"]' : '[data-jsruntime]')
+}
+
 async function gotoSelector(sel: string) {
   const el = document.querySelector<HTMLElement>(sel)
   if (!el) return
@@ -9877,6 +9951,85 @@ onBeforeUnmount(() => {
       >
         {{ cfgHint }}
       </p>
+      <!-- 导入后自检：本地兼容性（缺运行时/源包/待配置）+ 后台站点体检 -->
+      <div
+        v-if="importHealth"
+        data-import-health
+        class="mt-1.5 rounded-md border border-line bg-field px-2.5 py-1.5 text-[11px] leading-relaxed text-ink-3"
+      >
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span class="font-medium text-ink">导入后体检</span>
+          <template v-if="importHealth.running">
+            <span class="text-accent">后台体检中…（不阻塞使用，完成后自动更新）</span>
+          </template>
+          <template v-else-if="importHealth.error">
+            <span class="text-warn">自动体检失败：{{ importHealth.error }}</span>
+          </template>
+          <template v-else>
+            <span class="text-ok">可用 {{ siteProbeSummary.ok }}</span>
+            <span v-if="siteProbeSummary.timeout" class="text-warn">超时 {{ siteProbeSummary.timeout }}</span>
+            <span v-if="siteProbeSummary.failed" class="text-hot">失败 {{ siteProbeSummary.failed }}</span>
+            <span v-if="siteProbeSummary.unsupported" class="text-ink-2">待配置 {{ siteProbeSummary.unsupported }}</span>
+            <span v-if="siteProbeSummary.unchecked">未体检 {{ siteProbeSummary.unchecked }}</span>
+            <span class="flex-1" />
+            <span v-if="importHealth.doneAt">完成 {{ ago(importHealth.doneAt) }}</span>
+          </template>
+        </div>
+        <div v-if="!importHealth.running && importFailKinds.length" class="mt-1 flex flex-wrap items-center gap-1.5">
+          <span
+            v-for="f in importFailKinds"
+            :key="'imp-fail-' + f.kind"
+            class="rounded bg-card px-1.5 py-0.5 text-[10px]"
+            :class="f.kind === 'missing_runtime' ? 'text-warn' : 'text-ink-2'"
+            :title="f.action"
+          >
+            {{ f.label }} {{ f.count }}
+          </span>
+        </div>
+        <div v-if="cfgPending.length" class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>未生效 {{ cfgPending.length }} 站</span>
+          <span v-if="importPendingCompat.runtimePython" class="text-warn">
+            缺 Python 运行时 {{ importPendingCompat.runtimePython }}
+          </span>
+          <span v-if="importPendingCompat.runtimeNode" class="text-warn">
+            缺 Node 运行时 {{ importPendingCompat.runtimeNode }}
+          </span>
+          <span v-if="importPendingCompat.jar" class="text-ink-2">
+            缺源包/未装载 {{ importPendingCompat.jar }}
+          </span>
+          <span v-if="importPendingCompat.config" class="text-ink-2">
+            待配置 {{ importPendingCompat.config }}
+          </span>
+          <span v-if="importPendingCompat.other" class="text-ink-2">
+            其他 {{ importPendingCompat.other }}
+          </span>
+        </div>
+        <p v-if="importRuntimeHint" class="mt-1 text-warn">
+          {{ importRuntimeHint }}。安装对应运行时后，到「设置 → 运行时」确认，再点「检测全部」重试。
+        </p>
+        <div class="mt-1.5 flex flex-wrap items-center gap-2">
+          <button
+            class="rounded bg-card px-2 py-0.5 text-[11px] text-ink-2 hover:bg-card-hover"
+            @click="openSitesWithFilter('failed')"
+          >
+            查看失败站点
+          </button>
+          <button
+            v-if="cfgPending.length"
+            class="rounded bg-card px-2 py-0.5 text-[11px] text-ink-2 hover:bg-card-hover"
+            @click="openSitesWithFilter('pending')"
+          >
+            查看未生效
+          </button>
+          <button
+            v-if="importRuntimeHint"
+            class="rounded bg-accent/15 px-2 py-0.5 text-[11px] text-accent hover:bg-accent/25"
+            @click="gotoRuntimeSection()"
+          >
+            去补运行时
+          </button>
+        </div>
+      </div>
       <!-- 外部 jar 的状态（md5 不匹配 / 加密壳 / 下载失败，issue #14 / #10） -->
       <!--
         只在本次「读取/导入」结果在场时显示：cfgJars 是那次动作的产物，
@@ -10135,6 +10288,13 @@ onBeforeUnmount(() => {
         <span v-if="siteProbeSummary.unsupported">待配置 {{ siteProbeSummary.unsupported }}</span>
         <span v-if="siteProbeSummary.disabled">已停用 {{ siteProbeSummary.disabled }}</span>
         <span v-if="siteProbeSummary.unchecked">未体检 {{ siteProbeSummary.unchecked }}</span>
+        <span
+          v-for="f in siteProbeFailKinds"
+          :key="'sum-fail-' + f.kind"
+          class="rounded bg-card px-1.5 py-0.5 text-[10px]"
+          :class="f.kind === 'missing_runtime' ? 'text-warn' : 'text-ink-2'"
+          :title="f.action"
+        >{{ f.label }} {{ f.count }}</span>
         <span v-if="siteProbeSummary.lastAt">· {{ ago(siteProbeSummary.lastAt) }}</span>
       </div>
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
@@ -12675,6 +12835,20 @@ onBeforeUnmount(() => {
             <span v-if="siteProbeSummary.unsupported">待配置 {{ siteProbeSummary.unsupported }}</span>
             <span v-if="siteProbeSummary.disabled">已停用 {{ siteProbeSummary.disabled }}</span>
             <span v-if="siteProbeSummary.unchecked">未体检 {{ siteProbeSummary.unchecked }}</span>
+            <span
+              v-for="f in siteProbeFailKinds"
+              :key="'dlg-fail-' + f.kind"
+              class="rounded bg-card px-1.5 py-0.5 text-[10px]"
+              :class="f.kind === 'missing_runtime' ? 'text-warn' : 'text-ink-2'"
+              :title="f.action"
+            >{{ f.label }} {{ f.count }}</span>
+            <button
+              v-if="siteProbeSummary.failKinds.missing_runtime"
+              class="rounded bg-accent/15 px-2 py-0.5 text-[11px] text-accent hover:bg-accent/25"
+              @click="fixRuntimeFromDialog()"
+            >
+              去补运行时
+            </button>
             <span class="flex-1" />
             <span>上次 {{ ago(siteProbeSummary.lastAt) }}</span>
           </template>

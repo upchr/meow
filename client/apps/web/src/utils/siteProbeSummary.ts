@@ -11,6 +11,7 @@ export interface ProbeDetailLike {
   probeOk?: boolean
   probeMs?: number
   probeError?: string
+  probeFailKind?: string
   probeClasses?: number
   probeItems?: number
   unsupported?: boolean
@@ -34,6 +35,38 @@ export interface SiteProbeSummary {
   disabled: number
   unchecked: number
   lastAt: number
+  /** 失败站按可行动原因归类计数（missing_runtime / missing_jar / need_config…） */
+  failKinds: Record<string, number>
+}
+
+/** 后端 HealthRoutes.failKindOf 的同一套归类 key → 用户可行动的中文标签。 */
+export const PROBE_FAIL_KIND_LABELS: Record<string, string> = {
+  missing_runtime: '缺运行时',
+  missing_jar: '缺源包',
+  need_config: '待配置',
+  timeout: '超时',
+  dns: 'DNS 失败',
+  tls: 'TLS 失败',
+  http_error: '源站 HTTP 错误',
+  parse_error: '解析失败',
+  empty: '返回为空',
+  cancel: '已取消',
+  unsupported: '环境不支持',
+  error: '其他失败',
+}
+
+export function probeFailKindLabel(kind?: string): string {
+  if (!kind) return ''
+  return PROBE_FAIL_KIND_LABELS[kind] || kind
+}
+
+/** 失败归类对应的下一步动作提示（空 = 无需专门提示） */
+export function probeFailKindAction(kind?: string): string {
+  if (kind === 'missing_runtime') return '去「运行时」安装 Node / Python 运行时'
+  if (kind === 'missing_jar') return '检查源包 jar 是否装载，或重新导入配置'
+  if (kind === 'need_config') return '补全站点配置（ext / key / cookie）后重试'
+  if (kind === 'unsupported') return '当前环境不支持该源，可停用'
+  return ''
 }
 
 export function probeVerdict(
@@ -63,6 +96,7 @@ export function summarizeSiteProbes(
     disabled: 0,
     unchecked: 0,
     lastAt: 0,
+    failKinds: {},
   }
   for (const s of sites) {
     const d = details[s.key]
@@ -71,12 +105,49 @@ export function summarizeSiteProbes(
     if (v === 'unchecked') out.unchecked++
     else out.checked++
     if (v === 'ok') out.ok++
-    else if (v === 'failed') out.failed++
-    else if (v === 'timeout') out.timeout++
+    else if (v === 'failed') {
+      out.failed++
+      const kind = d?.probeFailKind || 'error'
+      out.failKinds[kind] = (out.failKinds[kind] || 0) + 1
+    } else if (v === 'timeout') out.timeout++
     else if (v === 'unsupported') out.unsupported++
     else if (v === 'disabled') out.disabled++
   }
   return out
+}
+
+const FAIL_KIND_ORDER = [
+  'missing_runtime',
+  'missing_jar',
+  'need_config',
+  'timeout',
+  'dns',
+  'tls',
+  'http_error',
+  'parse_error',
+  'empty',
+  'unsupported',
+  'cancel',
+  'error',
+]
+
+/** 按数量倒序输出失败归类，供摘要里的分类胶囊渲染。 */
+export function sortedFailKinds(
+  failKinds: Record<string, number> | undefined,
+): Array<{ kind: string; label: string; count: number; action: string }> {
+  const rank = (k: string) => {
+    const i = FAIL_KIND_ORDER.indexOf(k)
+    return i < 0 ? FAIL_KIND_ORDER.length : i
+  }
+  return Object.entries(failKinds || {})
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1] || rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0]))
+    .map(([kind, count]) => ({
+      kind,
+      label: probeFailKindLabel(kind),
+      count,
+      action: probeFailKindAction(kind),
+    }))
 }
 
 /** 行内体检摘要（不包含累计健康计数，避免和 healthDetail 重复） */
@@ -85,7 +156,10 @@ export function probeDetailText(site: ProbeSiteLike, detail: ProbeDetailLike | u
   if (v === 'unchecked' || !detail) return ''
   const ms = Math.max(0, Number(detail.probeMs) || 0)
   if (v === 'disabled') return '体检：已停用'
-  if (v === 'unsupported') return '体检：待配置'
+  if (v === 'unsupported') {
+    const kindLabel = detail.probeFailKind ? probeFailKindLabel(detail.probeFailKind) : ''
+    return '体检：' + (kindLabel || '待配置')
+  }
   if (v === 'ok') {
     const parts = ['可用']
     const classes = Math.max(0, Number(detail.probeClasses) || 0)
@@ -97,7 +171,62 @@ export function probeDetailText(site: ProbeSiteLike, detail: ProbeDetailLike | u
   }
   if (v === 'timeout') return `体检：超时${ms > 0 ? ` · ${ms}ms` : ''}`
   const err = (detail.probeError || '').trim()
-  return '体检：失败' + (err ? ` · ${err.length > 48 ? err.slice(0, 48) + '…' : err}` : '')
+  const kindLabel = detail.probeFailKind ? probeFailKindLabel(detail.probeFailKind) : ''
+  return `体检：${kindLabel || '失败'}${err ? ` · ${err.length > 48 ? err.slice(0, 48) + '…' : err}` : ''}`
+}
+
+export type PendingCompatKind = 'runtime_python' | 'runtime_node' | 'jar' | 'config' | 'other'
+
+export interface PendingCompatSummary {
+  total: number
+  runtimePython: number
+  runtimeNode: number
+  jar: number
+  config: number
+  other: number
+}
+
+export function classifyPendingSite(p: { api?: string; reason?: string }): PendingCompatKind {
+  const api = String(p.api || '').toLowerCase()
+  const reason = String(p.reason || '').toLowerCase()
+  const isPy = api.endsWith('.py') || api.startsWith('py:')
+  const isNode =
+    api.endsWith('.js') || api.includes('.js?') || api.endsWith('.mjs') || api.startsWith('js:')
+    || api.startsWith('node:') || api.startsWith('park:') || api.startsWith('hgx:')
+    || api.startsWith('hpp:') || api.startsWith('cat:')
+  if (reason.includes('运行时') || reason.includes('runtime') || reason.includes('脚本')) {
+    return isPy ? 'runtime_python' : 'runtime_node'
+  }
+  if (reason.includes('jar') || reason.includes('spider') || reason.includes('加密')
+      || reason.includes('未装载') || reason.includes('缺少类') || reason.includes('缺类')) {
+    return 'jar'
+  }
+  if (reason.includes('配置') || reason.includes('ext') || reason.includes('token')
+      || reason.includes('cookie')) {
+    return 'config'
+  }
+  if (api.startsWith('csp_')) return 'jar'
+  if (isPy) return 'runtime_python'
+  if (isNode) return 'runtime_node'
+  return 'other'
+}
+
+export function summarizePendingCompat(
+  pending: Array<{ api?: string; reason?: string }> | undefined,
+): PendingCompatSummary {
+  const out: PendingCompatSummary = {
+    total: 0, runtimePython: 0, runtimeNode: 0, jar: 0, config: 0, other: 0,
+  }
+  for (const p of pending || []) {
+    out.total++
+    const k = classifyPendingSite(p)
+    if (k === 'runtime_python') out.runtimePython++
+    else if (k === 'runtime_node') out.runtimeNode++
+    else if (k === 'jar') out.jar++
+    else if (k === 'config') out.config++
+    else out.other++
+  }
+  return out
 }
 
 export function probeVerdictLabel(v: ProbeVerdict): string {

@@ -4763,6 +4763,7 @@ public class ApiServer {
         boolean okFlag = false;
         int classes = 0;
         int items = 0;
+        String failKind = "";
         try {
             // 单独起线程 + Future.get(timeout)：spider 内部没有统一超时约束
             // （搜索那边也是这么处理的），不套一层的话卡在 socket 读上的源
@@ -4774,7 +4775,22 @@ public class ApiServer {
             th.start();
             String out = ft.get(routes.HealthRoutes.PROBE_SITE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             okFlag = out != null && !out.trim().isEmpty() && !isErrorPayload(out);
-            if (!okFlag) error = "empty or error payload";
+            if (!okFlag) {
+                error = "empty or error payload";
+                /*
+                 * 错误载荷里的 msg 才是可行动原因（缺运行时/缺 jar/待配置）。
+                 * 以前统一写成 "empty or error payload"，体检摘要无法按原因分类。
+                 */
+                if (out != null && !out.trim().isEmpty()) {
+                    try {
+                        JSONObject err = new JSONObject(out.trim());
+                        String m = err.optString("msg", "").trim();
+                        if (m.isEmpty()) m = err.optString("error", "").trim();
+                        if (!m.isEmpty()) error = m;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
             if (okFlag) {
                 try {
                     JSONObject home = new JSONObject(out);
@@ -4808,18 +4824,32 @@ public class ApiServer {
             error = e.getClass().getSimpleName();
         }
         long ms = System.currentTimeMillis() - t0;
+        if (!okFlag) {
+            String reason = "";
+            boolean unsupported = false;
+            try {
+                routes.HealthRoutes.SiteHealth h = routes.HealthRoutes.peek(site);
+                if (h != null) {
+                    unsupported = h.unsupported;
+                    reason = h.unsupportedReason == null ? "" : h.unsupportedReason;
+                }
+            } catch (Throwable ignored) {
+            }
+            failKind = routes.HealthRoutes.failKindOf(error, unsupported, reason);
+        }
         try {
             r.put("site", site);
             r.put("ok", okFlag);
             r.put("ms", ms);
             r.put("error", okFlag ? "" : error);
+            r.put("failKind", okFlag ? "" : failKind);
             r.put("classes", classes);
             r.put("items", items);
         } catch (Exception ignored) {
         }
         // 体检结果单独落一份摘要（不改变健康分/累计成功失败）；前端刷新后仍能看到上次摘要
         try {
-            routes.HealthRoutes.recordProbeResult(site, okFlag, ms, okFlag ? "" : error, classes, items);
+            routes.HealthRoutes.recordProbeResult(site, okFlag, ms, okFlag ? "" : error, classes, items, failKind);
         } catch (Throwable ignored) {
         }
         return r;

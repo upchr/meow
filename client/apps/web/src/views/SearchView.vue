@@ -1003,7 +1003,7 @@ onBeforeUnmount(() => {
         滚动时读起来是"顶栏下面多了一条搜索条"。
     -->
     <form
-      class="mx-auto flex max-w-2xl items-center gap-2 max-sm:sticky max-sm:top-[var(--header-h)] max-sm:z-20 max-sm:-mx-3 max-sm:max-w-none max-sm:border-b max-sm:border-line/60 max-sm:bg-[var(--color-header-veil)] max-sm:px-3 max-sm:py-2 max-sm:backdrop-blur-xl max-sm:backdrop-saturate-[180%]"
+      class="search-bar-glass mx-auto flex max-w-2xl items-center gap-2 max-sm:sticky max-sm:top-[var(--header-h)] max-sm:z-20 max-sm:-mx-3 max-sm:max-w-none"
       @submit.prevent="submit"
     >
       <div class="relative flex-1">

@@ -3,11 +3,24 @@ import { proxyImage } from '@/api'
 
 type PicSource = () => string | undefined | null
 
-/** 详情类页面的「海报氛围色」是否可用：TV / 老内核不启用 */
+/**
+ * 详情类页面的「海报氛围色」是否可用：
+ * - 老内核：不启用（重模糊/取色开销大，降级为纯色页面）
+ * - TV：横屏启用（沉浸式详情首屏），竖屏 TV 手机沿用 Web 规则不启用
+ * - PC / Web / 移动端：启用
+ */
 export function ambientAllowed(): boolean {
   if (typeof document === 'undefined') return false
   const d = document.documentElement.dataset
-  return d.tv !== '1' && d.legacyCss !== '1'
+  if (d.legacyCss === '1') return false
+  if (d.tv === '1') {
+    try {
+      return typeof window.matchMedia === 'function' && window.matchMedia('(orientation: landscape)').matches
+    } catch {
+      return false
+    }
+  }
+  return true
 }
 
 /**

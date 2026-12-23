@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   probeDetailText,
+  probeFailKindLabel,
   probeVerdict,
+  sortedFailKinds,
+  summarizePendingCompat,
   summarizeSiteProbes,
   type ProbeDetailLike,
   type ProbeSiteLike,
@@ -28,6 +31,7 @@ describe('站点体检摘要', () => {
       unsupported1: { probeAt: 190, probeOk: false, probeMs: 10, probeError: 'jsRuntime 未配置' },
       disabled1: { probeAt: 210, probeOk: true, probeMs: 50 },
     }
+    details.failed1.probeFailKind = 'http_error'
     const s = summarizeSiteProbes(sites, details)
     expect(s).toMatchObject({
       total: 7,
@@ -39,6 +43,7 @@ describe('站点体检摘要', () => {
       disabled: 1,
       unchecked: 1,
       lastAt: 210,
+      failKinds: { http_error: 1 },
     })
   })
 
@@ -59,5 +64,46 @@ describe('站点体检摘要', () => {
       .toBe('体检：待配置')
     expect(probeDetailText(site('D', { health: { disabled: true } }), { probeAt: 1, probeOk: true }))
       .toBe('体检：已停用')
+    expect(
+      probeDetailText(S, {
+        probeAt: 1,
+        probeOk: false,
+        probeMs: 20,
+        probeError: 'jsRuntime 未配置',
+        probeFailKind: 'missing_runtime',
+      }),
+    ).toBe('体检：缺运行时 · jsRuntime 未配置')
+    expect(
+      probeDetailText(site('U', { health: { unsupported: true } }), {
+        probeAt: 1,
+        probeOk: false,
+        probeError: '脚本运行时未就绪',
+        probeFailKind: 'missing_runtime',
+      }),
+    ).toBe('体检：缺运行时')
+  })
+
+  it('失败归类按数量排序并带中文标签；导入未生效站点能拆分运行时/源包/配置缺口', () => {
+    expect(probeFailKindLabel('missing_runtime')).toBe('缺运行时')
+    expect(probeFailKindLabel('missing_jar')).toBe('缺源包')
+    expect(
+      sortedFailKinds({ error: 1, missing_runtime: 2, need_config: 1 }).map((x) => `${x.label}:${x.count}`),
+    ).toEqual(['缺运行时:2', '待配置:1', '其他失败:1'])
+
+    const s = summarizePendingCompat([
+      { api: 'https://x/a.py', reason: '脚本运行时未就绪' },
+      { api: 'https://x/b.js?v=3', reason: '脚本运行时未就绪' },
+      { api: 'csp_AppQi', reason: '缺少对应的 spider 类（源包未安装或版本不匹配）' },
+      { api: 'csp_X', reason: 'ext 为空' },
+      { api: 'custom', reason: '站点未生效' },
+    ])
+    expect(s).toMatchObject({
+      total: 5,
+      runtimePython: 1,
+      runtimeNode: 1,
+      jar: 1,
+      config: 1,
+      other: 1,
+    })
   })
 })

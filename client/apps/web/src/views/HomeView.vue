@@ -1137,10 +1137,14 @@ watch(
         续播卡（只在真有一部片看到一半时出现）。
         ★ 不做「列表第一条」大图：那和网格第一张重复，也和用户无关。
       -->
+      <!--
+        hero 全幅化（2026-12-23）：贴到内容区整边，底部渐隐进页面；
+        标题/进度/按钮组用玻璃胶囊浮在背景上，不再是一张有边框的悬浮卡片。
+      -->
       <div
         v-if="online && heroEnabled && resume"
         data-tv-col="hero"
-        class="surface-1 hero-card group relative mb-5 overflow-hidden rounded-panel"
+        class="hero-card hero-card--bleed group relative -mx-6 -mt-4 mb-5 overflow-hidden max-sm:-mx-3 max-sm:-mt-2"
         :class="{ 'hero-card--snapshot': !!resumeSnapshot }"
       >
         <!-- 背景：有播放快照用真实帧；否则海报放大 + 模糊做氛围。TV/老内核由 CSS 关掉 filter -->
@@ -1161,7 +1165,7 @@ watch(
           >
             <PosterImage :src="resumePic" :alt="resume.vod_name" priority />
           </button>
-          <div class="relative min-w-0 flex-1 lg:max-w-[30rem]">
+          <div class="hero-info relative min-w-0 flex-1 lg:max-w-[30rem]">
             <!-- 评分放左栏右上角（用户指定位置）：只有 detail 带分才显示 -->
             <div
               v-if="resumeScore"
