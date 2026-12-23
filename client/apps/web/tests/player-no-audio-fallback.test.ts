@@ -236,6 +236,34 @@ describe('直连源音频零解码 → no-audio 事件', () => {
     delete (window as any).AudioContext
   })
 
+  it('第三方跨源直链且无计数器（noAudioCors=false）→ 不设 crossorigin、不误判无声', async () => {
+    class FakeAnalyser {
+      fftSize = 2048
+      connect() {}
+      getFloatTimeDomainData(buf: Float32Array) {
+        for (let i = 0; i < buf.length; i++) buf[i] = 0
+      }
+    }
+    class FakeCtx {
+      state = 'running'
+      destination = {}
+      resume = async () => {}
+      close = async () => {}
+      createMediaElementSource = () => ({ connect: () => {} })
+      createAnalyser = () => new FakeAnalyser()
+    }
+    ;(window as any).AudioContext = FakeCtx
+
+    const w = mountPlayer({ noAudioFallback: true, noAudioCors: false })
+    const v = fakeMedia(w, {}) // 无 webkit 计数器，且明确不允许 CORS 探测
+    await startPlaying(w)
+    expect(v.crossOrigin).toBe(null)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect((w.emitted('no-audio') || []).length).toBe(0)
+    w.unmount()
+    delete (window as any).AudioContext
+  })
+
   it('未开启 no-audio-fallback（非片库）→ 不检测、不设 crossorigin', async () => {
     const w = mountPlayer({})
     fakeMedia(w, { audioDecoded: 0, videoDecoded: 1_000_000 })

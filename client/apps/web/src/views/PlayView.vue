@@ -288,6 +288,26 @@ function parsePlaylist(raw?: string): Array<{ name: string; url: string }> {
 
 const play = ref<PlayResult | null>(null)
 /**
+ * 无声运行时检测是否需要/允许给 `<video>` 设 crossorigin。
+ *
+ * <p>片库流、同源地址和后端 `/api/library/stream` / `/api/cache/` / `/api/proxy/`
+ * 带 ACAO，可以走 WebAudio 采样；第三方跨源直链大多没有 CORS 头，强设
+ * crossorigin 会直接让本来能播的直链加载失败。此时只依赖浏览器自带的
+ * `webkitAudioDecodedByteCount`，没有该计数器的内核安全跳过。
+ */
+const canAudioProbeWithCors = computed(() => {
+  if (isLibraryPlay.value) return true
+  const raw = typeof play.value?.url === 'string' ? play.value.url : ''
+  if (!raw) return true
+  try {
+    const abs = new URL(raw, location.href)
+    if (abs.origin === location.origin) return true
+    return /\/(?:api\/library\/stream|api\/cache\/|api\/proxy\/)/.test(abs.pathname)
+  } catch {
+    return false
+  }
+})
+/**
  * `play` 实际属于哪一集/哪条线路（site|vod|flag|id）。
  *
  * 切集/换线时路由先变、新 play 后回来；用这个 key 把旧 play 的 spider
@@ -1221,6 +1241,8 @@ async function load() {
   const myEpoch = ++playEpoch
   loadT0 = Date.now()
   ensurePlayTrace()
+  // 起播前异步预热一次后端转码能力：后续路由/提示不再拿 null 猜“可转码”
+  void ensureTranscodeProbe()
   /*
    * 换集/换线/重试 = 上一集的转码产物作废：让后端立刻停掉旧 ffmpeg，
    * 而不是等 120 秒空闲看门狗（#15）。必须在取新地址之前。
@@ -1997,6 +2019,7 @@ function handleTranscodeUnavailable(silent: boolean): void {
   loading.value = false
   loadingText.value = ''
   const userMessage = transcodeUnavailableMain()
+  const hi10p = isHi10p(mediaProbe.value || {})
   finalizePlayFailure(createPlayFailure({
     code: isIosShell() ? 'PLAY_TRANSCODE_NO_FFMPEG_IOS' : 'PLAY_TRANSCODE_NO_FFMPEG',
     kind: 'media',
@@ -2005,7 +2028,8 @@ function handleTranscodeUnavailable(silent: boolean): void {
     retryable: false,
     userMessage,
     detail: 'ffmpeg 不可用（本端没有转码能力）',
-    actions: ['native', 'open_playback_guide', 'retry'],
+    // 10-bit H.264 原生也解不了，不给「用原生播放」这种死路按钮
+    actions: hi10p ? ['open_playback_guide', 'retry'] : ['native', 'open_playback_guide', 'retry'],
   }), { source: 'play', hop: 'ffmpeg 不可用（本端没有转码能力）' })
 }
 
@@ -2026,7 +2050,9 @@ const errorMainText = computed(() => {
 /** 错误页第二行：命中转码缺失时给可执行的下一步，否则照旧显示技术原因 */
 const errorSubText = computed(() => {
   if (isTranscodeUnavailableText(error.value) || isTranscodeUnavailableText(hopError.value)) {
-    return '换 MP4/HLS 源，或用装了 ffmpeg 的端播放（PC 装插件 / Docker / TV 本机执行）'
+    return isHi10p(mediaProbe.value || {})
+      ? '这是 10-bit H.264 片源，建议换 8-bit 线路；或改用带 ffmpeg 的后端（PC 装插件 / Docker / NAS）'
+      : '换 MP4/HLS 源，或改用带 ffmpeg 的后端（PC 装插件 / Docker / NAS；TV 与 iOS 本机不含 ffmpeg）'
   }
   if (failure.value) {
     if (failure.value.stage === 'parse') return '可检查解析器配置，或换一条线路'
@@ -2897,20 +2923,90 @@ async function tryLibraryTranscode(lib: string, file: string, copy = false, repa
 }
 
 /**
+ * 本端没有转码能力时的统一出路：优先换线，其次原生，不再给死路提示。
+ *
+ * <p>Hi10P 是 WebView 与电视/手机原生硬解的共同盲区，提示“用原生播放”没用；
+ * 有下一条线路时直接自动换线，否则明确引导换 8-bit 线路 / 带 ffmpeg 的后端。
+ * 其他可原生解码的格式（如 AC3/DTS）才保留原生播放按钮。
+ */
+function showNoTranscodeHint(kind: 'audio' | 'video'): void {
+  const hi10p = isHi10p(mediaProbe.value || {})
+  if (hi10p) {
+    const next = nextLineCandidate.value
+    if (next && !isLibraryPlay.value) {
+      showSilentHint('当前端不支持转码，且 10-bit 片源原生也无法解码，正在切换下一条线路…', false, false)
+      switchLine(next.name, { auto: true })
+      return
+    }
+    showSilentHint('10-bit 片源，当前端不支持转码，且原生也无法解码，建议换 8-bit 线路', false, false)
+    return
+  }
+  if (!canUseNative.value) {
+    const next = nextLineCandidate.value
+    if (next && !isLibraryPlay.value) {
+      showSilentHint('当前端不支持转码，正在切换下一条线路…', false, false)
+      switchLine(next.name, { auto: true })
+      return
+    }
+    showSilentHint('当前端不支持转码，建议换一条线路或使用带 ffmpeg 的后端', false, false)
+    return
+  }
+  showSilentHint(
+    kind === 'audio' ? '后端不支持转码，建议用原生播放' : '当前线路画面无法解码，建议用原生播放',
+    true,
+  )
+}
+
+/**
  * 「有音无画」出口：WebView 内核不支持片源视频编码（投影仪 Chrome 66 对 HEVC：
  * AAC 音轨正常出声、currentTime 在走，但 videoWidth/Height 恒 0、无 MediaError）。
- * 按既有约定不自动切原生，给常驻提示条和「用原生播放」按钮，由用户确认。
+ * TV 仍按既有约定不自动跳原生，给提示条和「用原生播放」按钮；其他端有转码
+ * 能力时走一次转码兜底，没有则换线/提示，避免只留一条死路。
  */
 function onNoVideo() {
   dbg('noVideo', 'native=' + canUseNative.value)
-  if (!canUseNative.value) {
-    showSilentHint('当前线路有声音但画面无法解码，建议换一条线路', false, false, { dismissOnPlay: true })
+  // 源本身没有视频轨（音频文件）不是解码故障，不触发兜底
+  if (mediaProbe.value?.ok && mediaProbe.value.hasVideo === false) return
+  if (canUseNative.value) {
+    showSilentHint(
+      '当前线路有声音但无法显示画面（WebView 不支持该视频编码），请用原生播放',
+      true,
+      false,
+      { rememberNative: false, dismissOnPlay: false },
+    )
     return
   }
-  showSilentHint('当前线路有声音但无法显示画面（WebView 不支持该视频编码），请用原生播放', true, false, {
-    rememberNative: false,
-    dismissOnPlay: false,
-  })
+  const u = typeof play.value?.url === 'string' ? play.value.url : ''
+  const canTryTranscode = isLibraryPlay.value
+    ? !!(libraryLib.value && libraryFile.value)
+    : /^https?:/i.test(u)
+  if (!transcodeTried && !libraryNoDirect.value && canTryTranscode) {
+    transcodeTried = true
+    void ensureTranscodeProbe().then((ok) => {
+      if (!ok) {
+        transcodeTried = false
+        showNoTranscodeHint('video')
+        return
+      }
+      if (isLibraryPlay.value) {
+        if (libraryStrmUrl.value) {
+          void tryTranscode(libraryStrmUrl.value)
+          return
+        }
+        if (!libraryLib.value || !libraryFile.value) return
+        const direct = libraryDirect.value
+        if (/^https?:/i.test(direct) && !direct.includes('/api/library/stream')) {
+          void tryTranscode(direct)
+          return
+        }
+        void tryLibraryTranscode(libraryLib.value, libraryFile.value)
+        return
+      }
+      if (/^https?:/i.test(u)) void tryTranscode(u)
+    })
+    return
+  }
+  showSilentHint('当前线路有声音但画面无法解码，建议换一条线路', false, false, { dismissOnPlay: true })
 }
 
 /**
@@ -2933,6 +3029,11 @@ function onNoVideo() {
  */
 function onNoAudio(zeroAudio = false) {
   dbg('onNoAudio', 'tt=' + transcodeTried, 'nd=' + libraryNoDirect.value, 'native=' + hasNativePlayer())
+  // 源文件本身没有音轨：不是解码故障，不要误走转码/原生兜底
+  if (mediaProbe.value?.ok && mediaProbe.value.hasAudio === false) {
+    if (!silentHint.value) showSilentHint('该片源本身没有音轨', false, false, { dismissOnPlay: true })
+    return
+  }
   if (transcodeTried || libraryNoDirect.value) {
     /*
      * 已经在转/已决定不转：只补一条提示。
@@ -2953,7 +3054,11 @@ function onNoAudio(zeroAudio = false) {
     transcodeTried = true
     const u = typeof play.value?.url === 'string' ? play.value.url : ''
     void ensureTranscodeProbe().then((ok) => {
-      if (!ok || !/^https?:/i.test(u)) {
+      if (!ok) {
+        showNoTranscodeHint('audio')
+        return
+      }
+      if (!/^https?:/i.test(u)) {
         showSilentHint('该线路音轨网页解不了（AC3/DTS），建议换一条线路', hasNativePlayer())
         return
       }
@@ -3005,7 +3110,7 @@ function onNoAudio(zeroAudio = false) {
     transcodeTried = true
     void ensureTranscodeProbe().then((ok) => {
       if (!ok) {
-        showSilentHint('后端不支持转码，建议用原生播放', hasNativePlayer())
+        showNoTranscodeHint('audio')
         return
       }
       // `.strm` 的目标是外部 URL，走点播式 remux（视频 copy + 音频 AAC）
@@ -3020,6 +3125,16 @@ function onNoAudio(zeroAudio = false) {
   }
   if (effective === 'native-hint') {
     transcodeTried = true
+    if (isHi10p(mediaProbe.value || {})) {
+      // 10-bit H.264 原生也解不了：不能给“原生播放”死路提示
+      loading.value = false
+      error.value = ''
+      playError.value = ''
+      libraryNoDirect.value = true
+      player.value?.stop?.()
+      showNoTranscodeHint('audio')
+      return
+    }
     showSilentHint(
       `该文件音轨（${(mediaProbe.value?.acodec || 'AC3').toUpperCase()}）网页解不了，建议用原生播放`,
       true,
@@ -3049,11 +3164,11 @@ function onNoAudio(zeroAudio = false) {
       return
     }
   }
-  // transcode：能力预检后再起转（TV 本机执行模式没有 ffmpeg，直接给原生引导）
+  // transcode：能力预检后再起转（TV 本机/iOS 本机没有 ffmpeg，给出路而不是死路）
   transcodeTried = true
   void ensureTranscodeProbe().then((ok) => {
     if (!ok) {
-      showSilentHint('后端不支持转码，建议用原生播放', hasNativePlayer())
+      showNoTranscodeHint('audio')
       return
     }
     // `.strm`：转码源是它指向的外部地址，不是库里的文本文件（#6）
@@ -3110,7 +3225,8 @@ function showSilentHint(
   opts: { rememberNative?: boolean; dismissOnPlay?: boolean; withPlaybackRecovery?: boolean } = {},
 ) {
   silentHint.value = text
-  silentHintNative.value = withNative && hasNativePlayer()
+  // iOS 端内 VLCKit 与 TV 原生桥都算原生出口（以前只认 TV 桥，iOS 上按钮出不来）
+  silentHintNative.value = withNative && (hasNativePlayer() || hasIosNativePlayer())
   silentHintTranscode.value =
     withTranscode && isLibraryPlay.value && !!libraryLib.value && !!libraryFile.value
   silentHintRememberNative.value = opts.rememberNative !== false
@@ -3190,7 +3306,7 @@ function useTranscodeFromHint() {
   void ensureTranscodeProbe().then((ok) => {
     if (!ok) {
       transcodeTried = false
-      showSilentHint('后端不支持转码；该文件音轨网页解不了，建议用原生播放', hasNativePlayer())
+      showNoTranscodeHint('audio')
       return
     }
     const direct = libraryDirect.value
@@ -5938,8 +6054,9 @@ onBeforeUnmount(() => {
       :middles="spiderSkip.middles"
       :subs="playSubs"
       :dm-block-words="dmBlockWords"
-      :no-audio-fallback="isLibraryPlay"
-      :no-video-fallback="isTvShell() && canUseNative"
+      :no-audio-fallback="true"
+      :no-audio-cors="canAudioProbeWithCors"
+      :no-video-fallback="true"
       @no-audio="onNoAudio(true)"
       @no-video="onNoVideo"
       @started="onPlayStarted"

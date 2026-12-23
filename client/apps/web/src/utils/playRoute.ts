@@ -43,6 +43,9 @@ export interface MediaProbe {
   colorTransfer?: string
   /** 后端补：声道数（2 / 6 …）。 */
   channels?: number
+  /** 后端补：源是否含视频/音频轨；缺省按未知（不据此预判）。 */
+  hasVideo?: boolean
+  hasAudio?: boolean
 }
 
 export interface PlaybackRouteInput {
