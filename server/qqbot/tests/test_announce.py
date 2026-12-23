@@ -177,7 +177,7 @@ class AnnouncementTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("已经用过", error)
 
-    def test_image_with_text_single_native_caption(self):
+    def test_image_with_text_single_markdown_with_size(self):
         image = self.root / "a.png"
         image.write_bytes(PNG)
         self.store.create_batch(
@@ -188,17 +188,31 @@ class AnnouncementTest(unittest.TestCase):
         ok, error = self.service.send_one(row)
         self.assertTrue(ok, error)
         messages = self._messages()
-        self.assertEqual([call[1].get("msg_type") for call in messages], [7])
-        payload = messages[0][1]
-        self.assertEqual(payload["content"], "配文")
-        self.assertEqual(payload["media"], {"file_info": "FILE1"})
-        files = [call for call in self.http.calls if call[0].endswith("/files")]
-        self.assertEqual(len(files), 1)
-        self.assertFalse(any("/media-images/" in call[0] for call in self.http.calls))
-        self.assertEqual(self.http.put_calls, [])
-        self.assertEqual(self.http.delete_calls, [])
+        self.assertEqual([call[1].get("msg_type") for call in messages], [2])
+        content = messages[0][1]["markdown"]["content"]
+        self.assertIn("配文", content)
+        self.assertIn("![配图 #1px #1px](qqbot-media://image/v1/token)", content)
+        self.assertFalse(any(call[0].endswith("/files") for call in self.http.calls))
+        self.assertEqual(len([c for c in self.http.calls if c[0].endswith("/media-images/prepare")]), 1)
+        self.assertEqual(len(self.http.put_calls), 1)
+        self.assertEqual(self.http.delete_calls, ["IMG1"])
 
-    def test_image_with_text_at_all_single_native_caption(self):
+    def test_markdown_image_size_scaled_to_recommended_max(self):
+        from PIL import Image as PILImage
+
+        image = self.root / "large.png"
+        PILImage.new("RGB", (1000, 2000), "white").save(image)
+        self.store.create_batch(
+            batch="b1", send_at=0, groups=["g1"], text="配文",
+            image_path=str(image), image_mode="upload", at_all=False, operator="test",
+        )
+        row = self.store.due(time.time() + 1)[0]
+        ok, error = self.service.send_one(row)
+        self.assertTrue(ok, error)
+        content = self._messages()[0][1]["markdown"]["content"]
+        self.assertIn("![配图 #540px #1080px](qqbot-media://image/v1/token)", content)
+
+    def test_image_with_text_at_all_single_markdown(self):
         image = self.root / "a.png"
         image.write_bytes(PNG)
         self.store.create_batch(
@@ -209,10 +223,11 @@ class AnnouncementTest(unittest.TestCase):
         ok, error = self.service.send_one(row)
         self.assertTrue(ok, error)
         messages = self._messages()
-        self.assertEqual([call[1].get("msg_type") for call in messages], [7])
-        content = messages[0][1]["content"]
+        self.assertEqual([call[1].get("msg_type") for call in messages], [2])
+        content = messages[0][1]["markdown"]["content"]
         self.assertTrue(content.startswith(announce.AT_ALL))
         self.assertIn("配文", content)
+        self.assertIn("![配图 #1px #1px](qqbot-media://image/v1/token)", content)
 
     def test_image_with_text_and_mentions_single_markdown(self):
         member = "E" * 32
@@ -232,9 +247,9 @@ class AnnouncementTest(unittest.TestCase):
         self.assertTrue(content.startswith(f'<qqbot-at-user id="{member}" /> '))
         self.assertIn(announce.AT_ALL, content)
         self.assertIn("配文", content)
-        self.assertIn("![配图](qqbot-media://image/v1/token)", content)
+        self.assertIn("![配图 #1px #1px](qqbot-media://image/v1/token)", content)
 
-    def test_multi_image_with_text_native_captions(self):
+    def test_multi_image_with_text_single_markdown(self):
         image1 = self.root / "a.png"
         image2 = self.root / "b.png"
         image1.write_bytes(PNG)
@@ -249,13 +264,17 @@ class AnnouncementTest(unittest.TestCase):
         ok, error = self.service.send_one(row)
         self.assertTrue(ok, error)
         messages = self._messages()
-        self.assertEqual([call[1].get("msg_type") for call in messages], [7, 7])
-        self.assertEqual([call[1].get("content") for call in messages], ["配文", ""])
-        files = [call for call in self.http.calls if call[0].endswith("/files")]
-        self.assertEqual(len(files), 2)
-        self.assertFalse(any("/media-images/" in call[0] for call in self.http.calls))
+        self.assertEqual([call[1].get("msg_type") for call in messages], [2])
+        content = messages[0][1]["markdown"]["content"]
+        self.assertEqual(content.count("配文"), 1)
+        self.assertIn("![配图1 #1px #1px](qqbot-media://image/v1/token)", content)
+        self.assertIn("![配图2 #1px #1px](qqbot-media://image/v1/token2)", content)
+        self.assertFalse(any(call[0].endswith("/files") for call in self.http.calls))
+        self.assertEqual(len([c for c in self.http.calls if c[0].endswith("/media-images/prepare")]), 2)
+        self.assertEqual(len(self.http.put_calls), 2)
+        self.assertEqual(self.http.delete_calls, ["IMG1", "IMG2"])
 
-    def test_multi_image_only_native_order(self):
+    def test_multi_image_only_single_markdown(self):
         image1 = self.root / "a.png"
         image2 = self.root / "b.png"
         image1.write_bytes(PNG)
@@ -269,8 +288,10 @@ class AnnouncementTest(unittest.TestCase):
         ok, error = self.service.send_one(row)
         self.assertTrue(ok, error)
         messages = self._messages()
-        self.assertEqual([call[1].get("msg_type") for call in messages], [7, 7])
-        self.assertEqual([call[1].get("content") for call in messages], ["", ""])
+        self.assertEqual([call[1].get("msg_type") for call in messages], [2])
+        content = messages[0][1]["markdown"]["content"]
+        self.assertIn("![配图1 #1px #1px](qqbot-media://image/v1/token)", content)
+        self.assertIn("![配图2 #1px #1px](qqbot-media://image/v1/token2)", content)
 
     def test_multi_image_with_mentions_single_markdown(self):
         member = "F" * 32
@@ -291,8 +312,8 @@ class AnnouncementTest(unittest.TestCase):
         self.assertEqual([call[1].get("msg_type") for call in messages], [2])
         content = messages[0][1]["markdown"]["content"]
         self.assertTrue(content.startswith(f'<qqbot-at-user id="{member}" /> '))
-        self.assertIn("![配图1](qqbot-media://image/v1/token)", content)
-        self.assertIn("![配图2](qqbot-media://image/v1/token2)", content)
+        self.assertIn("![配图1 #1px #1px](qqbot-media://image/v1/token)", content)
+        self.assertIn("![配图2 #1px #1px](qqbot-media://image/v1/token2)", content)
         self.assertEqual(self.http.delete_calls, ["IMG1", "IMG2"])
 
     def test_upload_image_only_stays_native_image(self):
@@ -306,6 +327,7 @@ class AnnouncementTest(unittest.TestCase):
         ok, error = self.service.send_one(row)
         self.assertTrue(ok, error)
         self.assertEqual([call[1].get("msg_type") for call in self._messages()], [7])
+        self.assertFalse(any("/media-images/" in call[0] for call in self.http.calls))
 
     def test_image_with_text_failure_does_not_split(self):
         image = self.root / "a.png"
@@ -319,10 +341,9 @@ class AnnouncementTest(unittest.TestCase):
         ok, error = self.service.send_one(row)
         self.assertFalse(ok)
         self.assertIn("图文消息发送失败", error)
-        self.assertEqual([call[1].get("msg_type") for call in self._messages()], [7])
-        files = [call for call in self.http.calls if call[0].endswith("/files")]
-        self.assertEqual(len(files), 1)
-        self.assertEqual(self.http.delete_calls, [])
+        self.assertEqual([call[1].get("msg_type") for call in self._messages()], [2])
+        self.assertFalse(any(call[0].endswith("/files") for call in self.http.calls))
+        self.assertEqual(self.http.delete_calls, ["IMG1"])
 
     def test_card_sends_image_only(self):
         image = self.root / "card.png"

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import logging
 import re
@@ -24,6 +25,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from PIL import Image
+
 from . import render
 
 log = logging.getLogger("meowbot.announce")
@@ -34,6 +37,8 @@ AT_ALL = "<qqbot-at-everyone /> "
 MAX_IMAGE = 4 * 1024 * 1024
 MATERIAL_MAX = 10 * 1024 * 1024
 MAX_IMAGES = 9
+MAX_MARKDOWN_W = 720
+MAX_MARKDOWN_H = 1080
 
 
 def _day_start() -> float:
@@ -79,6 +84,19 @@ def _parse_image_paths(raw, fallback: str = "") -> list[str]:
         if one:
             paths = [one]
     return paths
+
+
+def _markdown_image_size(blob: bytes) -> tuple[int, int]:
+    """QQ Markdown 图片必须带 #宽px #高px，否则手机端不渲染；按真实比例限制在建议尺寸内。"""
+    try:
+        with Image.open(io.BytesIO(blob)) as img:
+            width, height = img.size
+    except Exception as exc:
+        raise RuntimeError(f"图片尺寸读取失败：{exc}") from exc
+    if not width or not height:
+        raise RuntimeError("图片尺寸无效")
+    scale = min(1.0, MAX_MARKDOWN_W / width, MAX_MARKDOWN_H / height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
 
 
 class AnnouncementStore:
@@ -509,10 +527,10 @@ class AnnouncementService:
             raise RuntimeError(f"图片上传失败：{_err(data, code)}")
         return info
 
-    def upload_material(self, image_path: str) -> tuple[str, str]:
-        """上传 Markdown 图片素材，返回 (image_id, qqbot-media://...)。
+    def upload_material(self, image_path: str) -> tuple[str, str, int, int]:
+        """上传 Markdown 图片素材，返回 (image_id, qqbot-media://..., 展示宽, 展示高)。
 
-        主动群发图文同条走官方 qqbot-media 素材；发送后由调用方删除释放配额。
+        主动群发图文/多图同条走官方 qqbot-media 素材；发送后由调用方删除释放配额。
         """
         path = Path(image_path)
         try:
@@ -529,6 +547,7 @@ class AnnouncementService:
             ext, content_type = ".jpg", "image/jpeg"
         else:
             raise RuntimeError("图片只支持 PNG/JPG")
+        width, height = _markdown_image_size(blob)
         md5 = hashlib.md5(blob).hexdigest()
         sha1 = hashlib.sha1(blob).hexdigest()
         prepare_payload = {
@@ -558,7 +577,7 @@ class AnnouncementService:
         image_url = str((data or {}).get("url") or "")
         if code != 200 or not image_url:
             raise RuntimeError(f"图片素材上传失败：{_err(data, code)}")
-        return image_id, image_url
+        return image_id, image_url, width, height
 
     def delete_material(self, image_id: str) -> bool:
         iid = str(image_id or "").strip()
@@ -613,8 +632,8 @@ class AnnouncementService:
     def send_image(
         self, group: str, file_info: str, content: str = ""
     ) -> tuple[bool, str]:
-        # 原生富媒体支持 media 图片 + content 配文同条展示；手机 QQ / 电脑 QQ 都能正常显示图片。
-        # 不要用 Markdown 内嵌 qqbot-media:// 图片，手机端只显示 alt 文本。
+        # 原生富媒体：仅用于单张图片（无配文）和自动卡片图。
+        # Markdown 内嵌 qqbot-media:// 图片必须带 `#宽px #高px`，否则手机端不显示。
         code, data = self._http(
             f"{API}/v2/groups/{group}/messages",
             {"msg_type": 7, "content": content or "", "media": {"file_info": file_info}},
@@ -624,6 +643,41 @@ class AnnouncementService:
             return True, ""
         return False, _err(data, code)
 
+    def _send_markdown_images(
+        self,
+        group: str,
+        text: str,
+        images: list[str],
+        at_all: bool,
+        mentions: list[str] | None,
+    ) -> tuple[bool, str]:
+        """把正文 + 引用的单张/多张图片放进同一条 markdown，避免多图散落到多条消息。"""
+        uploaded: list[tuple[str, str, int, int]] = []
+        try:
+            for image_path in images:
+                try:
+                    image_id, media_url, width, height = self.upload_material(image_path)
+                except RuntimeError as exc:
+                    return False, str(exc)
+                uploaded.append((image_id, media_url, width, height))
+            parts: list[str] = []
+            prefix = self._markdown_prefix(mentions)
+            body = (AT_ALL if at_all else "") + text
+            if prefix or body:
+                parts.append(prefix + body)
+            for i, (_, media_url, width, height) in enumerate(uploaded, 1):
+                alt = "配图" if len(uploaded) == 1 else f"配图{i}"
+                parts.append(f"![{alt} #{width}px #{height}px]({media_url})")
+            ok, error = self.send_markdown(group, "\n\n".join(parts))
+            if not ok:
+                kind = "图文消息发送失败" if text else "图片发送失败"
+                return False, f"{kind}：{error}"
+            return True, ""
+        finally:
+            for image_id, *_ in uploaded:
+                if image_id:
+                    self.delete_material(image_id)
+
     def _send_native_images(
         self,
         group: str,
@@ -632,7 +686,7 @@ class AnnouncementService:
         *,
         with_text: bool = False,
     ) -> tuple[bool, str]:
-        """原生富媒体一条只能带一张图：多图按顺序逐条发，第一张带配文。"""
+        """原生富媒体单图发送（多图走 markdown 同条；这里只应传入 1 张）。"""
         for idx, image_path in enumerate(images):
             try:
                 info = self.upload_image(group, image_path)
@@ -671,44 +725,12 @@ class AnnouncementService:
             return False, "内容为空"
         sent_any = False
         if images:
-            # 上传图片 + 配文：普通场景走原生富媒体 msg_type=7（media 图片 + content 配文），
-            # 手机 QQ / 电脑 QQ 都能显示；多图按顺序逐条发送，第一张带配文。
-            # 带 @群成员 时原生 content 不渲染 @ 标签，仍用单条 markdown（多图内嵌 + @标签）。
-            if text and image_mode != "card":
-                if mentions:
-                    uploaded: list[tuple[str, str]] = []
-                    try:
-                        for image_path in images:
-                            try:
-                                image_id, media_url = self.upload_material(image_path)
-                            except RuntimeError as exc:
-                                return False, str(exc)
-                            uploaded.append((image_id, media_url))
-                        prefix = self._markdown_prefix(mentions)
-                        body = (AT_ALL if at_all else "") + text
-                        if len(uploaded) == 1:
-                            image_md = f"![配图]({uploaded[0][1]})"
-                        else:
-                            image_md = "\n".join(
-                                f"![配图{i}]({url})"
-                                for i, (_, url) in enumerate(uploaded, 1)
-                            )
-                        ok, error = self.send_markdown(
-                            group, f"{prefix}{body}\n\n{image_md}"
-                        )
-                        if not ok:
-                            return False, f"图文消息发送失败：{error}"
-                        return True, ""
-                    finally:
-                        for image_id, _ in uploaded:
-                            if image_id:
-                                self.delete_material(image_id)
-                caption = (AT_ALL if at_all else "") + text
-                ok, error = self._send_native_images(
-                    group, images, caption, with_text=True
+            # 上传图片：正文和单张/多张图合并成一条带尺寸的 markdown（手机/电脑都能渲染，
+            # 多图也不会跳出消息外）；仅单张无配文、自动卡片图仍走原生富媒体。
+            if image_mode != "card" and (text or len(images) > 1):
+                return self._send_markdown_images(
+                    group, text, images, at_all, mentions
                 )
-                return (True, "") if ok else (False, error)
-            # 仅图片（可多张）或自动卡片图：卡片正文已画进图里，只发第一张
             target_images = images[:1] if image_mode == "card" else images
             ok, error = self._send_native_images(group, target_images)
             if not ok:
