@@ -89,10 +89,10 @@ describe('TV 原生播放器：DASH 源与音频能力死路修正', () => {
   })
 
   it('TV 原生音频能力明确不支持时，不再给出原生播放死路按钮', () => {
-    expect(PLAY).toContain('nativeCanDecodeProbe(p && p.ok ? p : null, nativeCodecCaps())')
+    expect(PLAY).toContain('return nativeCanDecodeProbe(p, nativeCodecCaps())')
     expect(PLAY).toContain('showNativeUnsupportedHint')
     expect(PLAY).toContain('当前设备原生不支持该音轨')
-    expect(PLAY).toContain('isHi10p(mediaProbe.value || {}) || !nativeCapsCanPlayProbe()')
-    expect(PLAY).toContain('if (!nativeCapsCanPlayProbe()) {\n      // 记住的')
+    expect(PLAY).toContain('isHi10p(routeProbe) || !nativeCapsCanPlayProbe(routeProbe)')
+    expect(PLAY).toContain('if (!nativeCapsCanPlayProbe(routeProbe)) {\n      // 记住的')
   })
 })

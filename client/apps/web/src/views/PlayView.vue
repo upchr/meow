@@ -39,6 +39,7 @@ import {
 } from '@/api/library'
 import { skipWindowFrom, startAtFrom, subTracksFrom, subtitleFormat } from '@/api/playExtras'
 import { isHi10p, nativeCanDecodeProbe, resolvePlaybackRoute, webCanDecodeVideo, webviewAudioCodecs } from '@/utils/playRoute'
+import type { MediaProbe } from '@/utils/playRoute'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
 import { detectCodecCaps } from '@/utils/codecCaps'
 import { transcodeBadge, transcodeMediaInfo, type MediaSourceInfo } from '@/utils/mediaInfo'
@@ -2923,17 +2924,22 @@ async function tryLibraryTranscode(lib: string, file: string, copy = false, repa
   }
 }
 
-/** 当前端原生播放器按实测能力能不能完整播这个 probe（老壳/未探测按可试）。 */
-function nativeCapsCanPlayProbe(): boolean {
-  const p = mediaProbe.value
-  return nativeCanDecodeProbe(p && p.ok ? p : null, nativeCodecCaps())
+/**
+ * 当前端原生播放器按实测能力能不能完整播这个 probe（老壳/未探测按可试）。
+ * probeOverride 用于运行时无音检测里伪造的 AC3 证据（与路由决策用同一份）。
+ */
+function nativeCapsCanPlayProbe(probeOverride?: MediaProbe | null): boolean {
+  const p = probeOverride !== undefined
+    ? probeOverride
+    : (mediaProbe.value && mediaProbe.value.ok ? mediaProbe.value : null)
+  return nativeCanDecodeProbe(p, nativeCodecCaps())
 }
 
 /**
  * 原生能力明确不支持时的出路：有下一条线路就自动换，否则给出人话提示。
  * 典型是 TV 盒子没有 Dolby 解码器（AC3/EAC3/DTS），再点原生播放也没声音。
  */
-function showNativeUnsupportedHint(kind: 'audio' | 'video'): void {
+function showNativeUnsupportedHint(kind: 'audio' | 'video', probeOverride?: MediaProbe | null): void {
   const next = nextLineCandidate.value
   if (next && !isLibraryPlay.value) {
     showSilentHint(
@@ -2946,7 +2952,7 @@ function showNativeUnsupportedHint(kind: 'audio' | 'video'): void {
     switchLine(next.name, { auto: true })
     return
   }
-  const ac = String(mediaProbe.value?.acodec || 'AC3').toUpperCase()
+  const ac = String(probeOverride?.acodec || mediaProbe.value?.acodec || 'AC3').toUpperCase()
   showSilentHint(
     kind === 'audio'
       ? `当前设备原生不支持该音轨（${ac}），建议换带 AAC 音轨的线路或使用带 ffmpeg 的后端`
@@ -2963,8 +2969,8 @@ function showNativeUnsupportedHint(kind: 'audio' | 'video'): void {
  * 有下一条线路时直接自动换线，否则明确引导换 8-bit 线路 / 带 ffmpeg 的后端。
  * 其他可原生解码的格式（如 AC3/DTS）才保留原生播放按钮。
  */
-function showNoTranscodeHint(kind: 'audio' | 'video'): void {
-  const hi10p = isHi10p(mediaProbe.value || {})
+function showNoTranscodeHint(kind: 'audio' | 'video', probeOverride?: MediaProbe | null): void {
+  const hi10p = isHi10p(probeOverride || mediaProbe.value || {})
   if (hi10p) {
     const next = nextLineCandidate.value
     if (next && !isLibraryPlay.value) {
@@ -2976,8 +2982,8 @@ function showNoTranscodeHint(kind: 'audio' | 'video'): void {
     return
   }
   // 能力表明确说原生解不了（如老盒子没 Dolby 音频解码）：不给原生按钮
-  if (!nativeCapsCanPlayProbe()) {
-    showNativeUnsupportedHint(kind)
+  if (!nativeCapsCanPlayProbe(probeOverride)) {
+    showNativeUnsupportedHint(kind, probeOverride)
     return
   }
   if (!canUseNative.value) {
@@ -3112,17 +3118,14 @@ function onNoAudio(zeroAudio = false) {
    *   按"交给运行时兜底"），而此刻兜底已经响了，不能再回 direct（实测：
    *   .76 上老后端无 probe 端点 → 检测触发却什么都不发生）。
    */
-  const route = resolvePlaybackRoute(
-    routeInput(
-      mediaProbe.value && mediaProbe.value.ok
-        ? {
-            ...mediaProbe.value,
-            // 运行时"零解码"是比 probe 更硬的证据：probe 说 AAC 也要按超纲处理
-            acodec: zeroAudio ? 'ac3' : mediaProbe.value.acodec,
-          }
-        : { acodec: 'ac3' },
-    ),
-  )
+  const routeProbe = mediaProbe.value && mediaProbe.value.ok
+    ? {
+        ...mediaProbe.value,
+        // 运行时"零解码"是比 probe 更硬的证据：probe 说 AAC 也要按超纲处理
+        acodec: zeroAudio ? 'ac3' : mediaProbe.value.acodec,
+      }
+    : { acodec: 'ac3' }
+  const route = resolvePlaybackRoute(routeInput(routeProbe))
   /*
    * 记忆化选择（2026-11-23 实报「每次进都弹提示」）：用户点过一次提示条上的
    * 按钮就按记忆直接执行，不再每集重复询问 —— 设备能力不会变。
@@ -3136,14 +3139,14 @@ function onNoAudio(zeroAudio = false) {
         : route
   if (effective === 'native') {
     transcodeTried = true
-    if (!nativeCapsCanPlayProbe()) {
+    if (!nativeCapsCanPlayProbe(routeProbe)) {
       // 记住的“原生”选择也可能遇到不支持的设备/音轨：不要跳进去变成无声死路
       loading.value = false
       error.value = ''
       playError.value = ''
       if (isLibraryPlay.value) libraryNoDirect.value = true
       player.value?.stop?.()
-      showNativeUnsupportedHint('audio')
+      showNativeUnsupportedHint('audio', routeProbe)
       return
     }
     player.value?.pauseSilent?.()
@@ -3159,7 +3162,7 @@ function onNoAudio(zeroAudio = false) {
     transcodeTried = true
     void ensureTranscodeProbe().then((ok) => {
       if (!ok) {
-        showNoTranscodeHint('audio')
+        showNoTranscodeHint('audio', routeProbe)
         return
       }
       // `.strm` 的目标是外部 URL，走点播式 remux（视频 copy + 音频 AAC）
@@ -3174,18 +3177,18 @@ function onNoAudio(zeroAudio = false) {
   }
   if (effective === 'native-hint') {
     transcodeTried = true
-    if (isHi10p(mediaProbe.value || {}) || !nativeCapsCanPlayProbe()) {
+    if (isHi10p(routeProbe) || !nativeCapsCanPlayProbe(routeProbe)) {
       // 10-bit H.264 或设备原生明确不支持该音轨/编码：不能给“原生播放”死路提示
       loading.value = false
       error.value = ''
       playError.value = ''
       libraryNoDirect.value = true
       player.value?.stop?.()
-      showNoTranscodeHint('audio')
+      showNoTranscodeHint('audio', routeProbe)
       return
     }
     showSilentHint(
-      `该文件音轨（${(mediaProbe.value?.acodec || 'AC3').toUpperCase()}）网页解不了，建议用原生播放`,
+      `该文件音轨（${(routeProbe.acodec || 'AC3').toUpperCase()}）网页解不了，建议用原生播放`,
       true,
       true,
     )
@@ -3197,7 +3200,7 @@ function onNoAudio(zeroAudio = false) {
    * HEVC Main10/AV1 10-bit 不在这里：它们要么直连、要么原生，轮不到这条提示。
    */
   if (effective === 'transcode') {
-    const hi10p = isHi10p(mediaProbe.value || {})
+    const hi10p = isHi10p(routeProbe)
     // 10-bit 是"这集文件"的属性，不是一次性选择：每次都提示（按钮仍可强行转码）
     if (hi10p) {
       transcodeTried = true
@@ -3217,7 +3220,7 @@ function onNoAudio(zeroAudio = false) {
   transcodeTried = true
   void ensureTranscodeProbe().then((ok) => {
     if (!ok) {
-      showNoTranscodeHint('audio')
+      showNoTranscodeHint('audio', routeProbe)
       return
     }
     // `.strm`：转码源是它指向的外部地址，不是库里的文本文件（#6）
