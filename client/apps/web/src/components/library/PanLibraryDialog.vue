@@ -299,7 +299,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           <span class="flex-1" />
           <button
             type="button"
-            class="rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink focus:ring-2 focus:ring-accent"
+            class="shrink-0 whitespace-nowrap rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink focus:ring-2 focus:ring-accent"
             @click="close"
           >
             关闭
@@ -363,7 +363,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                 <span>尚未登录 {{ currentProvider.name }}。网盘片库只使用「设置 → 网盘登录」的全局账号。</span>
                 <button
                   type="button"
-                  class="rounded-md bg-card px-3 py-1 text-xs text-ink transition hover:bg-card-hover focus:ring-2 focus:ring-accent"
+                  class="shrink-0 whitespace-nowrap rounded-md bg-card px-3 py-1 text-xs text-ink transition hover:bg-card-hover focus:ring-2 focus:ring-accent"
                   @click="openLogin"
                 >
                   去登录
@@ -402,10 +402,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             片库不再单独保存 Cookie/Token；登出或切换账号会同步影响所有引用该网盘的片库。
           </p>
 
-          <div class="flex items-center gap-2 pt-1">
+          <div class="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
-              class="rounded-md bg-card px-4 py-2 text-sm transition hover:bg-card-hover disabled:opacity-50"
+              class="shrink-0 whitespace-nowrap rounded-md bg-card px-4 py-2 text-sm transition hover:bg-card-hover disabled:opacity-50"
               :disabled="busy || statusLoading || !loggedIn"
               @click="test"
             >
@@ -413,7 +413,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             </button>
             <button
               type="button"
-              class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent disabled:opacity-50"
+              class="shrink-0 whitespace-nowrap rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent disabled:opacity-50"
               :disabled="busy || statusLoading || !loggedIn"
               @click="save"
             >
@@ -422,7 +422,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             <span class="flex-1" />
             <button
               type="button"
-              class="rounded-md bg-card px-4 py-2 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
+              class="shrink-0 whitespace-nowrap rounded-md bg-card px-4 py-2 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
               @click="back"
             >
               返回

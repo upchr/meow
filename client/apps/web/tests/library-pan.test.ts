@@ -185,6 +185,11 @@ describe('前端：网盘片库胶囊与添加弹框', () => {
     expect(loginDlg).toContain('data-tv-scope')
     expect(loginDlg).toContain('focusFirst()')
     expect(loginDlg).toContain('takeOverBackKey()')
+    // 竖屏/窄屏：网盘列表与表单改上下布局，按钮不换行挤压
+    expect(loginDlg).toContain('md:flex-row')
+    expect(loginDlg).toContain('max-h-[38vh]')
+    expect(loginDlg).toContain('shrink-0 whitespace-nowrap')
+    expect(loginDlg).toContain('max-w-[260px]')
   })
 
   it('前端 LibraryInfo 契约包含 pan provider 与全局登录状态', () => {

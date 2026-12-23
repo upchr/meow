@@ -279,7 +279,7 @@ onBeforeUnmount(() => {
     <div
       v-if="open"
       data-tv-scope
-      class="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-4 sm:p-6"
+      class="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-3 md:p-6"
       @click.self="close"
     >
       <div
@@ -295,16 +295,16 @@ onBeforeUnmount(() => {
           <button
             ref="firstBtn"
             type="button"
-            class="shrink-0 rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            class="shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
             @click="close"
           >
             关闭
           </button>
         </div>
 
-        <div class="flex min-h-0 flex-1 flex-col sm:flex-row">
-          <!-- 左侧：网盘列表（卡片式；移动端两列，桌面端竖排） -->
-          <div class="shrink-0 border-b border-line p-2 sm:w-52 sm:border-b-0 sm:border-r">
+        <div class="flex min-h-0 flex-1 flex-col md:flex-row">
+          <!-- 左侧：网盘列表（卡片式；竖屏两列、横屏左侧竖排） -->
+          <div class="shrink-0 border-b border-line p-2 md:w-52 md:border-b-0 md:border-r">
             <div class="mb-1.5 flex items-center gap-2 px-1">
               <span class="text-[11px] font-medium text-ink-2">选择网盘</span>
               <span class="text-[10px] text-ink-3">
@@ -313,7 +313,7 @@ onBeforeUnmount(() => {
             </div>
             <div
               v-if="sites.length"
-              class="grid max-h-[55vh] grid-cols-2 gap-1 overflow-y-auto sm:grid-cols-1"
+              class="grid max-h-[38vh] grid-cols-2 gap-1 overflow-y-auto md:max-h-[55vh] md:grid-cols-1"
             >
               <button
                 v-for="s in sites"
@@ -346,7 +346,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 右侧：当前网盘的登录方式 -->
-          <div class="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3 md:px-4 md:py-4">
             <p v-if="reason" class="mb-3 rounded-md bg-warn/10 px-2.5 py-2 text-[11px] text-warn">
               {{ reason }}
             </p>
@@ -389,12 +389,12 @@ onBeforeUnmount(() => {
                 </div>
 
                 <p v-if="phase === 'ready'" class="mt-3 text-center text-xs text-ink-2">{{ tip }}</p>
-                <p v-if="phase === 'ready'" class="mt-1 text-[11px] text-ink-4">
+                <p v-if="phase === 'ready'" class="mt-1 max-w-[260px] px-2 text-center text-[11px] leading-relaxed text-ink-4">
                   剩余 {{ Math.floor(secondsLeft / 60) }}:{{ String(secondsLeft % 60).padStart(2, '0') }}；扫码后还需在手机上点确认，确认成功会自动完成
                 </p>
                 <button
                   type="button"
-                  class="mt-3 rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+                  class="mt-3 shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
                   :disabled="phase === 'loading'"
                   @click="refreshQr()"
                 >
@@ -425,16 +425,16 @@ onBeforeUnmount(() => {
                   class="w-full rounded-md border border-line bg-field px-2.5 py-2 text-xs text-ink outline-none transition focus:border-accent"
                   @keyup.enter="savePassword()"
                 />
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
+                    class="shrink-0 whitespace-nowrap rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
                     :disabled="busy || !passport.trim() || !password"
                     @click="savePassword()"
                   >
                     {{ busy ? '登录中…' : '登录' }}
                   </button>
-                  <span class="text-[11px] text-ink-4">密码只发给 123 换 token，结果写进本机的登录文件（与 Android 端同格式）</span>
+                  <span class="min-w-0 text-[11px] leading-relaxed text-ink-4">密码只发给 123 换 token，结果写进本机的登录文件（与 Android 端同格式）</span>
                 </div>
                 <p v-if="error" class="text-[11px] text-warn">{{ error }}</p>
               </div>
@@ -456,10 +456,10 @@ onBeforeUnmount(() => {
                   :placeholder="active.kind === 'cookie' ? 'BDUSS=...; STOKEN=...' : '粘贴 Token 或 JSON'"
                   class="w-full resize-y rounded-md border border-line bg-field px-2.5 py-2 font-mono text-[11px] text-ink outline-none transition focus:border-accent"
                 ></textarea>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
+                    class="shrink-0 whitespace-nowrap rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
                     :disabled="busy || !manualCookie.trim()"
                     @click="saveCredential()"
                   >
@@ -468,7 +468,7 @@ onBeforeUnmount(() => {
                   <button
                     v-if="isQr"
                     type="button"
-                    class="rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+                    class="shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
                     @click="qrPasteMode = false"
                   >
                     回到扫码
