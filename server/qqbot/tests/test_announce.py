@@ -21,6 +21,8 @@ PNG = base64.b64decode(
 class FakeHTTP:
     def __init__(self):
         self.calls = []
+        self.put_calls = []
+        self.delete_calls = []
         self.fail = False
 
     def __call__(self, url, payload, headers):
@@ -29,11 +31,29 @@ class FakeHTTP:
             return 200, {"access_token": "token", "expires_in": 7200}
         if url.endswith("/files"):
             return 200, {"file_info": "FILE1"}
+        if url.endswith("/v2/media-images/prepare"):
+            return 200, {
+                "upload_id": "UP1",
+                "presigned_url": "https://upload.example/put",
+            }
+        if url.endswith("/v2/media-images/complete"):
+            return 200, {
+                "image_id": "IMG1",
+                "url": "qqbot-media://image/v1/token",
+            }
         if url.endswith("/messages"):
             if self.fail:
                 return 400, {"message": "no permission"}
             return 200, {"id": "m1"}
         return 200, {}
+
+    def put(self, url, data, content_type):
+        self.put_calls.append((url, data, content_type))
+        return "etag"
+
+    def delete(self, image_id):
+        self.delete_calls.append(image_id)
+        return True
 
 
 class Cfg:
@@ -52,7 +72,11 @@ class AnnouncementTest(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.http = FakeHTTP()
         self.service = announce.AnnouncementService(
-            self.cfg, self.store, http=self.http
+            self.cfg,
+            self.store,
+            http=self.http,
+            put=self.http.put,
+            delete=self.http.delete,
         )
 
     def _messages(self):
@@ -145,20 +169,81 @@ class AnnouncementTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("已经用过", error)
 
-    def test_image_then_text(self):
+    def test_image_with_text_single_markdown(self):
         image = self.root / "a.png"
         image.write_bytes(PNG)
         self.store.create_batch(
             batch="b1", send_at=0, groups=["g1"], text="配文",
-            image_path=str(image), at_all=False, operator="test",
+            image_path=str(image), image_mode="upload", at_all=False, operator="test",
         )
         row = self.store.due(time.time() + 1)[0]
         ok, error = self.service.send_one(row)
         self.assertTrue(ok, error)
-        kinds = [call[1].get("msg_type") for call in self._messages()]
-        self.assertEqual(kinds, [7, 0])
+        messages = self._messages()
+        self.assertEqual([call[1].get("msg_type") for call in messages], [2])
+        content = messages[0][1]["markdown"]["content"]
+        self.assertIn("配文", content)
+        self.assertIn("![配图](qqbot-media://image/v1/token)", content)
         files = [call for call in self.http.calls if call[0].endswith("/files")]
-        self.assertEqual(len(files), 1)
+        self.assertEqual(files, [])
+        prepare = [call for call in self.http.calls if call[0].endswith("/media-images/prepare")]
+        complete = [call for call in self.http.calls if call[0].endswith("/media-images/complete")]
+        self.assertEqual(len(prepare), 1)
+        self.assertEqual(len(complete), 1)
+        self.assertEqual(prepare[0][1]["content_type"], "image/png")
+        self.assertEqual(len(self.http.put_calls), 1)
+        self.assertEqual(self.http.put_calls[0][2], "image/png")
+        self.assertEqual(self.http.delete_calls, ["IMG1"])
+
+    def test_image_with_text_and_mentions_single_markdown(self):
+        member = "E" * 32
+        image = self.root / "a.png"
+        image.write_bytes(PNG)
+        self.store.create_batch(
+            batch="b1", send_at=0, groups=["g1"], text="配文",
+            image_path=str(image), image_mode="upload", at_all=True, operator="test",
+            mentions={"g1": [member]},
+        )
+        row = self.store.due(time.time() + 1)[0]
+        ok, error = self.service.send_one(row)
+        self.assertTrue(ok, error)
+        messages = self._messages()
+        self.assertEqual([call[1].get("msg_type") for call in messages], [2])
+        content = messages[0][1]["markdown"]["content"]
+        self.assertTrue(content.startswith(f'<qqbot-at-user id="{member}" /> '))
+        self.assertIn(announce.AT_ALL, content)
+        self.assertIn("配文", content)
+        self.assertIn("![配图](qqbot-media://image/v1/token)", content)
+
+    def test_upload_image_only_stays_native_image(self):
+        image = self.root / "a.png"
+        image.write_bytes(PNG)
+        self.store.create_batch(
+            batch="b1", send_at=0, groups=["g1"], text="",
+            image_path=str(image), image_mode="upload", at_all=False, operator="test",
+        )
+        row = self.store.due(time.time() + 1)[0]
+        ok, error = self.service.send_one(row)
+        self.assertTrue(ok, error)
+        self.assertEqual([call[1].get("msg_type") for call in self._messages()], [7])
+
+    def test_image_with_text_markdown_failure_does_not_split(self):
+        image = self.root / "a.png"
+        image.write_bytes(PNG)
+        self.store.create_batch(
+            batch="b1", send_at=0, groups=["g1"], text="配文",
+            image_path=str(image), image_mode="upload", at_all=False, operator="test",
+        )
+        row = self.store.due(time.time() + 1)[0]
+        self.http.fail = True
+        ok, error = self.service.send_one(row)
+        self.assertFalse(ok)
+        self.assertIn("图文消息发送失败", error)
+        self.assertEqual([call[1].get("msg_type") for call in self._messages()], [2])
+        self.assertEqual(
+            [call for call in self.http.calls if call[0].endswith("/files")], []
+        )
+        self.assertEqual(self.http.delete_calls, ["IMG1"])
 
     def test_card_sends_image_only(self):
         image = self.root / "card.png"

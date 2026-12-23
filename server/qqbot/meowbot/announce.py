@@ -32,6 +32,7 @@ API = "https://api.sgroup.qq.com"
 TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 AT_ALL = "<qqbot-at-everyone /> "
 MAX_IMAGE = 4 * 1024 * 1024
+MATERIAL_MAX = 10 * 1024 * 1024
 
 
 def _day_start() -> float:
@@ -341,11 +342,21 @@ class AnnouncementStore:
 
 
 class AnnouncementService:
-    def __init__(self, config, store: AnnouncementStore, settings=None, http=None):
+    def __init__(
+        self,
+        config,
+        store: AnnouncementStore,
+        settings=None,
+        http=None,
+        put=None,
+        delete=None,
+    ):
         self.config = config
         self.store = store
         self.settings = settings
         self._http = http or self._post_json
+        self._put = put or self._put_bytes
+        self._delete = delete or self._delete_material_request
         self._token = ""
         self._token_exp = 0.0
         self._token_lock = threading.Lock()
@@ -373,6 +384,35 @@ class AnnouncementService:
                 return exc.code, {"message": raw[:200]}
         except Exception as exc:
             return 0, {"message": str(exc)}
+
+    def _put_bytes(self, url: str, data: bytes, content_type: str) -> str:
+        """把图片二进制 PUT 到素材预签名地址，返回 ETag。"""
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": content_type},
+            method="PUT",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                if resp.status not in (200, 201, 204):
+                    body = resp.read().decode("utf-8", "ignore")[:200]
+                    raise RuntimeError(f"素材上传 PUT 失败：{resp.status} {body}")
+                return str(resp.headers.get("ETag") or "").strip().strip('"')
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "ignore")[:200]
+            raise RuntimeError(f"素材上传 PUT 失败：{exc.code} {body}") from exc
+        except Exception as exc:
+            raise RuntimeError(f"素材上传 PUT 失败：{exc}") from exc
+
+    def _delete_material_request(self, image_id: str) -> bool:
+        url = f"{API}/v2/media-images/{image_id}/delete"
+        req = urllib.request.Request(url, headers=self._headers(), method="DELETE")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return 200 <= resp.status < 300
+        except Exception:
+            return False
 
     def _access_token(self) -> str:
         now = time.time()
@@ -425,6 +465,71 @@ class AnnouncementService:
             raise RuntimeError(f"图片上传失败：{_err(data, code)}")
         return info
 
+    def upload_material(self, image_path: str) -> tuple[str, str]:
+        """上传 Markdown 图片素材，返回 (image_id, qqbot-media://...)。
+
+        主动群发图文同条走官方 qqbot-media 素材；发送后由调用方删除释放配额。
+        """
+        path = Path(image_path)
+        try:
+            blob = path.read_bytes()
+        except OSError as exc:
+            raise RuntimeError(f"图片读取失败：{exc}") from exc
+        if not blob:
+            raise RuntimeError("图片内容为空")
+        if len(blob) > MATERIAL_MAX:
+            raise RuntimeError("图片超过 10MB")
+        if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+            ext, content_type = ".png", "image/png"
+        elif blob.startswith(b"\xff\xd8\xff"):
+            ext, content_type = ".jpg", "image/jpeg"
+        else:
+            raise RuntimeError("图片只支持 PNG/JPG")
+        md5 = hashlib.md5(blob).hexdigest()
+        sha1 = hashlib.sha1(blob).hexdigest()
+        prepare_payload = {
+            "file_name": f"meow-announce{ext}",
+            "file_size": len(blob),
+            "content_type": content_type,
+            "md5": md5,
+            "sha1": sha1,
+        }
+        code, data = self._http(
+            f"{API}/v2/media-images/prepare", prepare_payload, self._headers()
+        )
+        upload_id = str((data or {}).get("upload_id") or "")
+        presigned_url = str((data or {}).get("presigned_url") or "")
+        if code != 200 or not upload_id or not presigned_url:
+            raise RuntimeError(f"图片素材上传失败：{_err(data, code)}")
+        etag = self._put(presigned_url, blob, content_type)
+        complete_md5 = (etag or md5).strip('"').lower()
+        if len(complete_md5) != 32:
+            complete_md5 = md5
+        code, data = self._http(
+            f"{API}/v2/media-images/complete",
+            {"upload_id": upload_id, "md5": complete_md5},
+            self._headers(),
+        )
+        image_id = str((data or {}).get("image_id") or "")
+        image_url = str((data or {}).get("url") or "")
+        if code != 200 or not image_url:
+            raise RuntimeError(f"图片素材上传失败：{_err(data, code)}")
+        return image_id, image_url
+
+    def delete_material(self, image_id: str) -> bool:
+        iid = str(image_id or "").strip()
+        if not iid:
+            return False
+        ok = False
+        try:
+            ok = bool(self._delete(iid))
+        except Exception as exc:
+            log.warning("回收素材失败 image_id=%s：%s", iid, exc)
+            return False
+        if not ok:
+            log.warning("回收素材失败 image_id=%s", iid)
+        return ok
+
     def send_text(
         self, group: str, content: str, mentions: list[str] | None = None
     ) -> tuple[bool, str]:
@@ -441,6 +546,21 @@ class AnnouncementService:
             payload = {"msg_type": 0, "content": content}
         code, data = self._http(
             f"{API}/v2/groups/{group}/messages", payload, self._headers()
+        )
+        if code == 200:
+            return True, ""
+        return False, _err(data, code)
+
+    @staticmethod
+    def _markdown_prefix(mentions: list[str] | None) -> str:
+        targets = _clean_mentions(mentions or [])
+        return "".join(f'<qqbot-at-user id="{m}" /> ' for m in targets)
+
+    def send_markdown(self, group: str, content: str) -> tuple[bool, str]:
+        code, data = self._http(
+            f"{API}/v2/groups/{group}/messages",
+            {"msg_type": 2, "markdown": {"content": content}},
+            self._headers(),
         )
         if code == 200:
             return True, ""
@@ -473,6 +593,23 @@ class AnnouncementService:
             return False, "内容为空"
         sent_any = False
         if image:
+            # 上传图片 + 配文：一条 markdown 同时展示正文和图片，不再拆成图片/文字两条消息。
+            if text and image_mode != "card":
+                try:
+                    image_id, media_url = self.upload_material(image)
+                except RuntimeError as exc:
+                    return False, str(exc)
+                prefix = self._markdown_prefix(mentions)
+                body = (AT_ALL if at_all else "") + text
+                content = f"{prefix}{body}\n\n![配图]({media_url})"
+                try:
+                    ok, error = self.send_markdown(group, content)
+                finally:
+                    if image_id:
+                        self.delete_material(image_id)
+                if not ok:
+                    return False, f"图文消息发送失败：{error}"
+                return True, ""
             try:
                 info = self.upload_image(group, image)
             except RuntimeError as exc:
