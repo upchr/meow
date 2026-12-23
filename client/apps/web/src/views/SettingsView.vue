@@ -10375,7 +10375,7 @@ onBeforeUnmount(() => {
             type="button"
             tabindex="0"
             class="set-btn"
-            title="按网盘分别登录：夸克扫码，其余粘贴 Cookie/Token 或账号密码"
+            title="按网盘分别登录：夸克 / UC / 百度 / 123 / 115 支持扫码，其余粘贴 Cookie/Token 或账号密码"
             @click="panLoginOpen = true"
           >
             登录网盘

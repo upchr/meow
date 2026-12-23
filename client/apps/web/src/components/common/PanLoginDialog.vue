@@ -1,16 +1,18 @@
 <script setup lang="ts">
 /**
- * 网盘登录弹层（PC / Web / iOS）。
+ * 网盘登录弹层（PC / Web / iOS / TV）。
  *
  * 背景：肥猫 jar 的网盘登录界面是 Android AlertDialog（配置中心里那些
  * 「设置XX Cookie / 设置XX Token / 设置XX账号密码」），JVM 宿主弹不出来，
  * 电脑端播放网盘资源只会报「未登录XX」。这里按同一套凭据契约做前端入口：
  *
- *   夸克  扫码（复刻 jar 的夸克开放接口）+ 粘贴 Cookie
- *   UC/百度  粘贴 Cookie
- *   阿里/迅雷/光鸭  粘贴 Token
- *   123   手机号 + 密码（后端直连登录接口换 Token）
- *   天翼  本端不支持（图形验证码），说明原因并给替代路径
+ *   夸克 / UC / 百度 / 123 / 115  后端扫码 + 后端轮询（不依赖浏览器回调）+ 粘贴兜底
+ *   123  额外保留手机号 + 密码
+ *   阿里/迅雷/光鸭/移动/天翼  粘贴 Token / Cookie
+ *
+ * 为什么所有扫码都走后端轮询：TV WebView 不能 window.open，NAS/Docker 也
+ * 没有本机浏览器回调，OAuth 授权页在这两类端根本走不通；后端拿状态、前端
+ * 只渲染二维码和显示轮询结果，PC/Web/TV/iOS 才能共用同一条链路。
  *
  * 三个照搬设置页弹层的约定（与 AboutDialog 相同，踩过的坑不再重复踩）：
  *  1. Teleport to body：否则被 sticky 顶栏盖住；
@@ -24,8 +26,10 @@ import {
   loginPanPassword,
   pollPanQr,
   savePanCookie,
+  type PanKind,
   type PanSiteStatus,
 } from '@/api/pan'
+import { currentShell } from '@/compat/shell'
 import { qrSvg } from '@/utils/qr'
 
 const props = defineProps<{
@@ -43,25 +47,47 @@ const emit = defineEmits<{
 
 const sites = ref<PanSiteStatus[]>([])
 const activeId = ref('')
+const method = ref<PanKind>('qr')
 const phase = ref<'idle' | 'loading' | 'ready' | 'expired' | 'error'>('idle')
-const qrImage = ref('')
+const qrHtml = ref('')
+const qrImageSrc = ref('')
+const qrImageKind = ref<'text' | 'image'>('text')
 const tip = ref('')
+const baseTip = ref('')
+const expiredMsg = ref('')
 const error = ref('')
 const token = ref('')
 const secondsLeft = ref(0)
 const manualCookie = ref('')
 const busy = ref(false)
-const qrPasteMode = ref(false)
 const passport = ref('')
 const password = ref('')
 const firstBtn = ref<HTMLElement>()
+const dialogEl = ref<HTMLElement>()
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
 let polling = false
+let pollEpoch = 0
 
 const active = computed(() => sites.value.find((s) => s.id === activeId.value) || null)
-const isQr = computed(() => active.value?.kind === 'qr')
+const methods = computed<PanKind[]>(() => {
+  const a = active.value
+  if (!a) return []
+  if (a.methods && a.methods.length) return a.methods
+  // 兼容没有 methods 的旧后端/旧单测：旧版 kind=qr 只有夸克，且一定带 Cookie 兜底
+  if (a.kind === 'qr') return ['qr', 'cookie']
+  return [a.kind]
+})
+const isQr = computed(() => method.value === 'qr')
+const canGoQr = computed(() => methods.value.includes('qr'))
+const pastePlaceholder = computed(() => {
+  if (method.value !== 'cookie') return '粘贴 Token 或 JSON'
+  if (activeId.value === 'pan115') return 'UID=...; CID=...; SEID=...'
+  if (activeId.value === 'uc') return '__puus=...'
+  if (activeId.value === 'quark') return '__pus=...; __puus=...'
+  return 'BDUSS=...; STOKEN=...'
+})
 
 /** 网盘首字徽标：不依赖图片资源，TV/老内核也能稳定显示。 */
 const PAN_BADGES: Record<string, string> = {
@@ -70,6 +96,8 @@ const PAN_BADGES: Record<string, string> = {
   baidu: '百',
   ali: '阿',
   cloud123: '123',
+  pan115: '115',
+  mobile139: '139',
   xunlei: '迅',
   guangya: '光',
   cloud189: '天',
@@ -78,12 +106,36 @@ function panBadge(id: string): string {
   return PAN_BADGES[id] || id.slice(0, 1).toUpperCase()
 }
 
+function methodLabel(m: PanKind): string {
+  if (m === 'qr') return '扫码登录'
+  if (m === 'cookie') return '手动粘贴 Cookie'
+  if (m === 'token') return '粘贴 Token / JSON'
+  if (m === 'password') return '手机号 + 密码'
+  return '不支持'
+}
+
 function stopTimers(): void {
   if (pollTimer) clearInterval(pollTimer)
   if (countdownTimer) clearInterval(countdownTimer)
   pollTimer = null
   countdownTimer = null
   polling = false
+  pollEpoch += 1
+}
+
+function focusEl(el: Element | null): void {
+  if (!el) return
+  void nextTick(() => {
+    const w = window as unknown as {
+      __meowTvNav?: unknown
+      __meowTvFocus?: (t: Element, pin?: boolean) => boolean
+    }
+    if (typeof w.__meowTvNav === 'function' && typeof w.__meowTvFocus === 'function') {
+      w.__meowTvFocus(el, true)
+    } else if (el instanceof HTMLElement) {
+      el.focus()
+    }
+  })
 }
 
 function focusFirst(): void {
@@ -102,55 +154,90 @@ function focusFirst(): void {
   })
 }
 
-function startCountdown(): void {
-  secondsLeft.value = 4 * 60
+/**
+ * 切盘/切方式时如果用户原来的焦点元素被 Vue 移除了（例如二维码下方的
+ * 「手动粘贴 Cookie」入口），不要让 TV 焦点掉到 body，落回当前方式按钮。
+ */
+function keepFocusInDialog(): void {
+  void nextTick(() => {
+    const root = dialogEl.value
+    if (!root) return
+    const ae = document.activeElement
+    if (ae && root.contains(ae)) return
+    const target = root.querySelector<HTMLElement>('[data-method-active="true"]')
+      || root.querySelector<HTMLElement>('button:not([disabled]), textarea, input')
+    focusEl(target)
+  })
+}
+
+function startCountdown(totalSeconds = 240): void {
+  // 后端给的是秒；限制在 30s~10min，防止异常值让用户一直等
+  secondsLeft.value = Math.max(30, Math.min(totalSeconds || 240, 600))
   countdownTimer = setInterval(() => {
     secondsLeft.value = Math.max(0, secondsLeft.value - 1)
     if (secondsLeft.value <= 0) {
       stopTimers()
+      expiredMsg.value = '二维码已过期，请重新获取'
       phase.value = 'expired'
     }
   }, 1000)
 }
 
 function startPoll(site: string, qrToken: string): void {
+  const myEpoch = pollEpoch
   pollTimer = setInterval(async () => {
-    if (polling) return
+    if (polling || myEpoch !== pollEpoch) return
     polling = true
     try {
       const r = await pollPanQr(site, qrToken)
+      if (myEpoch !== pollEpoch) return
       if (r.state === 'success') {
         stopTimers()
         emit('success')
         emit('close')
-      } else if (r.state === 'expired') {
+      } else if (r.state === 'scanned') {
+        tip.value = '已扫码，请在手机上确认登录'
+      } else if (r.state === 'expired' || r.state === 'canceled') {
         stopTimers()
+        expiredMsg.value = r.msg || (r.state === 'canceled' ? '已取消登录，请重新扫码' : '二维码已过期，请重新获取')
         phase.value = 'expired'
       }
     } catch {
       // 单次轮询失败不打断：偶发网络抖动不该让二维码立即作废
     } finally {
-      polling = false
+      if (myEpoch === pollEpoch) polling = false
     }
   }, 1500)
 }
 
 async function refreshQr(): Promise<void> {
-  if (!isQr.value) return
+  if (!isQr.value || !active.value) return
   stopTimers()
   phase.value = 'loading'
   error.value = ''
-  qrImage.value = ''
+  expiredMsg.value = ''
+  qrHtml.value = ''
+  qrImageSrc.value = ''
   const site = activeId.value
   try {
-    const r = await createPanQr(site)
+    const r = await createPanQr(site, currentShell())
+    // 用户可能在请求过程中切盘/切方式/关弹层，别把旧二维码写回界面
+    if (method.value !== 'qr' || activeId.value !== site) return
     token.value = r.token
-    qrImage.value = qrSvg(r.qr, 240)
-    tip.value = r.tip || '用手机扫码登录'
+    const asImage = r.qrType === 'image' || /^data:image\//.test(r.qr)
+    qrImageKind.value = asImage ? 'image' : 'text'
+    if (asImage) {
+      qrImageSrc.value = r.qr
+    } else {
+      qrHtml.value = qrSvg(r.qr, 240)
+    }
+    baseTip.value = r.tip || '用手机扫码登录'
+    tip.value = baseTip.value
     phase.value = 'ready'
-    startCountdown()
+    startCountdown(r.expiresIn || 240)
     startPoll(site, r.token)
   } catch (e) {
+    if (method.value !== 'qr' || activeId.value !== site) return
     phase.value = 'error'
     error.value = e instanceof Error ? e.message : String(e)
   }
@@ -164,11 +251,28 @@ async function selectSite(id: string): Promise<void> {
   passport.value = ''
   password.value = ''
   error.value = ''
-  qrImage.value = ''
+  expiredMsg.value = ''
+  qrHtml.value = ''
+  qrImageSrc.value = ''
+  tip.value = ''
+  baseTip.value = ''
   phase.value = 'idle'
-  qrPasteMode.value = false
-  if (isQr.value) await refreshQr()
-  focusFirst()
+  method.value = methods.value[0] || 'qr'
+  if (method.value === 'qr') await refreshQr()
+  keepFocusInDialog()
+}
+
+async function switchMethod(m: PanKind): Promise<void> {
+  if (m === method.value) return
+  stopTimers()
+  method.value = m
+  error.value = ''
+  expiredMsg.value = ''
+  qrHtml.value = ''
+  qrImageSrc.value = ''
+  phase.value = 'idle'
+  if (m === 'qr') await refreshQr()
+  keepFocusInDialog()
 }
 
 async function saveCredential(): Promise<void> {
@@ -260,6 +364,8 @@ watch(
       ? props.site
       : (sites.value.find((s) => s.kind !== 'unsupported') || sites.value[0])?.id || 'quark'
     await selectSite(want)
+    // 仅首次打开主动把焦点放进弹层（关闭按钮）；之后切盘/切方式保持用户当前焦点
+    focusFirst()
   },
   // immediate：调用方有可能直接以 open=true 挂载（比如诊断页深链），
   // 少了它列表会一直是空的
@@ -283,6 +389,7 @@ onBeforeUnmount(() => {
       @click.self="close"
     >
       <div
+        ref="dialogEl"
         class="glass-dialog flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line-hover"
       >
         <div class="flex shrink-0 items-center gap-3 border-b border-line px-4 py-3">
@@ -366,13 +473,40 @@ onBeforeUnmount(() => {
               </div>
               <p class="mb-3 text-[11px] leading-relaxed text-ink-3">{{ active.hint }}</p>
 
+              <!-- 登录方式切换（例如 123：扫码 / 密码 / Token JSON；夸克：扫码 / Cookie） -->
+              <div v-if="methods.length > 1" class="mb-3 flex flex-wrap gap-1.5">
+                <button
+                  v-for="m in methods"
+                  :key="m"
+                  type="button"
+                  data-method-tab
+                  :data-method-active="m === method ? 'true' : 'false'"
+                  class="shrink-0 whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] transition"
+                  :class="
+                    m === method
+                      ? 'border-accent/40 bg-accent/15 text-accent'
+                      : 'border-line bg-field/40 text-ink-2 hover:bg-card-hover hover:text-ink'
+                  "
+                  @click="switchMethod(m)"
+                >
+                  {{ methodLabel(m) }}
+                </button>
+              </div>
+
               <!-- 扫码 -->
-              <div v-if="isQr && !qrPasteMode" class="flex flex-col items-center">
+              <div v-if="isQr" class="flex flex-col items-center">
                 <div
                   v-if="phase === 'ready'"
                   class="flex h-[240px] w-[240px] items-center justify-center rounded-lg bg-white p-2"
-                  v-html="qrImage"
-                ></div>
+                >
+                  <img
+                    v-if="qrImageKind === 'image'"
+                    :src="qrImageSrc"
+                    alt="登录二维码"
+                    class="h-full w-full object-contain"
+                  />
+                  <div v-else class="h-full w-full" v-html="qrHtml"></div>
+                </div>
                 <div
                   v-else-if="phase === 'loading'"
                   class="flex h-[240px] w-[240px] flex-col items-center justify-center gap-2 rounded-lg border border-line bg-field/40 text-xs text-ink-3"
@@ -384,7 +518,7 @@ onBeforeUnmount(() => {
                   v-else
                   class="flex h-[240px] w-[240px] flex-col items-center justify-center gap-2 rounded-lg border border-line bg-field/40 px-4 text-center text-xs text-ink-3"
                 >
-                  <span>{{ phase === 'expired' ? '二维码已过期' : '二维码申请失败' }}</span>
+                  <span>{{ phase === 'expired' ? (expiredMsg || '二维码已过期') : '二维码申请失败' }}</span>
                   <span v-if="error" class="text-[11px] text-ink-4">{{ error }}</span>
                 </div>
 
@@ -401,16 +535,17 @@ onBeforeUnmount(() => {
                   {{ phase === 'expired' ? '刷新二维码' : '重新获取' }}
                 </button>
                 <button
+                  v-if="methods.includes('cookie')"
                   type="button"
                   class="mt-2 text-[11px] text-ink-3 underline decoration-dotted transition hover:text-ink"
-                  @click="qrPasteMode = true"
+                  @click="switchMethod('cookie')"
                 >
                   扫码不方便？手动粘贴 Cookie
                 </button>
               </div>
 
               <!-- 账号密码（123） -->
-              <div v-else-if="active.kind === 'password'" class="space-y-2">
+              <div v-else-if="method === 'password'" class="space-y-2">
                 <input
                   v-model="passport"
                   type="tel"
@@ -441,19 +576,19 @@ onBeforeUnmount(() => {
 
               <!-- 不支持 -->
               <div
-                v-else-if="active.kind === 'unsupported'"
+                v-else-if="method === 'unsupported'"
                 class="rounded-md border border-line bg-field/40 px-3 py-2 text-[11px] text-ink-3"
               >
                 这个网盘本端登录做不了（要图形验证码）。在 Android/TV 端登录过一次后，把数据目录里对应的凭据文件拷到这台机器同样的位置即可复用。
               </div>
 
               <!-- 粘贴 Cookie / Token -->
-              <div v-else-if="active.kind === 'cookie' || active.kind === 'token' || isQr" class="space-y-2">
+              <div v-else-if="method === 'cookie' || method === 'token'" class="space-y-2">
                 <textarea
                   v-model="manualCookie"
                   rows="4"
                   spellcheck="false"
-                  :placeholder="active.kind === 'cookie' ? 'BDUSS=...; STOKEN=...' : '粘贴 Token 或 JSON'"
+                  :placeholder="pastePlaceholder"
                   class="w-full resize-y rounded-md border border-line bg-field px-2.5 py-2 font-mono text-[11px] text-ink outline-none transition focus:border-accent"
                 ></textarea>
                 <div class="flex flex-wrap items-center gap-2">
@@ -466,10 +601,10 @@ onBeforeUnmount(() => {
                     {{ busy ? '保存中…' : '保存' }}
                   </button>
                   <button
-                    v-if="isQr"
+                    v-if="canGoQr"
                     type="button"
                     class="shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
-                    @click="qrPasteMode = false"
+                    @click="switchMethod('qr')"
                   >
                     回到扫码
                   </button>

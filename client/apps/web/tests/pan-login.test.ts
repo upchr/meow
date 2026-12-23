@@ -64,6 +64,7 @@ describe('网盘扫码登录：前端弹层与播放页联动', () => {
   it('弹层自己取二维码并轮询，不把二维码逻辑散在页面里', () => {
     const src = read(DIALOG)
     expect(src).toContain('createPanQr')
+    expect(src).toContain('createPanQr(site, currentShell())')
     expect(src).toContain('pollPanQr')
     // 轮询间隔必须 < 服务端 5 分钟有效期，且不能每帧都打
     expect(src).toMatch(/setInterval\(async \(\) => \{[\s\S]*?\}, 1500\)/)
@@ -174,5 +175,83 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
     await qrW.vm.$nextTick()
     expect(document.querySelector('textarea')).not.toBeNull()
     qrW.unmount()
+  })
+})
+
+/*
+ * 多登录方式与新扫码状态的渲染契约：methods 优先于旧 kind；百度二维码是
+ * data:image 图片而不是文本；后端报 scanned 时提示用户去手机确认。
+ */
+const STATUS_MULTI = vi.hoisted(() => ({
+  ok: true,
+  sites: [
+    { id: 'baidu', name: '百度网盘', kind: 'qr', methods: ['qr', 'cookie'], hint: '扫码或 Cookie', loggedIn: false },
+    { id: 'cloud123', name: '123 云盘', kind: 'qr', methods: ['qr', 'password', 'token'], hint: '扫码 / 密码 / Token', loggedIn: false },
+  ],
+}))
+
+function stubFetchMulti(pollState = 'pending'): void {
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = String(input)
+    const json = (body: unknown) => ({
+      ok: true,
+      status: 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    })
+    if (url.includes('/api/pan/status')) return json(STATUS_MULTI)
+    if (url.includes('/api/pan/qrcode/poll')) return json({ ok: true, state: pollState })
+    if (url.includes('/api/pan/qrcode')) {
+      return json({
+        ok: true,
+        site: url.includes('baidu') ? 'baidu' : 'cloud123',
+        token: 'tk2',
+        qr: 'data:image/png;base64,iVBORw0KGgo=',
+        qrType: 'image',
+        tip: '用手机扫',
+      })
+    }
+    return json({ ok: true })
+  }) as unknown as typeof fetch
+}
+
+describe('网盘登录弹层：多方式切换与扫码状态', async () => {
+  const { mount } = await import('@vue/test-utils')
+  const Dialog = (await import('../src/components/common/PanLoginDialog.vue')).default
+
+  async function openWith(site: string, pollState = 'pending') {
+    stubFetchMulti(pollState)
+    const w = mount(Dialog, { props: { open: true, site } })
+    await new Promise((r) => setTimeout(r, 20))
+    await w.vm.$nextTick()
+    return w
+  }
+
+  it('123 按 methods 显示三个方式并能切到手机号密码', async () => {
+    const w = await openWith('cloud123')
+    const tabs = Array.from(document.querySelectorAll('button')).map((b) => b.textContent || '')
+    expect(tabs.some((t) => t.includes('扫码登录'))).toBe(true)
+    expect(tabs.some((t) => t.includes('手机号 + 密码'))).toBe(true)
+    expect(tabs.some((t) => t.includes('粘贴 Token / JSON'))).toBe(true)
+    expect(document.querySelector('img[alt="登录二维码"]')).not.toBeNull()
+    const pwd = Array.from(document.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').includes('手机号 + 密码'),
+    ) as HTMLButtonElement
+    pwd.click()
+    await w.vm.$nextTick()
+    expect(document.querySelector('input[type="tel"]')).not.toBeNull()
+    expect(document.querySelector('input[type="password"]')).not.toBeNull()
+    w.unmount()
+  })
+
+  it('百度二维码用 img 渲染 data URL，scanned 时提示手机确认', async () => {
+    const w = await openWith('baidu', 'scanned')
+    const img = document.querySelector('img[alt="登录二维码"]') as HTMLImageElement | null
+    expect(img).not.toBeNull()
+    expect(img!.getAttribute('src')).toContain('data:image/png;base64,')
+    await new Promise((r) => setTimeout(r, 1600))
+    await w.vm.$nextTick()
+    expect(document.body.textContent || '').toContain('已扫码，请在手机上确认登录')
+    w.unmount()
   })
 })

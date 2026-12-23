@@ -6,8 +6,9 @@ import { apiBase } from './index'
  * 后端把凭据写成肥猫 jar 认的那几个文件（jar 的"未登录"判定就是看文件在不在），
  * 所以这里只需要：列状态、扫码/粘贴/账号密码三种登录方式、登出。
  *
- * 夸克是唯一有扫码链路的（jar 里那套夸克开放接口可复刻）；其余网盘在 jar 里
- * 本来就是「设置 Cookie / 设置 Token / 账号密码」，这里提供同等入口。
+ * 扫码登录（夸克 / UC / 百度 / 123 / 115）全部由后端申请二维码并轮询状态，
+ * 不依赖浏览器回调，因此 PC、Web/Docker、TV、iOS 共用同一条链路；其余网盘
+ * 按 jar 原有方式提供 Cookie / Token / 账号密码入口。
  */
 
 /** 本端支持的登录方式：qr=扫码，cookie=粘贴 Cookie，token=粘贴 Token，password=账号密码。 */
@@ -16,7 +17,10 @@ export type PanKind = 'qr' | 'cookie' | 'token' | 'password' | 'unsupported'
 export interface PanSiteStatus {
   id: string
   name: string
+  /** 主登录方式（旧字段，兼容旧前端） */
   kind: PanKind
+  /** 本端支持的登录方式，主方式排第一（qr / cookie / token / password） */
+  methods?: PanKind[]
   /** 去哪拿凭据的一句话说明（后端给，避免前后端两套说法） */
   hint: string
   loggedIn: boolean
@@ -25,9 +29,14 @@ export interface PanSiteStatus {
 export interface PanQr {
   ok: boolean
   site: string
+  /** 本端一次性轮询 token，不是第三方 token */
   token: string
+  /** text=二维码内容，交给前端渲染 SVG；image=后端已取好的图片 data URL */
   qr: string
+  qrType?: 'text' | 'image'
   tip: string
+  /** 二维码有效期（秒），后端给，前端倒计时按它走 */
+  expiresIn?: number
 }
 
 /**
@@ -53,18 +62,25 @@ export function fetchPanStatus(): Promise<{ ok: boolean; sites: PanSiteStatus[] 
   return req('/api/pan/status')
 }
 
-/** 申请一张二维码（仅夸克）。token 是轮询凭据，qr 是二维码内容。 */
-export function createPanQr(site = 'quark'): Promise<PanQr> {
+/**
+ * 申请一张二维码。shell 用来让后端按端选设备绑定：
+ * TV 壳 115 绑定 TV 端，其余壳绑定微信小程序端，避免挤掉用户的手机/网页会话。
+ */
+export function createPanQr(site = 'quark', shell = 'web'): Promise<PanQr> {
   return req('/api/pan/qrcode', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ site }),
+    body: JSON.stringify({ site, shell }),
   })
 }
 
-export type PanPollState = 'pending' | 'success' | 'expired'
+/** scanned：已扫码但还没点确认（123 / 115 / 百度可返回这个中间态）。 */
+export type PanPollState = 'pending' | 'scanned' | 'success' | 'expired' | 'canceled'
 
-export function pollPanQr(site: string, token: string): Promise<{ ok: boolean; state: PanPollState }> {
+export function pollPanQr(
+  site: string,
+  token: string,
+): Promise<{ ok: boolean; state: PanPollState; msg?: string }> {
   const q = new URLSearchParams({ site, token })
   return req(`/api/pan/qrcode/poll?${q}`)
 }

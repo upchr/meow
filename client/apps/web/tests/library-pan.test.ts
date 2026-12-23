@@ -122,7 +122,7 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(pan).toContain('qjson(')
     expect(pan).toContain('ensureCookieFresh(lib)')
     expect(pan).toContain('/file/v2/play/project')
-    expect(panRoutes).toContain('"__pus".equals(name) && !"__puus".equals(name)')
+    expect(panRoutes).toContain('pickCookies(resp, "__pus", "__puus")')
   })
 })
 
