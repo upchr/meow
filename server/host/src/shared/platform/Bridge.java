@@ -147,24 +147,18 @@ public final class Bridge {
     }
 
     /**
-     * 配置导入完成的回调（平台侧同步自己的表）。
+     * 配置导入完成的回调（平台侧刷新执行投影）。
      *
-     * <p><b>为什么需要</b>：TV 端有**两套站点表**——
-     * <ul>
-     *   <li>网关的 {@code config.sites.json}（{@code ApiServer} 读，管 drpy/CMS/jar 全部站）</li>
-     *   <li>端上的 {@code LocalSites}（SharedPreferences，只管"能执行"的 csp_+jar 子集）</li>
-     * </ul>
-     * {@code /api/config/import} 原来只写前者，结果设置页里"导入成功 37 站"，
-     * 但 jar 站一个都调不通（{@code ClassNotFoundException}）——用户完全看不出为什么。
-     * 反向的 {@code meowTv.importLocalConfig} 又只写后者。两边各写一半。
-     *
-     * <p>这里让"网关导入"成为唯一入口，平台侧只负责被通知后补自己的那份。
+     * <p><b>单一真源</b>：{@code config.sites.json} 是唯一权威配置；TV 端的
+     * {@code LocalSites} 只是从这份配置解析出来的「可本地执行」投影（不再单独
+     * 维护第二份持久化表）。{@code /api/config/import} 写盘并重建 ApiServer
+     * 站点表后，通过这个钩子让端上投影从同一份配置重新生成。
      */
     public interface ConfigImportHook {
         /**
-         * @param rawConfigJson 本次导入的配置原文（已解析成功的 JSON 文本）
+         * @param rawConfigJson 本次导入/恢复后的权威配置 JSON 文本
          * @param configBase    配置地址，用于把 {@code ./jar/x.jar} 这类相对路径补全
-         * @param replace       true = 替换模式（平台侧要先清掉旧表）
+         * @param replace       true = 替换模式（平台侧整表替换投影）
          */
         void onImported(String rawConfigJson, String configBase, boolean replace);
     }

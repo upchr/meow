@@ -168,44 +168,43 @@ jar 地址自动变成 `http://10.0.2.2:9979/spider-latest.jar;md5;…`——不
 
 ## 三、自研壳的配置消费路径
 
-### 3.1 两套站点表，各管一半
+### 3.1 单一真源 + 端上执行投影
 
 | 表 | 存哪 | 管什么 | 谁读 |
 |---|---|---|---|
-| 网关表 `gateway/config.sites.json` | `filesDir/gateway/` | drpy / CMS / jar 全部站点 | 内嵌 ApiServer 的 `loadConfigSites()` |
-| 端上表 `LocalSites` | SharedPreferences `meow_tv_sites` | **只收 `api` 是 `csp_` 且配了 jar** 的子集（本地 dex 能执行的） | `LocalSpiderHost` |
+| 权威配置 `gateway/config.sites.json` | `filesDir/gateway/` | sites / parses / lives / hosts / doh 等全部配置 | 内嵌 `ApiServer` + `LocalSites` 投影 |
+| 端上投影 `LocalSites`（内存） | 从权威配置生成，不单独落盘真源 | 只收 `csp_+jar` / `.js` 子集 + `_bundledSites` | `LocalSpiderHost` |
 
-为什么端上要单独一份：后端在别的机器上（甚至不存在），它的站点表 TV 读不到；
-端上执行是 TV 独有能力，能执行的子集必须端上维护（`LocalSites.java:19-30`）。
+旧版本 SharedPreferences `meow_tv_sites` 里的 `sites` / `config_raw` 仅作一次性升级迁移，
+`LocalSites.ensureConfigFile()` 迁移成功后清掉旧 key；不再维护第二份持久化站点表。
 
 ### 3.2 消费路径总览
 
 ```
 一份 CatVod 配置（后端 /config.json 或外部地址）
-  ├─ 网关侧：POST /api/config/import → 写 gateway/config.sites.json
-  │     └─ Bridge.notifyConfigImported → 壳侧同步端上表 + LocalSpiderHost.clear
-  ├─ 端上侧：meowTv.importLocalConfig → LocalSites.importFrom（只收 csp_+jar）
-  │     └─ syncGatewayConfig 反向并进网关表
+  ├─ 网关导入：POST /api/config/import → 原子写 config.sites.json → rebuildSites()
+  │     └─ Bridge.notifyConfigImported → LocalSites.applyConfigProjection（同一份配置投影）
+  ├─ 端上导入：meowTv.importLocalConfig → LocalSites.importConfig（事务写盘）
+  │     └─ 网关运行中 → GatewayServer.reloadOrStart（进程内热刷新，不关监听）
+  │        网关未运行 → 正常启动
   ├─ LocalDns.apply：hosts/doh 立即生效（spider 首个请求可能紧跟导入）
   └─ 站点调用：/api/{key}/{action} → ApiServer → LocalSpiderHost.spider()
         → prepare(jar) → DexClassLoader → com.github.catvod.spider.<cls>
 ```
 
-### 3.3 导入必须收敛到两边
+### 3.3 两个导入入口共用同一份真源
 
-两个入口、两个方向，缺一半就是"导入成功但站点空 / 站点在但一调 ClassNotFound"：
-
-- **网关导入**（`POST /api/config/import`）：ApiServer 写网关表后调
-  `Bridge.notifyConfigImported`（`ApiServer.java`，grep `notifyConfigImported`）→ 壳侧钩子
-  （`GatewayServer.startInProcess` 里注册）→ `LocalSites.importFrom` +
-  **`LocalSpiderHost.clear`**（jar 地址可能换了，不清就是"导入成功但跑的还是旧实现"，
-  且同类对象在 ART 非移动区再叠一份）。替换模式先 `clearAll`
-- **端上导入**（`meowTv.importLocalConfig`）：`LocalSites.syncGatewayConfig`
-  反向并进网关表（按 key 合并、同 key 以新导入为准、其余表不动）
+- **网关导入**（`POST /api/config/import`）：ApiServer 原子写 `config.sites.json` → `rebuildSites()`
+  → `Bridge.notifyConfigImported` → 壳侧钩子调用 `LocalSites.applyConfigProjection` 重建端上投影
+  （清旧 loader、失效类缓存、重建 `SITE_JAR`）
+- **端上导入**（`meowTv.importLocalConfig`）：`LocalSites.importConfig` 解析校验 → 备份 +
+  临时文件原子替换 `config.sites.json` → 重建投影；网关已在运行则走 `GatewayServer.reloadInProcess`
+  热刷新（不停止监听），失败恢复旧配置原文并重投影
+- 替换导入整表替换 `sites`，不再只增不减；`_bundledSites` 存内置兜底站，同样由配置投影
 
 ### 3.4 jar 字段的读取顺序
 
-`LocalSites.importFrom`（`LocalSites.java:120-202`）：
+`LocalSites.parseSitesInto`：
 
 - **顶层** jar：先 `spider` 再 `jar`。踩过：只读 `jar` 时，拿肥猫真实配置实测
   **0/38 全跳过**（每站被判"没有 jar"）；CatVod 标准顶层字段叫 `spider`，
@@ -320,8 +319,8 @@ ClassNotFound，且不报错、只是空。parser 类（`/api/parse` 的 type 2/
 2. 定数据目录 `filesDir/gateway` 并设 `--data-dir`（**必须在第一次碰 ApiServer 之前**，
    它的静态初始化会读）
 3. 装 Bridge 钩子（Context / Logger / ClassLoader / ConfigImport / DanmakuHost）
-4. `syncConfigFile`（SharedPreferences 端上表 → `gateway/config.sites.json` 落盘）
-5. `LocalDns.applyStored` → `LocalSites.load` → `LocalSpiderHost.seedInitNow`
+4. `LocalSites.ensureConfigFile`（确保唯一真源存在；老版本 SharedPreferences 数据一次性迁移）
+5. `LocalSites.load`（从 config.sites.json 重建执行投影）→ `LocalDns.applyStored` → `LocalSpiderHost.seedInitNow`
 6. 反射 `ApiServer.boot()`（ApiServer 在默认包，具名包不能 import，只能反射；
    顺带把静态初始化推迟到 data-dir 设好之后）→ `listen("127.0.0.1", 9978, 24)`
 
@@ -344,8 +343,11 @@ ClassNotFound，且不报错、只是空。parser 类（`/api/parse` 的 type 2/
   冷启动只要几秒，45/120s 纯属惩罚用户）。跨进程唯一通道
   就是网关自己的 HTTP，探活判据用"127.0.0.1:9978 能连上"，不能用静态标记
 - `isolateMode()`：32 位默认 true，`setprop debug.meow.iso 1/0` 强制切换
-- 导入配置后必须 `GatewayServer.restart`（旧 loader / 旧站点表会一直生效）；
-  进程内 `start()` 看到 `started` 直接 return——踩过"提示已重启实际什么都没重启"
+- 导入配置后走 `GatewayServer.reloadOrStart`：网关运行中做进程内热刷新（不停止监听），
+  未运行才正常启动；32 位隔离模式发送 `GatewayService.ACTION_RELOAD` 在 `:spider` 内
+  调用 `GatewayServer.reloadInProcess` 并轮询 `/api/health` 的 `reload.seq`
+- 显式重启路径仍保留 `GatewayServer.restart()` / `GatewayService.ACTION_RESTART`，
+  但配置导入不再使用它
 
 ### 5.3 32 位 ART 缺陷与缓解清单
 
@@ -676,7 +678,7 @@ apksigner verify --print-certs <apk> | head -3
 |---|---|---|
 | 配置名生效但站点全空 | jar 拉不到 / `spider` 字段无效 | 浏览器访问 jar URL；确认 md5 与文件一致 |
 | jar 更新了 TV 还是老版本 | config 里 md5 没跟着 jar 更新 | jar 换了 md5 缓存会失效重算（2.2）；自备源要自己同步 |
-| 站点在但一调就 ClassNotFound | 端上表还是旧的（导入没收敛） | 走 `/api/config/import` 或确认 ConfigImportHook 生效；导入后要 `GatewayServer.restart` |
+| 站点在但一调就 ClassNotFound | 端上投影还是旧的/没同步 | 走 `/api/config/import` 或确认 ConfigImportHook 生效；端上导入走 `GatewayServer.reloadOrStart` 热刷新 |
 | 内置站点报"jar 下载失败: /data/…" | 本地路径被当 URL 下载 | 已修（4.4）；自接导入路径时注意 file:/绝对路径分支 |
 | 所有站点"实例化失败 NullPointerException" | jar 的 `Init` 没被 seed | 确认 `seedInitNow` 在网关启动时执行（4.3） |
 | `parse=1` 的源播不了 | 设备 WebView 缺失/受限 | 换有 WebView 的设备，或该源无解 |

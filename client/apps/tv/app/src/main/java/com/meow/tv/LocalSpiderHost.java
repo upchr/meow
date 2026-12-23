@@ -62,7 +62,7 @@ public final class LocalSpiderHost {
      * 站点类名 → {jarUrl, md5}：多包追加后按站点所属包取 loader。
      *
      * <p>没有这张表时 {@link #loadClassFromJars} 是全局先命中，两个包有同名类
-     * 会用错实现。由 {@code LocalSites.importFrom} 在导入时登记。
+     * 会用错实现。由 {@code LocalSites} 从 config.sites.json 投影时登记。
      */
     private static final Map<String, String[]> SITE_JAR = new ConcurrentHashMap<>();
     /*

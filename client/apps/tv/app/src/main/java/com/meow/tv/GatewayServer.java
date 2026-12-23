@@ -30,8 +30,8 @@ import platform.HttpServer;
  * </ul>
  *
  * <p><b>数据目录</b>：把 {@code --data-dir} 指到 {@code filesDir/gateway}，
- * {@code config.sites.json} 由 {@link #syncConfigFile(Context)} 从 SharedPreferences
- * 落盘——后端 {@code loadConfigSites()} 是直接读那个文件的，不这么做它看到的永远是空表。
+ * {@code config.sites.json} 是端上/网关共用的唯一权威配置；TV 的本地执行表
+ * 由 {@link LocalSites} 从这份配置投影生成，不再另存 SharedPreferences 真源。
  */
 public final class GatewayServer {
 
@@ -892,6 +892,8 @@ public final class GatewayServer {
             }
         });
 
+        // 先确认唯一真源存在（老版本 SharedPreferences 数据在这里一次性迁移），
+        // 投影与 DNS/站点表都从同一份 config.sites.json 生成。
         syncConfigFile(appCtx);
         ensureDanmakuApi(appCtx);
         // 内置 JS 运行时要在 ApiServer 起来之前把 jsRuntime 写进 policy：
@@ -906,15 +908,12 @@ public final class GatewayServer {
         // Python 运行时（若装了模块）：它起来后会把 jsRuntime 覆盖成自己的端口，
         // 因为一个 pyrt 就能同时服务 .py（本地）与 .js（转发给上面那个 QuickJS）。
         startPythonRuntime(appCtx);
-        // OkHttp.dns() 是静态单例，进程重启后回到"只有系统 DNS"。
-        // 这里按存下来的原始配置重放一次 hosts/doh（见 LocalDns 的实测数据：
-        // 缺了它那 5 个站在污染网络下永远搜不到）。
-        LocalDns.applyStored(appCtx);
-
         try {
-            // 站点表来自 SharedPreferences（不是 config.sites.json 的 sites 表，
-            // 那份是原始配置；这里要的是"能执行"的过滤后子集，带 jar 绝对路径）
+            // 站点投影来自唯一真源 config.sites.json（只过滤出端上可执行子集）
             LocalSites.load(appCtx);
+            // OkHttp.dns() 是静态单例，进程重启后回到"只有系统 DNS"。
+            // 按同一份配置重放一次 hosts/doh（缺失会自动用内置 DoH）。
+            LocalDns.applyStored(appCtx);
             // 预先把 Application 塞进 jar 的 Init 单例。
             // 不等第一个请求：jar 里 WangPan 这类站点的 <clinit> 会在自己的线程池里
             // 读 Init.context()，为 null 时抛 NPE 直接杀进程（实测整 App 退出）。
@@ -1835,26 +1834,13 @@ public final class GatewayServer {
     }
 
     /**
-     * 保证网关数据目录里有一份 config.sites.json（没有就建空壳）。
+     * 确保网关数据目录里有一份 config.sites.json（唯一真源）。
      *
-     * <p>单一真源后配置由 {@link LocalSites#importConfig} / ApiServer 导入原子写入；
-     * 这里不再从旧的 SharedPreferences {@code config_raw} 覆盖新文件（老版本残留的
-     * 旧原文长度不同时会把刚导入的新配置冲掉）。空壳即可让 ApiServer 按空表启动，
-     * 站点投影仍由 LocalSites 从同一份配置文件生成。
+     * <p>全新安装写空壳；老版本只有 SharedPreferences 数据时由 LocalSites 一次性迁移并清旧 key。
      */
     static void syncConfigFile(Context ctx) {
         try {
-            File target = new File(new File(ctx.getFilesDir(), "gateway"), "config.sites.json");
-            if (target.isFile() && target.length() > 0) return;
-            // 极老安装没有 config.sites.json 但有 config_raw：只在这里一次性迁移
-            String raw = ctx.getSharedPreferences("meow_tv_sites", Context.MODE_PRIVATE)
-                    .getString("config_raw", "");
-            File dir = target.getParentFile();
-            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return;
-            String content = raw != null && !raw.trim().isEmpty() ? raw : "{}";
-            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target)) {
-                fos.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            }
+            LocalSites.ensureConfigFile(ctx);
         } catch (Throwable t) {
             android.util.Log.w(TAG, "syncConfigFile failed", t);
         }

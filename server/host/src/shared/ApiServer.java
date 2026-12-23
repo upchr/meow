@@ -20429,7 +20429,7 @@ public class ApiServer {
      * 写成 3 会让 TV 端按 csp_ 类名去 jar 里找类，直接找不到而整站消失。
      * ext 原样透传——它可能是字符串也可能是对象，转成 String 会破坏 {@code {"json":...}} 这类结构。
      *
-     * <p><b>为什么要补 jar 字段</b>：我们自己的 TV 端（LocalSites.importFrom）只收
+     * <p><b>为什么要补 jar 字段</b>：我们自己的 TV 端（LocalSites 投影）只收
      * "api 是 csp_ <b>且</b>配了 jar" 的站点，靠 jar 才能 DexClassLoader 出实现类。
      * 而 config.sites.json 里的 csp_ 站点一个 jar 都没写——它们本来是给"jar 在 classpath 上"
      * 的场景用的。不补这一字段，TV 导入结果是 {@code 已导入 0/235 站}，

@@ -22,6 +22,7 @@ const gws = read(tv, 'GatewayServer.java')
 const svc = read(tv, 'GatewayService.java')
 const sites = read(tv, 'LocalSites.java')
 const host = read(tv, 'LocalSpiderHost.java')
+const dns = read(tv, 'LocalDns.java')
 const api = read('server', 'host', 'src', 'shared', 'ApiServer.java')
 const view = read('client', 'apps', 'web', 'src', 'views', 'SettingsView.vue')
 
@@ -107,11 +108,22 @@ describe('单一真源与导入事务化', () => {
     expect(sites).toContain('config.sites.json')
     expect(sites).toContain('_bundledSites')
     expect(sites).toContain('reloadFromConfig')
-    expect(sites).toContain('不写第二份持久化数据')
+    expect(sites).toContain('ensureConfigFile')
+    expect(sites).toContain('migrateLegacyIfNeeded')
     // 旧 prefs 仅迁移读取，不再作为权威
     expect(sites).toContain('legacyConfigFromPrefs')
     expect(sites).toContain('clearLegacyPrefs')
     expect(sites).not.toContain('putString(LEGACY_KEY')
+    // 不再保留双向合并/旧入口
+    expect(sites).not.toContain('syncGatewayConfig')
+    expect(sites).not.toContain('static ImportResult importFrom')
+    expect(gws).toContain('LocalSites.ensureConfigFile(ctx)')
+  })
+
+  it('LocalDns 只读唯一真源 config.sites.json，不再回退 SharedPreferences', () => {
+    expect(dns).toContain('config.sites.json')
+    expect(dns).not.toContain('config_raw')
+    expect(dns).not.toContain('SharedPreferences')
   })
 
   it('导入写盘先备份、临时文件原子替换、失败不改当前投影', () => {

@@ -1,7 +1,6 @@
 package com.meow.tv;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.util.Log;
 
 import com.github.catvod.bean.Doh;
@@ -41,9 +40,6 @@ import org.json.JSONObject;
 public final class LocalDns {
 
     private static final String TAG = "MeowDns";
-    private static final String PREF = "meow_tv_sites";
-    /** 原始配置的 key（与 LocalSites.KEY_RAW 一致，见那里注释） */
-    private static final String KEY_RAW = "config_raw";
 
     /** 上次应用的配置文件长度。用来判断"配置变了没有"，比逐次解析省得多。 */
     private static volatile long appliedLen = -1;
@@ -314,25 +310,12 @@ public final class LocalDns {
     }
 
     /**
-     * 启动时调用：按磁盘上的最新配置应用一次 hosts/doh。
-     *
-     * <p><b>为什么读两处</b>：TV 上有两条导入路径，落点不同——
-     * <ol>
-     *   <li><b>网关的 {@code /api/config/import}</b>（走复用来的后端代码）
-     *       写到 {@code filesDir/gateway/config.sites.json}。这是用户正常
-     *       操作走的路（设置页「导入到本机」）</li>
-     *   <li><b>TvBridge 的桥方法</b>（老的端内导入）从 {@code config_raw}
-     *       读 SharedPreferences</li>
-     * </ol>
-     * 只读 SharedPreferences 的话，第 1 条路导入的配置完全看不到——
-     * 实测就是这样：站表有 235 个、DNS 表一条没生效。
-     *
-     * <p>优先用网关那份（更新更全，61KB 含全部 13 张表），没有才回退。
+     * 启动/热刷新时调用：从唯一真源 config.sites.json 应用 hosts/doh 表。
+     * 文件缺失或为空时用内置公共 DoH 兜底，至少别裸奔系统 DNS。
      */
     static void applyStored(Context ctx) {
         if (ctx == null) return;
         ctxRef = ctx.getApplicationContext();
-        // 1) 网关数据目录里的完整配置（后端导入写的）
         try {
             java.io.File f = new java.io.File(new java.io.File(ctx.getFilesDir(), "gateway"),
                     "config.sites.json");
@@ -349,21 +332,13 @@ public final class LocalDns {
                 apply(new JSONObject(new String(buf, java.nio.charset.StandardCharsets.UTF_8)));
                 return;
             }
-        } catch (Throwable t) {
-            Log.w(TAG, "读网关配置失败：" + t.getClass().getSimpleName());
-        }
-        // 2) 回退：SharedPreferences 里的原始配置（老的端内导入路径）
-        try {
-            String raw = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-                    .getString(KEY_RAW, "");
-            if (raw == null || raw.isEmpty()) {
-                // 两条路都没配置：用内置公共 DoH 兜底，至少别裸奔系统 DNS
-                apply(new JSONObject());
-                return;
-            }
-            apply(new JSONObject(raw));
+            apply(new JSONObject());
         } catch (Throwable t) {
             Log.w(TAG, "applyStored failed: " + t.getClass().getSimpleName());
+            try {
+                apply(new JSONObject());
+            } catch (Throwable ignored) {
+            }
         }
     }
 }

@@ -286,7 +286,7 @@ CatVod 语义：`parses / lives / rules / ads / proxy / hosts / doh / headers`�
 - `type` 用配置原值。`type=1` 的 api 是 http 地址，写成 3 会让客户端按 `csp_` 找类，整站消失。
 - `ext` 原样透传（可能是字符串也可能是对象），转 String 会破坏 `{"json":...}` 结构。
 - `csp_` 站点没写 `jar` 时补 `"./spider-latest.jar"`（相对路径，客户端按配置地址补全）；
-  不补的话 TV 的 `LocalSites.importFrom` 会跳过这些站（「填了地址什么都不加载」）。
+  不补的话 TV 的 `LocalSites` 投影会跳过这些站（「填了地址什么都不加载」）。
 - 8 张表整表透传，空表也发 `[]`。
 
 **`spider` 的 MD5 语义**是 `"<url>;md5;<md5-of-that-exact-file>"`：

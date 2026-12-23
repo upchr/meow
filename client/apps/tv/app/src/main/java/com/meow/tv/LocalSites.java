@@ -79,62 +79,36 @@ public final class LocalSites {
         reloadFromConfig(ctx);
     }
 
+    /**
+     * 保证唯一真源文件存在：老版本只有 SharedPreferences 时在这里一次性迁移并清旧 key。
+     * 新安装写一个 {} 空壳，ApiServer 启动时可以正常读空表。
+     */
+    static synchronized void ensureConfigFile(Context ctx) {
+        if (ctx == null) return;
+        try {
+            JSONObject cfg = readConfigJson(ctx);
+            cfg = migrateLegacyIfNeeded(ctx, cfg);
+            if (cfg == null) {
+                File dir = new File(ctx.getFilesDir(), GATEWAY_DIR);
+                if (!dir.isDirectory() && !dir.mkdirs()) return;
+                writeConfigFile(ctx, "{}", false);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureConfigFile failed: " + t.getClass().getSimpleName());
+        }
+    }
+
     /** 强制从权威配置重建端上投影（不看 mtime 缓存）。 */
     static synchronized void reloadFromConfig(Context ctx) {
         if (ctx == null) return;
         LinkedHashMap<String, Site> next = new LinkedHashMap<>();
         ImportResult r = new ImportResult();
-        boolean ok = false;
         try {
-            JSONObject cfg = readConfigJson(ctx);
+            JSONObject cfg = migrateLegacyIfNeeded(ctx, readConfigJson(ctx));
             if (cfg != null) {
-                /*
-                 * 升级迁移：syncConfigFile 会给全新安装写一个 {} 空壳；
-                 * 如果老版本只留下了 SharedPreferences 的 sites（没有真正配置），
-                 * 一次性迁到 _bundledSites 并原子写盘，之后清掉旧 key。
-                 */
-                boolean emptyShell = !cfg.has("sites") && !cfg.has(BUNDLED_FIELD);
-                if (emptyShell) {
-                    JSONObject legacy = legacyConfigFromPrefs(ctx);
-                    if (legacy != null) {
-                        if (legacy.has("sites")) {
-                            cfg.put("sites", legacy.optJSONArray("sites"));
-                        }
-                        if (legacy.has(BUNDLED_FIELD)) {
-                            cfg.put(BUNDLED_FIELD, legacy.optJSONArray(BUNDLED_FIELD));
-                        }
-                        for (String table : TABLES_TO_SEED) {
-                            if (!cfg.has(table) && legacy.has(table)) {
-                                cfg.put(table, legacy.optJSONArray(table));
-                            }
-                        }
-                        if (cfg.has("sites") || cfg.has(BUNDLED_FIELD)) {
-                            writeConfigFile(ctx, cfg.toString(), false);
-                            clearLegacyPrefs(ctx);
-                        }
-                    }
-                }
                 String base = cfg.optString("_activeUrl", "");
                 parseSitesInto(cfg, base, next, r);
                 appendBundled(cfg, next);
-                ok = true;
-            } else {
-                JSONObject legacy = legacyConfigFromPrefs(ctx);
-                if (legacy != null) {
-                    parseSitesInto(legacy, "", next, r);
-                    ok = true;
-                    // 有能力写盘时把迁移结果落成唯一真源；失败仍保留内存投影
-                    JSONObject migrated = new JSONObject();
-                    if (legacy.has("sites")) migrated.put("sites", legacy.optJSONArray("sites"));
-                    else migrated.put("sites", new JSONArray());
-                    if (legacy.has(BUNDLED_FIELD)) {
-                        migrated.put(BUNDLED_FIELD, legacy.optJSONArray(BUNDLED_FIELD));
-                    }
-                    for (String table : TABLES_TO_SEED) {
-                        if (legacy.has(table)) migrated.put(table, legacy.optJSONArray(table));
-                    }
-                    if (writeConfigFile(ctx, migrated.toString(), false)) clearLegacyPrefs(ctx);
-                }
             }
         } catch (Throwable t) {
             Log.w(TAG, "reloadFromConfig failed: " + t.getClass().getSimpleName());
@@ -142,18 +116,64 @@ public final class LocalSites {
         commitProjection(ctx, next, false);
         loaded = true;
         loadedSig = fileSig(configFile(ctx));
-        if (ok) {
-            try {
-                if (ctx != null) LocalDns.applyStored(ctx);
-            } catch (Throwable ignored) {
+    }
+
+    /**
+     * 老版本升级迁移：旧 prefs 的 sites / config_raw 合并进权威配置并原子写盘，
+     * 写成功才清旧 key；已有真实 sites/_bundledSites 的配置绝不覆盖。
+     */
+    private static JSONObject migrateLegacyIfNeeded(Context ctx, JSONObject cfg) {
+        boolean emptyShell = cfg == null || (!cfg.has("sites") && !cfg.has(BUNDLED_FIELD));
+        if (!emptyShell) {
+            // 已有真实权威配置：旧 prefs 仅可能是历史残留，清掉避免形成第二份数据
+            clearLegacyPrefs(ctx);
+            return cfg;
+        }
+        JSONObject legacy = legacyConfigFromPrefs(ctx);
+        if (legacy == null) return cfg;
+        try {
+            JSONObject out = cfg == null ? new JSONObject() : new JSONObject(cfg.toString());
+            if (legacy.has("sites")) {
+                out.put("sites", legacy.optJSONArray("sites"));
+            } else if (legacy.has(BUNDLED_FIELD)) {
+                // 旧版只存了过滤后的可执行站点：转成标准 sites 供网关也看到，
+                // 同时保留 _bundledSites 以维持旧 key 的端上投影（如内置「豆瓣」）。
+                JSONArray old = legacy.optJSONArray(BUNDLED_FIELD);
+                JSONArray migratedSites = new JSONArray();
+                if (old != null) {
+                    for (int i = 0; i < old.length(); i++) {
+                        JSONObject o = old.optJSONObject(i);
+                        if (o == null) continue;
+                        JSONObject ns = new JSONObject(o.toString());
+                        String jar = ns.optString("jar", "");
+                        String md5 = LocalSpiderHost.normalizeMd5(ns.optString("md5", ""));
+                        if (!jar.isEmpty() && !md5.isEmpty() && !jar.contains(";md5;")) {
+                            ns.put("jar", jar + ";md5;" + md5);
+                        }
+                        migratedSites.put(ns);
+                    }
+                }
+                out.put("sites", migratedSites);
+                out.put(BUNDLED_FIELD, old == null ? new JSONArray() : old);
             }
+            if (legacy.has(BUNDLED_FIELD)) out.put(BUNDLED_FIELD, legacy.optJSONArray(BUNDLED_FIELD));
+            for (String table : TABLES_TO_SEED) {
+                if (!out.has(table) && legacy.has(table)) out.put(table, legacy.optJSONArray(table));
+            }
+            if (!out.has("sites")) out.put("sites", new JSONArray());
+            if (writeConfigFile(ctx, out.toString(), false)) clearLegacyPrefs(ctx);
+            return out;
+        } catch (Throwable t) {
+            Log.w(TAG, "migrateLegacyIfNeeded failed: " + t.getClass().getSimpleName());
+            return cfg;
         }
     }
 
     private static void clearLegacyPrefs(Context ctx) {
         try {
-            ctx.getSharedPreferences(PREF, Context.MODE_MULTI_PROCESS)
-                    .edit().remove(LEGACY_KEY).remove(LEGACY_RAW).commit();
+            SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_MULTI_PROCESS);
+            if (!sp.contains(LEGACY_KEY) && !sp.contains(LEGACY_RAW)) return;
+            sp.edit().remove(LEGACY_KEY).remove(LEGACY_RAW).commit();
         } catch (Throwable ignored) {
         }
     }
@@ -182,11 +202,6 @@ public final class LocalSites {
     /** 兼容旧测试/旧调用：登记站点所属 jar（委托给 LocalSpiderHost）。 */
     private static void registerSiteJar(String key, String jar, String md5) {
         LocalSpiderHost.registerSiteJar(key, jar, md5);
-    }
-
-    /** 兼容旧接口：真源是 config.sites.json，不再把端上表另存一份 SharedPreferences。 */
-    static synchronized void save(Context ctx) {
-        // 单一真源：不写第二份持久化数据。
     }
 
     private static JSONObject legacyConfigFromPrefs(Context ctx) {
@@ -232,45 +247,6 @@ public final class LocalSites {
     }
 
     /**
-     * 从一份 CatVod 配置投影出"本机能执行"的站点。
-     *
-     * <p>保留这个入口兼容旧调用；新代码应优先走 {@link #importConfig} / 
-     * {@link #applyConfigProjection}，统一以 config.sites.json 为真源。
-     */
-    static ImportResult importFrom(Context ctx, String configJson, String configBase) {
-        return importFrom(ctx, configJson, configBase, false);
-    }
-
-    static ImportResult importFrom(Context ctx, String configJson, String configBase, boolean replace) {
-        ImportResult r = new ImportResult();
-        configBase = core.ConfigText.idnUrl(configBase);
-        try {
-            JSONObject cfg = new JSONObject(configJson);
-            LinkedHashMap<String, Site> parsed = new LinkedHashMap<>();
-            parseSitesInto(cfg, configBase, parsed, r);
-            if (r.total == 0 && r.message != null && !r.message.isEmpty()) {
-                return r;
-            }
-            LinkedHashMap<String, Site> next = new LinkedHashMap<>();
-            if (!replace) {
-                synchronized (TABLE) {
-                    next.putAll(TABLE);
-                }
-            }
-            next.putAll(parsed);
-            appendBundled(cfg, next);
-            commitProjection(ctx, next, true);
-            LocalDns.apply(cfg);
-            r.ok = true;
-            r.message = "已导入 " + r.imported + "/" + r.total + " 站";
-        } catch (Throwable t) {
-            r.ok = false;
-            r.message = "配置解析失败：" + t.getClass().getSimpleName();
-        }
-        return r;
-    }
-
-    /**
      * 从一份完整配置文本重建端上投影（网关 HTTP 导入 / 手动恢复配置共用）。
      *
      * <p>不写 config.sites.json：调用方（ApiServer / LocalSites.importConfig）
@@ -299,6 +275,8 @@ public final class LocalSites {
             next.putAll(parsed);
             appendBundled(cfg, next);
             commitProjection(ctx, next, true);
+            loaded = true;
+            loadedSig = fileSig(configFile(ctx));
             LocalDns.apply(cfg);
             r.ok = true;
             r.message = "已同步 " + r.imported + "/" + r.total + " 站";
@@ -679,15 +657,6 @@ public final class LocalSites {
             "parses", "lives", "doh", "hosts", "headers", "rules", "ads", "proxy", "flags",
     };
 
-    /**
-     * 兼容旧调用：把一份配置合并/替换写入网关的 config.sites.json。
-     * 新代码统一走 {@link #importConfig}；这里保留给旧测试/旧桥兼容。
-     */
-    static synchronized boolean syncGatewayConfig(Context ctx, String rawConfig, String base) {
-        ImportResult r = importConfig(ctx, rawConfig, base, false);
-        return r.ok;
-    }
-
     static String asJson() {
         try {
             JSONArray arr = new JSONArray();
@@ -713,10 +682,6 @@ public final class LocalSites {
         int imported;
         int skipped;
         String message = "";
-    }
-
-    static synchronized void clearAll(Context ctx) {
-        commitProjection(ctx, new LinkedHashMap<String, Site>(), true);
     }
 
     /**
@@ -768,6 +733,7 @@ public final class LocalSites {
             // 内置兜底站走同一条原子写；不覆盖用户真实配置的站点表
             if (!writeConfigFile(ctx, cur.toString(), true)) return 0;
             reloadFromConfig(ctx);
+            LocalDns.applyStored(ctx);
             return added;
         } catch (Throwable t) {
             Log.w(TAG, "addBundled failed", t);
