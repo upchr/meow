@@ -1147,17 +1147,40 @@ html[data-tv='1'] .tv-unstick {
   position: static !important;
 }
 /*
- * TV 竖屏（窄宽度 ≤639）同样不启用内容吸顶：首页分类胶囊的 max-sm:sticky、
- * 设置页窄屏分区胶囊的 sticky 都会命中，但 TV 遥控器无法把焦点移进 sticky 层，
- * tv-nav 还会把 sticky 祖先当钉住层；统一恢复普通文档流、去掉玻璃底。
+ * TV 横屏（遥控器/方向键）关闭内容吸顶：tv-nav 会把 sticky 祖先当钉住层，
+ * 焦点进不了吸顶区域。TV 竖屏按移动端保留吸顶，不要一刀切。
  */
-html[data-tv='1'] .cat-chips,
-html[data-tv='1'] [data-sticky-top] {
-  position: static !important;
-  background: transparent;
-  border-bottom: 0;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+@media (orientation: landscape) {
+  html[data-tv='1'] .cat-chips,
+  html[data-tv='1'] [data-sticky-top] {
+    position: static !important;
+    background: transparent;
+    border-bottom: 0;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (orientation: portrait) {
+  html[data-tv='1'] .cat-chips {
+    position: sticky;
+    top: var(--header-h);
+    z-index: 20;
+    margin-top: 0;
+    background: var(--color-header-veil);
+    border-bottom: 1px solid var(--color-line);
+    -webkit-backdrop-filter: var(--mat-regular);
+    backdrop-filter: var(--mat-regular);
+  }
+  html[data-tv='1'] .cat-chips[data-fade] {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  /* 竖屏 TV 宽度可能正好 640（max-sm 不命中），显式按移动端吸顶 */
+  html[data-tv='1'] .search-bar-glass {
+    position: sticky;
+    top: var(--header-h);
+    z-index: 20;
+  }
 }
 @media (min-width: 1280px) {
   html[data-tv='1'] {
@@ -3139,8 +3162,7 @@ html[data-tv='1'] .ambient-poster {
 }
 
 /* 列表页 / 搜索页的吸顶玻璃条：与顶栏同一层纱，滚动时内容从下面穿过。
- * 只给鼠标 / 触屏端：TV 的方向键焦点进不了 sticky 层，tv-nav 也会把
- * sticky 祖先当成钉住层（见 .tv-unstick 注释），所以 TV 一律退回普通流。 */
+ * TV 竖屏按移动端保留；只有 TV 横屏（方向键遥控场景）退回普通流。 */
 .glass-sticky-bar {
   position: sticky;
   top: var(--header-h);
@@ -3150,14 +3172,16 @@ html[data-tv='1'] .ambient-poster {
   -webkit-backdrop-filter: var(--mat-regular);
   backdrop-filter: var(--mat-regular);
 }
-html[data-tv='1'] .glass-sticky-bar {
-  position: static !important;
-  padding-top: 0;
-  padding-bottom: 0;
-  background: transparent;
-  border-bottom-color: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+@media (orientation: landscape) {
+  html[data-tv='1'] .glass-sticky-bar {
+    position: static !important;
+    padding-top: 0;
+    padding-bottom: 0;
+    background: transparent;
+    border-bottom-color: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 html[data-legacy-css='1'] .glass-sticky-bar {
   background: var(--color-elevated);
@@ -3173,18 +3197,24 @@ html[data-legacy-css='1'] .glass-sticky-bar {
   box-shadow: inset 0 0 0 1px var(--color-line-hover), 0 6px 20px rgb(0 0 0 / 0.14);
 }
 /* 让玻璃成为搜索框本体，而不是只露出输入框外一圈 4px 的边 */
-html:not([data-tv='1']) .search-bar-glass input {
+html:not([data-tv='1']) .search-bar-glass input,
+html[data-tv='1'] .search-bar-glass input {
   background: transparent;
 }
-html[data-tv='1'] .search-bar-glass {
-  position: static !important;
-  padding: 0;
-  border-radius: 0;
-  border-bottom: 0;
-  background: transparent;
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+@media (orientation: landscape) {
+  html[data-tv='1'] .search-bar-glass {
+    position: static !important;
+    padding: 0;
+    border-radius: 0;
+    border-bottom: 0;
+    background: transparent;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  html[data-tv='1'] .search-bar-glass input {
+    background: var(--color-field);
+  }
 }
 html[data-legacy-css='1'] .search-bar-glass {
   background: var(--color-elevated);
