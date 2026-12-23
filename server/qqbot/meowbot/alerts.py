@@ -1,7 +1,7 @@
 """异常告警：网关掉线、最近错误变化时，主动发到指定群。
 
-去重：同类告警默认 1 小时内只发一次；语义复核质量告警 24 小时一次，
-且支持免打扰时段（默认 23:00-08:00，仅抑制非紧急告警）。
+去重：同类告警默认 1 小时内只发一次；语义复核质量告警、单用户重复兜底告警
+24 小时只发一次；且支持免打扰时段（默认 23:00-08:00，仅抑制非紧急告警）。
 发送失败只记日志，不重试（告警本身不该成为噪声源）。
 """
 
@@ -20,7 +20,12 @@ log = logging.getLogger("meowbot.alerts")
 
 ALERT_REPEAT_SEC = 3600
 JUDGE_ALERT_REPEAT_SEC = 24 * 3600
-_JUDGE_ALERT_KINDS = {"judge_bad"}
+USER_REPEAT_ALERT_REPEAT_SEC = 24 * 3600
+_DAILY_COOLDOWNS = {
+    "judge_bad": JUDGE_ALERT_REPEAT_SEC,
+    "user_repeat_fail": USER_REPEAT_ALERT_REPEAT_SEC,
+}
+_NO_RECOVERY_KINDS = {"user_repeat_fail"}
 
 
 class AlertService:
@@ -176,13 +181,14 @@ class AlertService:
             await self._send(send, groups, kind, text)
         recovered = self._active - set(current)
         for kind in sorted(recovered):
+            if kind in _NO_RECOVERY_KINDS:
+                continue
             labels = {
                 "outbox_pending": "待补发队列已清空",
                 "outbox_dead": "补发彻底失败队列已处理",
                 "high_degrade": "降级率已恢复",
                 "judge_bad": "语义复核异常率已恢复",
                 "consecutive_fallback": "连续兜底已恢复",
-                "user_repeat_fail": "单用户重复兜底已恢复",
                 "image_format_400": "图片格式拒绝已恢复",
                 "model_timeout": "模型超时已恢复",
             }
@@ -201,7 +207,7 @@ class AlertService:
             if quiet and in_quiet(quiet):
                 log.info("告警处于免打扰时间（%s），跳过 kind=%s", quiet, kind)
                 return
-        cooldown = JUDGE_ALERT_REPEAT_SEC if kind in _JUDGE_ALERT_KINDS else ALERT_REPEAT_SEC
+        cooldown = _DAILY_COOLDOWNS.get(kind, ALERT_REPEAT_SEC)
         if now - self._last_sent.get(kind, 0) < cooldown:
             return
         self._last_sent[kind] = now

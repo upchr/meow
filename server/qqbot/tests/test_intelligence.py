@@ -477,6 +477,31 @@ class GovernanceExtendedTest(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_user_repeat_fail_alert_daily_cooldown(self):
+        import asyncio
+
+        settings = SimpleNamespace(value=lambda key: "")
+        service = alerts.AlertService(SimpleNamespace(), settings, SimpleNamespace())
+        sent: list[str] = []
+
+        async def send(group, text):
+            sent.append(text)
+
+        async def scenario():
+            await service._send(send, ["g1"], "user_repeat_fail", "告警")
+            await service._send(send, ["g1"], "user_repeat_fail", "告警")
+            self.assertEqual(len(sent), 1)
+            # 1 小时后仍在当天同一用户重复失败场景，不应每小时重发
+            service._last_sent["user_repeat_fail"] = time.time() - 3600 - 10
+            await service._send(send, ["g1"], "user_repeat_fail", "告警")
+            self.assertEqual(len(sent), 1)
+            # 超过 24 小时才允许再次提醒
+            service._last_sent["user_repeat_fail"] = time.time() - 24 * 3600 - 10
+            await service._send(send, ["g1"], "user_repeat_fail", "告警")
+            self.assertEqual(len(sent), 2)
+
+        asyncio.run(scenario())
+
     def test_outbox_admin_operations(self):
         box = outbox_mod.OutboxStore(self.root / "o.sqlite3", ttl=600, max_attempts=3)
         self.addCleanup(box.close)
