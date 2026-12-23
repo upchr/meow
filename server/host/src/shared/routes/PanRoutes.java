@@ -531,9 +531,13 @@ public final class PanRoutes {
         try {
             String cookie = "";
             for (String c : resp.headers("set-cookie")) {
-                if (!c.contains("__pus=")) continue;
-                cookie = c.split(";")[0].trim();
-                break;
+                String kv = c.split(";")[0].trim();
+                if (kv.isEmpty() || !kv.contains("=")) continue;
+                String name = kv.substring(0, kv.indexOf('='));
+                // 夸克登录会同时下发 __pus 和 __puus：列表接口只认 __pus，
+                // 但下载 CDN 还依赖 __puus，不能只留第一条。
+                if (!"__pus".equals(name) && !"__puus".equals(name)) continue;
+                cookie = cookie.isEmpty() ? kv : cookie + "; " + kv;
             }
             if (cookie.isEmpty()) return new JSONObject().put("state", "pending");
             return new JSONObject().put("state", "success").put("cookie", cookie);

@@ -413,6 +413,12 @@ public final class Library {
         }
         if (low.contains("logon_failure") || low.contains("logon failure")
                 || low.contains("smbauth") || low.contains("401") || low.contains("unauthorized")) {
+            // 网盘片库的 401 是上游（夸克/阿里等）登录失效或限权，不是 SMB 域账号问题
+            if (low.contains("网盘") || low.contains("夸克") || low.contains("quark")
+                    || low.contains("baidu") || low.contains("aliyun") || low.contains("ucpro")) {
+                String one = String.valueOf(t.getMessage());
+                return one.length() > 200 ? one.substring(0, 200) + "…" : one;
+            }
             return "账号或密码不对（域账号要把域名填「域」）";
         }
         if (low.contains("access_denied") || low.contains("access denied")

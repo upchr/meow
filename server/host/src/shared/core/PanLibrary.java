@@ -423,6 +423,15 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ 夸克 / UC
 
+    private static final String QUARK_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 "
+                    + "Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch";
+    private static final String UC_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 "
+                    + "Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch";
+
     private static final class QuarkDriver extends Driver {
         private final boolean uc;
 
@@ -432,16 +441,103 @@ public final class PanLibrary {
 
         private String base() { return uc ? "https://pc-api.uc.cn/1/clouddrive" : "https://drive.quark.cn/1/clouddrive"; }
         private String referer() { return uc ? "https://drive.uc.cn/" : "https://pan.quark.cn/"; }
+        private String ua() { return uc ? UC_UA : QUARK_UA; }
+
+        private String cookieCacheKey(JSONObject lib) {
+            return "quark-cookie|" + (uc ? "uc" : "quark") + "|" + lib.optString("id", "");
+        }
+
+        private static String mergeCookie(String base, String name, String value) {
+            String kv = name + "=" + value;
+            StringBuilder out = new StringBuilder();
+            boolean replaced = false;
+            if (base != null) {
+                for (String part : base.split(";")) {
+                    String s = part.trim();
+                    if (s.isEmpty()) continue;
+                    int eq = s.indexOf('=');
+                    String n = eq > 0 ? s.substring(0, eq).trim() : "";
+                    if (name.equals(n)) {
+                        if (!replaced) {
+                            out.append(kv);
+                            replaced = true;
+                        }
+                    } else {
+                        if (out.length() > 0) out.append("; ");
+                        out.append(s);
+                    }
+                }
+            }
+            if (!replaced) {
+                if (out.length() > 0) out.append("; ");
+                out.append(kv);
+            }
+            return out.toString();
+        }
 
         private Map<String, String> headers(JSONObject lib) {
             Map<String, String> h = new LinkedHashMap<>();
             String ck = trim(lib.optString("cookie", ""));
+            String cached = AUX.get(cookieCacheKey(lib));
+            if (cached != null && !cached.isEmpty()) ck = cached;
             if (ck.isEmpty()) throw new IllegalArgumentException((uc ? "UC" : "夸克") + "网盘需要粘贴 Cookie");
             h.put("Cookie", ck);
             h.put("Accept", "application/json, text/plain, */*");
             h.put("Referer", referer());
-            h.put("User-Agent", BROWSER_UA);
+            h.put("User-Agent", ua());
             return h;
+        }
+
+        /**
+         * 夸克/UC 的 API 响应会刷新 __puus Cookie；下载直链的 CDN 需要最新 Cookie，
+         * 否则返回 412 Precondition Failed。这里把响应里的 __pus/__puus 记进进程缓存，
+         * 后续 list/link 自动复用；不把其它响应头或 Cookie 带出。
+         */
+        private JSONObject qjson(JSONObject lib, String method, String url, Map<String, String> headers, String body)
+                throws Exception {
+            Request.Builder rb = new Request.Builder().url(url);
+            if (headers != null) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null) rb.header(e.getKey(), e.getValue());
+                }
+            }
+            String m = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
+            if ("GET".equals(m) || "HEAD".equals(m)) {
+                rb.method(m, null);
+            } else {
+                MediaType ct = JSON_TYPE;
+                String type = headers == null ? null : headers.get("Content-Type");
+                if (type != null && type.toLowerCase(Locale.ROOT).contains("x-www-form-urlencoded")) ct = FORM_TYPE;
+                rb.method(m, RequestBody.create(ct, body == null ? "" : body));
+            }
+            Response resp = CLIENT.newCall(rb.build()).execute();
+            try {
+                for (String sc : resp.headers("Set-Cookie")) {
+                    String kv = sc.split(";")[0].trim();
+                    if (kv.isEmpty()) continue;
+                    int eq = kv.indexOf('=');
+                    if (eq <= 0) continue;
+                    String name = kv.substring(0, eq).trim();
+                    if (!"__pus".equals(name) && !"__puus".equals(name)) continue;
+                    String cur = AUX.containsKey(cookieCacheKey(lib))
+                            ? AUX.get(cookieCacheKey(lib)) : (headers == null ? "" : headers.get("Cookie"));
+                    AUX.put(cookieCacheKey(lib), mergeCookie(cur, name, kv.substring(eq + 1)));
+                }
+                ResponseBody rbBody = resp.body();
+                String s = rbBody == null ? "" : rbBody.string();
+                if (!resp.isSuccessful()) {
+                    throw new IOException("HTTP " + resp.code() + " " + s.substring(0, Math.min(200, s.length())));
+                }
+                String t = s.trim();
+                if (t.isEmpty()) return new JSONObject();
+                try {
+                    return new JSONObject(t);
+                } catch (Exception e) {
+                    throw new IOException("返回不是 JSON：" + t.substring(0, Math.min(180, t.length())));
+                }
+            } finally {
+                resp.close();
+            }
         }
 
         List<Node> list(JSONObject lib, String fid) throws Exception {
@@ -452,7 +548,7 @@ public final class PanLibrary {
                         + "&_page=" + page + "&_size=" + size
                         + "&_fetch_total=1&fetch_all_file=1&fetch_risk_file_name=1"
                         + "&_sort=file_type:asc,updated_at:desc";
-                JSONObject j = json("GET", url, headers(lib), null);
+                JSONObject j = qjson(lib, "GET", url, headers(lib), null);
                 int code = j.optInt("code", 0);
                 if (code != 0 || j.optInt("status", 200) >= 400) {
                     throw new IOException((uc ? "UC" : "夸克") + "网盘 " + j.optString("message", "请求失败"));
@@ -480,22 +576,113 @@ public final class PanLibrary {
             return out;
         }
 
+        private boolean isVideo(String name) {
+            String n = (name == null ? "" : name).toLowerCase(Locale.ROOT);
+            return n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".mov")
+                    || n.endsWith(".avi") || n.endsWith(".flv") || n.endsWith(".ts")
+                    || n.endsWith(".webm") || n.endsWith(".m4v") || n.endsWith(".wmv")
+                    || n.endsWith(".rmvb");
+        }
+
+        /**
+         * 夸克非会员下载大文件会返回 23018（download file size limit），
+         * 但视频仍可通过在线播放接口拿到转码/播放地址（HLS 等）。只在
+         * /file/download 失败且是视频时兜底，不改变小文件的直链行为。
+         */
+        private String playUrl(JSONObject lib, String fid, Map<String, String> h) throws Exception {
+            JSONObject body = new JSONObject()
+                    .put("fid", fid)
+                    .put("resolutions", "low,normal,high,super,2k,4k")
+                    .put("supports", "fmp4_av,m3u8,dolby_vision");
+            JSONObject j = qjson(lib, "POST", base() + "/file/v2/play/project?pr=ucpro&fr=pc", h, body.toString());
+            int code = j.optInt("code", 0);
+            if (code != 0) throw new IOException(j.optString("message", "获取播放地址失败"));
+            JSONObject data = j.optJSONObject("data");
+            JSONArray list = data == null ? null : data.optJSONArray("video_list");
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject item = list.optJSONObject(i);
+                    if (item == null) continue;
+                    JSONObject vi = item.optJSONObject("video_info");
+                    String u = vi == null ? "" : trim(vi.optString("url", ""));
+                    if (!u.isEmpty()) return u;
+                }
+            }
+            return "";
+        }
+
+        /** 旧版扫码只保存了 __pus；下载前确认已经拿到 __puus，避免 CDN 412。 */
+        private void ensureCookieFresh(JSONObject lib) {
+            try {
+                String ck = headers(lib).get("Cookie");
+                if (ck != null && ck.contains("__puus=")) return;
+                try {
+                    qjson(lib, "GET", base() + "/config?pr=ucpro&fr=pc", headers(lib), null);
+                } catch (Exception ignored) {
+                }
+                ck = headers(lib).get("Cookie");
+                if (ck == null || !ck.contains("__puus=")) {
+                    try {
+                        list(lib, defaultRoot());
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
         Link link(JSONObject lib, String folderId, Node file) throws Exception {
+            ensureCookieFresh(lib);
             Map<String, String> h = headers(lib);
             h.put("Content-Type", "application/json; charset=utf-8");
-            JSONObject body = new JSONObject().put("fids", new JSONArray().put(file.id));
-            JSONObject j = json("POST", base() + "/file/download?pr=ucpro&fr=pc", h, body.toString());
-            int code = j.optInt("code", 0);
-            if (code != 0) throw new IOException(j.optString("message", "获取下载地址失败"));
-            JSONArray data = j.optJSONArray("data");
-            if (data == null || data.length() == 0) throw new IOException("网盘未返回下载地址");
-            String url = data.optJSONObject(0).optString("download_url", "");
-            if (url.isEmpty()) throw new IOException("网盘未返回下载地址");
+            String url = "";
+            String downloadErr = "";
+            try {
+                JSONObject body = new JSONObject().put("fids", new JSONArray().put(file.id));
+                JSONObject j = qjson(lib, "POST", base() + "/file/download?pr=ucpro&fr=pc", h, body.toString());
+                h = headers(lib);
+                h.put("Content-Type", "application/json; charset=utf-8");
+                int code = j.optInt("code", 0);
+                if (code != 0) {
+                    downloadErr = j.optString("message", "获取下载地址失败");
+                } else {
+                    JSONArray data = j.optJSONArray("data");
+                    if (data == null || data.length() == 0) {
+                        downloadErr = "网盘未返回下载地址";
+                    } else {
+                        url = trim(data.optJSONObject(0).optString("download_url", ""));
+                        if (url.isEmpty()) downloadErr = "网盘未返回下载地址";
+                    }
+                }
+            } catch (Exception e) {
+                downloadErr = String.valueOf(e.getMessage());
+            }
+            if (url.isEmpty() && !uc && isVideo(file.name)) {
+                try {
+                    String play = playUrl(lib, file.id, h);
+                    h = headers(lib);
+                    if (!play.isEmpty()) {
+                        Link l = new Link();
+                        l.url = play;
+                        l.headers.put("User-Agent", ua());
+                        l.headers.put("Referer", referer());
+                        l.headers.put("Cookie", h.get("Cookie"));
+                        return l;
+                    }
+                    if (downloadErr.isEmpty()) downloadErr = "网盘未返回播放地址";
+                } catch (Exception e) {
+                    String pe = String.valueOf(e.getMessage());
+                    downloadErr = (downloadErr.isEmpty() ? "夸克网盘下载受限" : "夸克网盘：" + downloadErr)
+                            + "；在线播放接口失败：" + pe;
+                }
+            }
+            if (url.isEmpty()) throw new IOException(downloadErr.isEmpty() ? "夸克网盘未返回下载地址"
+                    : (downloadErr.startsWith("夸克网盘") ? downloadErr : "夸克网盘：" + downloadErr));
             Link l = new Link();
             l.url = url;
             l.headers.put("Cookie", h.get("Cookie"));
             l.headers.put("Referer", referer());
-            l.headers.put("User-Agent", BROWSER_UA);
+            l.headers.put("User-Agent", ua());
             return l;
         }
     }

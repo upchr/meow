@@ -661,8 +661,11 @@ public final class LibraryRoutes {
         try {
             link = core.PanLibrary.link(lib, rel);
         } catch (Exception e) {
+            String raw = String.valueOf(e.getMessage());
+            if (raw.length() > 400) raw = raw.substring(0, 400) + "…";
+            core.LogBuffer.warn("library", "pan stream link failed: " + raw);
             Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":"
-                    + JSONObject.quote(core.Library.explain(e)) + "}");
+                    + JSONObject.quote(raw.isEmpty() ? core.Library.explain(e) : raw) + "}");
             return;
         }
         okhttp3.Request.Builder rb;

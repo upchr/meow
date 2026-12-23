@@ -115,6 +115,14 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(pan).toContain('/api/gettemplatevariable')
     expect(pan).toContain('/api/list?order=name')
     expect(pan).toContain('/api/filemetas?fsids=')
+    // 夸克扫码/下载：必须同时保存 __puus，并在 API 响应里刷新 Cookie；
+    // 大文件下载受限时用 play/project 兜底。
+    expect(pan).toContain('__puus')
+    expect(pan).toContain('QUARK_UA')
+    expect(pan).toContain('qjson(')
+    expect(pan).toContain('ensureCookieFresh(lib)')
+    expect(pan).toContain('/file/v2/play/project')
+    expect(panRoutes).toContain('"__pus".equals(name) && !"__puus".equals(name)')
   })
 })
 

@@ -390,7 +390,7 @@ onBeforeUnmount(() => {
 
                 <p v-if="phase === 'ready'" class="mt-3 text-center text-xs text-ink-2">{{ tip }}</p>
                 <p v-if="phase === 'ready'" class="mt-1 text-[11px] text-ink-4">
-                  剩余 {{ Math.floor(secondsLeft / 60) }}:{{ String(secondsLeft % 60).padStart(2, '0') }}，扫码成功后自动完成
+                  剩余 {{ Math.floor(secondsLeft / 60) }}:{{ String(secondsLeft % 60).padStart(2, '0') }}；扫码后还需在手机上点确认，确认成功会自动完成
                 </p>
                 <button
                   type="button"
