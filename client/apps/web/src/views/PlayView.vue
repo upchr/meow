@@ -77,6 +77,7 @@ import {
 } from '@/stores/favUpdates'
 import { useAppStore } from '@/stores/app'
 import { addWatchTime } from '@/stores/watchStats'
+import { saveWatchSnapshot } from '@/stores/watchSnapshot'
 import {
   deletePlayPrefetch,
   hasPlayPrefetch,
@@ -4754,6 +4755,27 @@ function onPlayerRetry() {
 
 // ---------------------------------------------------------------- 进度
 
+/** 播放中每隔十几秒刷新一次快照，防止直接杀进程/断电时停在很旧的画面 */
+let lastSnapshotAt = 0
+
+/** 关键节点（暂停 / 切集 / 离开 / 切后台）顺手截一帧，供首页「继续观看」展示 */
+function captureWatchSnapshot(): void {
+  if (!site || !vodId) return
+  lastSnapshotAt = Date.now()
+  try {
+    const p = player.value as unknown as { captureSnapshot?: () => string | null } | undefined
+    const image = p?.captureSnapshot?.()
+    if (image) saveWatchSnapshot(site, vodId, image, epName.value)
+  } catch {
+    /* 快照只是展示增强，失败回退海报，不影响播放/进度 */
+  }
+}
+
+function maybeCapturePeriodicSnapshot(): void {
+  if (Date.now() - lastSnapshotAt < 15_000) return
+  captureWatchSnapshot()
+}
+
 /** 进度落盘。`final` 表示关键节点，允许触发 WebDAV 同步 */
 function flushToHistory(final: boolean, info?: { pos: number; dur: number }) {
   if (!vodId) return
@@ -4783,6 +4805,7 @@ function flushToHistory(final: boolean, info?: { pos: number; dur: number }) {
     { pos, dur, flag: flag.value, ep: epName.value, epUrl: rawId.value },
     { notify: final },
   )
+  if (final) captureWatchSnapshot()
 }
 
 /** 历史封面：详情页没传过来，取本地已有的那条 */
@@ -4881,6 +4904,7 @@ function onProgress(p: { pos: number; dur: number; final: boolean; watched?: num
   // 见 progressArmed 的注释：路由刚变、新片还没 loaded 时的回调属于旧片，
   // 只丢掉"写历史"这一步，观看时长照样累计（那是真实看掉的时间）
   if (progressArmed) flushToHistory(p.final, p)
+  if (progressArmed && !p.final && p.pos >= 3) maybeCapturePeriodicSnapshot()
   /*
    * 累计观看时长。
    *

@@ -4721,8 +4721,12 @@ public class ApiServer {
                 new java.util.concurrent.ExecutorCompletionService<>(FANOUT);
         // 探活并发上限。FANOUT 是 cached 池，不限并发的话 270 个站会同时
         // 起 270 个探测线程（每个还要再套一层超时线程），在 TV/小机器上直接 OOM。
-        // 24 是"一屏几十个源能在 8 秒内探完"与"线程数可控"的折中。
-        java.util.concurrent.Semaphore gate = new java.util.concurrent.Semaphore(24);
+        // 24 是"一屏几十个源能在 8 秒内探完"与"线程数可控"的折中；
+        // 导入后自动体检由前端传更低的 concurrency，避免后台探测和用户操作抢资源。
+        int concurrency = req.optInt("concurrency", 24);
+        if (concurrency < 1) concurrency = 1;
+        if (concurrency > 24) concurrency = 24;
+        java.util.concurrent.Semaphore gate = new java.util.concurrent.Semaphore(concurrency);
         List<java.util.concurrent.Future<JSONObject>> futures = new ArrayList<>();
         for (String site : targets) {
             futures.add(done.submit(() -> {
@@ -4761,6 +4765,9 @@ public class ApiServer {
         long t0 = System.currentTimeMillis();
         String error = "";
         boolean okFlag = false;
+        int classes = 0;
+        int items = 0;
+        String failKind = "";
         try {
             // 单独起线程 + Future.get(timeout)：spider 内部没有统一超时约束
             // （搜索那边也是这么处理的），不套一层的话卡在 socket 读上的源
@@ -4772,7 +4779,33 @@ public class ApiServer {
             th.start();
             String out = ft.get(routes.HealthRoutes.PROBE_SITE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             okFlag = out != null && !out.trim().isEmpty() && !isErrorPayload(out);
-            if (!okFlag) error = "empty or error payload";
+            if (!okFlag) {
+                error = "empty or error payload";
+                /*
+                 * 错误载荷里的 msg 才是可行动原因（缺运行时/缺 jar/待配置）。
+                 * 以前统一写成 "empty or error payload"，体检摘要无法按原因分类。
+                 */
+                if (out != null && !out.trim().isEmpty()) {
+                    try {
+                        JSONObject err = new JSONObject(out.trim());
+                        String m = err.optString("msg", "").trim();
+                        if (m.isEmpty()) m = err.optString("error", "").trim();
+                        if (!m.isEmpty()) error = m;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (okFlag) {
+                try {
+                    JSONObject home = new JSONObject(out);
+                    JSONArray c = home.optJSONArray("class");
+                    if (c != null) classes = c.length();
+                    JSONArray l = home.optJSONArray("list");
+                    if (l != null) items = l.length();
+                } catch (Throwable ignored) {
+                    // 非标准 home 结构仍算探活成功，只是摘要没有分类/条目数字
+                }
+            }
         } catch (java.util.concurrent.TimeoutException te) {
             error = "timeout";
             // 超时也要让健康表知道：call() 自己还没返回，recordHealth 不会记这笔
@@ -4795,12 +4828,33 @@ public class ApiServer {
             error = e.getClass().getSimpleName();
         }
         long ms = System.currentTimeMillis() - t0;
+        if (!okFlag) {
+            String reason = "";
+            boolean unsupported = false;
+            try {
+                routes.HealthRoutes.SiteHealth h = routes.HealthRoutes.peek(site);
+                if (h != null) {
+                    unsupported = h.unsupported;
+                    reason = h.unsupportedReason == null ? "" : h.unsupportedReason;
+                }
+            } catch (Throwable ignored) {
+            }
+            failKind = routes.HealthRoutes.failKindOf(error, unsupported, reason);
+        }
         try {
             r.put("site", site);
             r.put("ok", okFlag);
             r.put("ms", ms);
             r.put("error", okFlag ? "" : error);
+            r.put("failKind", okFlag ? "" : failKind);
+            r.put("classes", classes);
+            r.put("items", items);
         } catch (Exception ignored) {
+        }
+        // 体检结果单独落一份摘要（不改变健康分/累计成功失败）；前端刷新后仍能看到上次摘要
+        try {
+            routes.HealthRoutes.recordProbeResult(site, okFlag, ms, okFlag ? "" : error, classes, items, failKind);
+        } catch (Throwable ignored) {
         }
         return r;
     }

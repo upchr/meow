@@ -44,6 +44,15 @@ export interface SiteHealthDetail {
   lastError: string
   lastOkAt: number
   lastFailAt: number
+  /** 最近一次手动站点体检（/api/health/probe）的时间与结果摘要 */
+  probeAt?: number
+  probeOk?: boolean
+  probeMs?: number
+  probeError?: string
+  /** 失败归类：missing_runtime / missing_jar / need_config / timeout / dns / tls… */
+  probeFailKind?: string
+  probeClasses?: number
+  probeItems?: number
 }
 
 export interface HealthState {
@@ -63,6 +72,12 @@ export interface ProbeResult {
   ms: number
   /** 失败原因；ok 时为空串。后端已剥掉 FutureTask/InvocationTarget 外壳 */
   error: string
+  /** 失败归类（缺运行时 / 缺源包 / 待配置 / 超时…）；ok 时为空串 */
+  failKind?: string
+  /** 体检 home 返回的分类数（非标准结构可能为 0） */
+  classes?: number
+  /** 体检 home 返回的条目数（非标准结构可能为 0） */
+  items?: number
 }
 
 export async function fetchHealthState(): Promise<HealthState> {
@@ -75,14 +90,17 @@ export async function fetchHealthState(): Promise<HealthState> {
  * 省略 sites = 探整张站点表（后端 24 并发 + 单站 8 秒超时）。
  * 270 个源最坏要 90 秒，所以超时给到 3 分钟而不是默认 60 秒。
  */
-export async function probeSites(sites?: string[]): Promise<{
+export async function probeSites(sites?: string[], concurrency?: number): Promise<{
   ok: boolean
   probed: number
   results: ProbeResult[]
 }> {
   return request('/api/health/probe', {
     method: 'POST',
-    body: sites && sites.length ? { sites } : {},
+    body: {
+      ...(sites && sites.length ? { sites } : {}),
+      ...(concurrency ? { concurrency } : {}),
+    },
     timeout: 180_000,
   })
 }

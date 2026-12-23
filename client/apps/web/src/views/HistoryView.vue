@@ -470,6 +470,14 @@ onBeforeUnmount(() => {
 
 <template>
   <div :class="props.embedded ? '' : 'mx-auto max-w-[1600px] px-6 py-8 max-sm:px-3 max-sm:py-5'">
+    <!-- 顶部标题 + 源筛选：吸顶玻璃条，海报从下面滚过（embedded 时跟随外层，不吸） -->
+    <div
+      :class="
+        props.embedded
+          ? ''
+          : 'glass-sticky-bar -mx-6 px-6 pb-2 pt-2 max-sm:-mx-3 max-sm:px-3 max-sm:pb-2 max-sm:pt-1'
+      "
+    >
     <div class="flex items-center justify-between">
       <div v-if="!props.embedded">
         <h1 class="text-xl font-semibold max-sm:text-lg">观看历史</h1>
@@ -522,6 +530,7 @@ onBeforeUnmount(() => {
       >
         {{ o.name }} {{ o.count }}
       </button>
+    </div>
     </div>
 
     <!--

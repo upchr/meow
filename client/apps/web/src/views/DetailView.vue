@@ -1009,25 +1009,27 @@ onBeforeUnmount(() => {
 <template>
   <div class="mx-auto max-w-6xl px-6 py-6 max-sm:px-3 max-sm:py-4">
     <!--
-      海报氛围层：只在 PC/Web 生效（TV 与老内核由 useAmbient 内部挡掉）。
+      海报氛围层：PC/Web 与横屏 TV 启用（老内核与竖屏 TV 由 useAmbient 挡掉）。
       ★ 高度跟简介展开走（2026-11-30 用户反馈）：固定 46vh 时，简介一展开
         「收起简介」按钮就掉到填色区外，视觉上像是漏了一块。
       ★ 底部渐隐（ambient-fade）+ min-h 26rem：横屏海报 336px 高会超出
         46vh(~331px)，被填色区的硬边拦腰切断（2026-12-02 用户截图）。
+      ★ 全幅沉浸（2026-12-23）：横屏/TV 让背景铺满首屏高度，下方详情
+        落进 detail-stage 玻璃层；滚动后内容继续在实色卡片上，不抢背景。
     -->
     <div
       v-if="ambientStyle"
-      class="ambient-fade pointer-events-none fixed inset-x-0 top-0 -z-10 min-h-[26rem] overflow-hidden"
+      class="ambient-fade detail-ambient pointer-events-none fixed inset-x-0 top-0 -z-10 min-h-[26rem] overflow-hidden"
       :class="descExpanded ? 'h-[88vh]' : 'h-[46vh]'"
       aria-hidden="true"
     >
       <!-- 模糊海报铺顶（2026-11-30，对齐大厂详情页）：比纯色氛围更有"这部剧"的辨识度。
-           TV 与老内核不启用 —— ambientStyle 本身在这些形态下就是 null。 -->
+           老内核不启用；TV 横屏启用（去模糊只留压暗底图），竖屏 TV 走 Web 分支不渲染。 -->
       <img
         v-if="item?.vod_pic"
         :src="proxyImage(item.vod_pic)"
         alt=""
-        class="h-full w-full scale-125 object-cover opacity-25 blur-3xl"
+        class="ambient-poster h-full w-full scale-125 object-cover opacity-25 blur-3xl"
       />
       <div class="absolute inset-0" :style="ambientStyle" />
     </div>
@@ -1101,7 +1103,7 @@ onBeforeUnmount(() => {
           左栏回答"这是什么"，右栏回答"怎么看"，视线不用上下跑。
         窄屏（<lg）保持单列：手机一屏只放得下一栏。
       -->
-      <div class="detail-cols flex flex-col gap-8 max-sm:gap-6 lg:flex-row lg:items-start lg:gap-10">
+      <div class="detail-cols detail-stage flex flex-col gap-8 max-sm:gap-6 lg:flex-row lg:items-start lg:gap-10">
       <!-- 左栏：海报 + 信息 + 主操作 -->
       <!--
         data-tv-col：TV 上下键**只在同一列里**找目标。

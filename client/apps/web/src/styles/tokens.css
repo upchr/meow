@@ -1146,6 +1146,42 @@ html[data-tv='1'] .app-header [data-site-menu] {
 html[data-tv='1'] .tv-unstick {
   position: static !important;
 }
+/*
+ * TV 横屏（遥控器/方向键）关闭内容吸顶：tv-nav 会把 sticky 祖先当钉住层，
+ * 焦点进不了吸顶区域。TV 竖屏按移动端保留吸顶，不要一刀切。
+ */
+@media (orientation: landscape) {
+  html[data-tv='1'] .cat-chips,
+  html[data-tv='1'] [data-sticky-top] {
+    position: static !important;
+    background: transparent;
+    border-bottom: 0;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (orientation: portrait) {
+  html[data-tv='1'] .cat-chips {
+    position: sticky;
+    top: var(--header-h);
+    z-index: 20;
+    margin-top: 0;
+    background: var(--color-header-veil);
+    border-bottom: 1px solid var(--color-line);
+    -webkit-backdrop-filter: var(--mat-regular);
+    backdrop-filter: var(--mat-regular);
+  }
+  html[data-tv='1'] .cat-chips[data-fade] {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  /* 竖屏 TV 宽度可能正好 640（max-sm 不命中），显式按移动端吸顶 */
+  html[data-tv='1'] .search-bar-glass {
+    position: sticky;
+    top: var(--header-h);
+    z-index: 20;
+  }
+}
 @media (min-width: 1280px) {
   html[data-tv='1'] {
     font-size: 1.125rem;
@@ -3018,6 +3054,33 @@ html[data-mode='light'] {
   transform: scale(1.12);
   transition: opacity 0.3s ease;
 }
+/*
+ * 有真实播放帧快照时：保留可辨认的画面内容（轻模糊、不放大裁切），
+ * 深色主题下额外压暗 scrim，保证左侧文字对比度；浅色仍用原有的亮纱。
+ */
+.hero-bg--frame {
+  opacity: 0.82;
+  filter: blur(1.5px) saturate(1.05) brightness(0.78);
+  transform: scale(1.02);
+}
+@media (hover: hover) and (pointer: fine) {
+  .hero-card--snapshot:hover .hero-bg--frame {
+    opacity: 0.88;
+  }
+}
+html:not([data-mode='light']) .hero-card--snapshot {
+  --hero-scrim: linear-gradient(
+    to right,
+    rgba(0, 0, 0, 0.84),
+    rgba(0, 0, 0, 0.58) 55%,
+    rgba(0, 0, 0, 0.76)
+  );
+}
+html[data-mode='light'] .hero-bg--frame {
+  opacity: 0.42;
+  filter: blur(2px) saturate(1.02) brightness(1.08);
+  transform: scale(1.02);
+}
 @media (hover: hover) and (pointer: fine) {
   .hero-card:hover .hero-bg {
     opacity: 0.85;
@@ -3060,6 +3123,111 @@ html[data-legacy-css='1'] .hero-bg {
 .ambient-fade {
   -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent 98%);
   mask-image: linear-gradient(to bottom, #000 62%, transparent 98%);
+}
+
+/*
+ * 沉浸式详情（2026-12-23）：横屏/TV 的背景铺到首屏高度，内容落入玻璃 stage；
+ * 老内核不渲染模糊海报；TV 横屏把大图模糊去掉（只留压暗底图 + 氛围色），低端机也稳。
+ */
+@media (min-width: 900px), (orientation: landscape) and (min-width: 640px) {
+  .detail-ambient {
+    height: calc(100vh - var(--header-h));
+    min-height: 30rem;
+  }
+}
+html[data-tv='1'] .ambient-poster {
+  filter: none;
+  opacity: 0.2;
+  transform: scale(1.05);
+}
+@media (min-width: 900px) {
+  .detail-stage {
+    padding: 1.25rem;
+    border-radius: 1.25rem;
+    background: var(--color-header-veil);
+    border: 1px solid var(--color-line);
+    -webkit-backdrop-filter: var(--mat-regular);
+    backdrop-filter: var(--mat-regular);
+  }
+  html[data-tv='1'] .detail-stage {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--color-strip-veil);
+  }
+  html[data-legacy-css='1'] .detail-stage {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--color-elevated);
+  }
+}
+
+/* 列表页 / 搜索页的吸顶玻璃条：与顶栏同一层纱，滚动时内容从下面穿过。
+ * TV 竖屏按移动端保留；只有 TV 横屏（方向键遥控场景）退回普通流。 */
+.glass-sticky-bar {
+  position: sticky;
+  top: var(--header-h);
+  z-index: 20;
+  background: var(--color-header-veil);
+  border-bottom: 1px solid var(--color-line);
+  -webkit-backdrop-filter: var(--mat-regular);
+  backdrop-filter: var(--mat-regular);
+}
+@media (orientation: landscape) {
+  html[data-tv='1'] .glass-sticky-bar {
+    position: static !important;
+    padding-top: 0;
+    padding-bottom: 0;
+    background: transparent;
+    border-bottom-color: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+html[data-legacy-css='1'] .glass-sticky-bar {
+  background: var(--color-elevated);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.search-bar-glass {
+  background: var(--color-header-veil);
+  border-radius: 1.25rem;
+  padding: 0.25rem 0.4rem;
+  -webkit-backdrop-filter: var(--mat-regular);
+  backdrop-filter: var(--mat-regular);
+  box-shadow: inset 0 0 0 1px var(--color-line-hover), 0 6px 20px rgb(0 0 0 / 0.14);
+}
+/* 让玻璃成为搜索框本体，而不是只露出输入框外一圈 4px 的边 */
+html:not([data-tv='1']) .search-bar-glass input,
+html[data-tv='1'] .search-bar-glass input {
+  background: transparent;
+}
+@media (orientation: landscape) {
+  html[data-tv='1'] .search-bar-glass {
+    position: static !important;
+    padding: 0;
+    border-radius: 0;
+    border-bottom: 0;
+    background: transparent;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  html[data-tv='1'] .search-bar-glass input {
+    background: var(--color-field);
+  }
+}
+html[data-legacy-css='1'] .search-bar-glass {
+  background: var(--color-elevated);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (max-width: 639px) {
+  .search-bar-glass {
+    border-radius: 0;
+    padding: 0.5rem 0.75rem;
+    box-shadow: none;
+    border-bottom: 1px solid var(--color-line);
+  }
 }
 
 /*
@@ -3140,6 +3308,74 @@ html[data-legacy-css='1'] .hero-bg {
   }
   html[data-tv='1'] .hero-poster {
     width: 4.5rem;
+  }
+}
+
+/*
+ * hero 全幅化（2026-12-23）：负 margin 由模板拉到内容区整宽，这里补齐
+ * 内容对齐、底部渐隐和玻璃信息层。TV 横屏保留紧凑布局（不加内层 padding/blur，
+ * 避免把首行海报顶出 640 高视口）；竖屏 TV 走 Web 同款。
+ */
+.hero-card--bleed {
+  background: var(--color-elevated);
+  border-radius: 0 0 1.5rem 1.5rem;
+  box-shadow: var(--shadow-1);
+}
+html[data-tv='1'] .hero-card--bleed {
+  box-shadow: none;
+}
+@media (orientation: portrait) {
+  html[data-tv='1'] .hero-card--bleed {
+    box-shadow: var(--shadow-1);
+  }
+}
+.hero-card--bleed .hero-body {
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
+.hero-card--bleed .hero-scrim {
+  background:
+    linear-gradient(to bottom, rgba(0, 0, 0, 0) 42%, var(--color-base) 100%),
+    var(--hero-scrim);
+}
+.hero-card--bleed .hero-info {
+  padding: 0.75rem 0.9rem;
+  border-radius: 1rem;
+  background: rgba(12, 14, 22, 0.32);
+  border: 1px solid var(--hero-line);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+html[data-mode='light'] .hero-card--bleed .hero-info {
+  background: rgba(255, 255, 255, 0.5);
+}
+html[data-legacy-css='1'] .hero-card--bleed .hero-info {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: rgba(12, 14, 22, 0.55);
+}
+html[data-tv='1'] .hero-card--bleed .hero-body {
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
+html[data-tv='1'] .hero-card--bleed .hero-info {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (max-width: 639px) {
+  .hero-card--bleed .hero-body {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
+  html[data-tv='1'] .hero-card--bleed .hero-body {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
+  .hero-card--bleed .hero-info {
+    padding: 0.55rem 0.65rem;
   }
 }
 

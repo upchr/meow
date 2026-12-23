@@ -201,6 +201,15 @@ public final class HealthRoutes {
         public volatile long lastSlowEmptyAt;
         /** 上一次慢空 TTL 到期放行的时刻（放行本身也要节流）。 */
         public volatile long lastSlowEmptyProbeAt;
+        /** 最近一次手动「站点体检」（/api/health/probe）的时间和结果；与 lastProbeAt 的 TTL 放行含义无关。 */
+        public volatile long probeAt;
+        public volatile boolean probeOk;
+        public volatile long probeMs;
+        public volatile String probeError = "";
+        /** 最近一次体检失败归类（缺失运行时 / 缺源包 / 待配置 / 超时 / DNS…），与体检分类数无关 */
+        public volatile String probeFailKind = "";
+        public volatile int probeClasses;
+        public volatile int probeItems;
     }
 
     private static final Map<String, SiteHealth> HEALTH = new ConcurrentHashMap<>();
@@ -267,6 +276,40 @@ public final class HealthRoutes {
         if (e.contains("SSL") || e.contains("TLS") || e.contains("certificate")) return Kind.TLS;
         if (e.contains("Cancel") || e.contains("Interrupted")) return Kind.CANCEL;
         return Kind.ERROR;
+    }
+
+    /**
+     * 体检失败的可行动归类（前端按它给「缺运行时 / 缺源包 / 待配置」等提示）。
+     * 只根据错误文本与 unsupported 原因判断，不改变调度/健康分。
+     */
+    public static String failKindOf(String error, boolean unsupported, String unsupportedReason) {
+        String raw = ((error == null ? "" : error) + " " + (unsupportedReason == null ? "" : unsupportedReason)).trim();
+        if (raw.isEmpty()) return unsupported ? "unsupported" : "error";
+        String e = raw.toLowerCase();
+        if (e.contains("cancel") || e.contains("interrupt")) return "cancel";
+        if (e.contains("timeout") || e.contains("timed out") || e.contains("超时")) return "timeout";
+        if (e.contains("unknownhost") || e.contains("host resolution") || e.contains("nodename")
+                || e.contains("name or service not known") || e.contains("dns")) return "dns";
+        if (e.contains("ssl") || e.contains("tls") || e.contains("certificate") || e.contains("证书")) return "tls";
+        // 注意：不能裸判 "runtime" —— 堆栈里的 RuntimeException 会把缺类误报成缺运行时
+        if (e.contains("jsruntime") || e.contains("pyruntime") || e.contains("运行时")
+                || e.contains("quickjs") || e.contains("python") || e.contains("脚本运行时")
+                || e.contains("runtime not") || e.contains("runtime 未") || e.contains("missing runtime")
+                || e.contains("node 未") || e.contains("node.js") || (e.contains("脚本") && e.contains("未")))
+            return "missing_runtime";
+        if (e.contains("classnotfound") || e.contains("cannot load spider") || e.contains("spider 类")
+                || e.contains("源 jar") || e.contains("jar 未") || e.contains("jar 下载") || e.contains("jar")
+                || e.contains("缺少类") || e.contains("spider")) return "missing_jar";
+        if (e.contains("ext 为空") || e.contains("ext missing") || e.contains("cookie") || e.contains("token")
+                || e.contains("需要配置") || e.contains("待配置") || e.contains("未配置")
+                || e.contains("配置缺失")) return "need_config";
+        if (e.contains("需要浏览器取页")) return "unsupported";
+        if (e.contains("http") || e.contains("status") || e.contains("403") || e.contains("404")
+                || e.contains("429") || e.contains("500") || e.contains("502") || e.contains("503")) return "http_error";
+        if (e.contains("json") || e.contains("parse") || e.contains("解析") || e.contains("html")) return "parse_error";
+        if (e.contains("empty") || e.contains("空")) return "empty";
+        if (unsupported) return "unsupported";
+        return "error";
     }
 
     public static SiteHealth healthOf(String site) {
@@ -859,6 +902,27 @@ public final class HealthRoutes {
         saveQuietly();
     }
 
+    /** 记录一次手动站点体检结果（/api/health/probe）；不改累计健康计数，只供摘要展示。 */
+    public static void recordProbeResult(
+            String site, boolean ok, long ms, String error, int classes, int items) {
+        recordProbeResult(site, ok, ms, error, classes, items, "");
+    }
+
+    /** 带失败归类的体检落盘入口（ApiServer.probeOne 调）。 */
+    public static void recordProbeResult(
+            String site, boolean ok, long ms, String error, int classes, int items, String failKind) {
+        if (site == null || site.isEmpty()) return;
+        SiteHealth h = healthOf(site);
+        h.probeAt = System.currentTimeMillis();
+        h.probeOk = ok;
+        h.probeMs = Math.max(0L, ms);
+        h.probeError = error == null ? "" : error;
+        h.probeFailKind = ok ? "" : (failKind == null ? "" : failKind);
+        h.probeClasses = Math.max(0, classes);
+        h.probeItems = Math.max(0, items);
+        saveQuietly();
+    }
+
     /** {@code /api/health/state} 的响应体。 */
     public static String stateJson() {
         JSONArray degraded = new JSONArray();
@@ -876,7 +940,14 @@ public final class HealthRoutes {
                         .put("unsupportedReason", h.unsupportedReason)
                         .put("lastCount", h.lastCount)
                         .put("lastCostMs", h.lastCostMs)
-                        .put("lastOkAt", h.lastOkAt).put("lastFailAt", h.lastFailAt);
+                        .put("lastOkAt", h.lastOkAt).put("lastFailAt", h.lastFailAt)
+                        .put("probeAt", h.probeAt)
+                        .put("probeOk", h.probeOk)
+                        .put("probeMs", h.probeMs)
+                        .put("probeError", h.probeError)
+                        .put("probeFailKind", h.probeFailKind)
+                        .put("probeClasses", h.probeClasses)
+                        .put("probeItems", h.probeItems);
                 if (h.degraded) degraded.put(e.getKey());
                 if (h.disabled) disabled.put(e.getKey());
                 if (h.unsupported) unsupported.put(e.getKey());
@@ -973,7 +1044,14 @@ public final class HealthRoutes {
                          * （timeoutStreak 还在、但没有基准时间）。
                          */
                         .put("lastTimeoutAt", h.lastTimeoutAt)
-                        .put("lastProbeAt", h.lastProbeAt);
+                        .put("lastProbeAt", h.lastProbeAt)
+                        .put("probeAt", h.probeAt)
+                        .put("probeOk", h.probeOk)
+                        .put("probeMs", h.probeMs)
+                        .put("probeError", h.probeError)
+                        .put("probeFailKind", h.probeFailKind)
+                        .put("probeClasses", h.probeClasses)
+                        .put("probeItems", h.probeItems);
                 items.put(e.getKey(), o);
             }
             JSONObject root = new JSONObject();
@@ -1040,6 +1118,13 @@ public final class HealthRoutes {
                 h.timeoutStreak = o.optInt("timeoutStreak");
                 h.lastTimeoutAt = o.optLong("lastTimeoutAt");
                 h.lastProbeAt = o.optLong("lastProbeAt");
+                h.probeAt = o.optLong("probeAt");
+                h.probeOk = o.optBoolean("probeOk");
+                h.probeMs = o.optLong("probeMs");
+                h.probeError = o.optString("probeError", "");
+                h.probeFailKind = o.optString("probeFailKind", "");
+                h.probeClasses = o.optInt("probeClasses");
+                h.probeItems = o.optInt("probeItems");
                 // 窗口是老版本没有的字段：读不到就保持空窗口，
                 // 第一次调用会自然填上（分数从 0 开始，不偏袒任何源）
                 String win = o.optString("win", "");
