@@ -1146,6 +1146,19 @@ html[data-tv='1'] .app-header [data-site-menu] {
 html[data-tv='1'] .tv-unstick {
   position: static !important;
 }
+/*
+ * TV 竖屏（窄宽度 ≤639）同样不启用内容吸顶：首页分类胶囊的 max-sm:sticky、
+ * 设置页窄屏分区胶囊的 sticky 都会命中，但 TV 遥控器无法把焦点移进 sticky 层，
+ * tv-nav 还会把 sticky 祖先当钉住层；统一恢复普通文档流、去掉玻璃底。
+ */
+html[data-tv='1'] .cat-chips,
+html[data-tv='1'] [data-sticky-top] {
+  position: static !important;
+  background: transparent;
+  border-bottom: 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 @media (min-width: 1280px) {
   html[data-tv='1'] {
     font-size: 1.125rem;
