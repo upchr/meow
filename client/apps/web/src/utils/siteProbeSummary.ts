@@ -110,7 +110,11 @@ export function summarizeSiteProbes(
       const kind = d?.probeFailKind || 'error'
       out.failKinds[kind] = (out.failKinds[kind] || 0) + 1
     } else if (v === 'timeout') out.timeout++
-    else if (v === 'unsupported') out.unsupported++
+    else if (v === 'unsupported') {
+      out.unsupported++
+      // 待配置站点同样带具体缺口（缺运行时/缺源包等），摘要里一起归类，避免只剩一个“待配置”
+      if (d?.probeFailKind) out.failKinds[d.probeFailKind] = (out.failKinds[d.probeFailKind] || 0) + 1
+    }
     else if (v === 'disabled') out.disabled++
   }
   return out

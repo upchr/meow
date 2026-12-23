@@ -28,7 +28,7 @@ describe('站点体检摘要', () => {
       ok2: { probeAt: 200, probeOk: true, probeMs: 80, probeClasses: 3 },
       failed1: { probeAt: 150, probeOk: false, probeMs: 500, probeError: 'ConnectException: refused' },
       timeout1: { probeAt: 180, probeOk: false, probeMs: 8000, probeError: 'timeout' },
-      unsupported1: { probeAt: 190, probeOk: false, probeMs: 10, probeError: 'jsRuntime 未配置' },
+      unsupported1: { probeAt: 190, probeOk: false, probeMs: 10, probeError: 'jsRuntime 未配置', probeFailKind: 'missing_runtime' },
       disabled1: { probeAt: 210, probeOk: true, probeMs: 50 },
     }
     details.failed1.probeFailKind = 'http_error'
@@ -43,7 +43,7 @@ describe('站点体检摘要', () => {
       disabled: 1,
       unchecked: 1,
       lastAt: 210,
-      failKinds: { http_error: 1 },
+      failKinds: { http_error: 1, missing_runtime: 1 },
     })
   })
 
