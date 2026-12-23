@@ -30,6 +30,30 @@ class _Resp:
         return False
 
 
+class _SseResp:
+    headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+
+    def __init__(self, events):
+        lines = []
+        for event in events:
+            if event == "[DONE]":
+                lines.append(b"data: [DONE]\n")
+            else:
+                lines.append(
+                    ("data: " + json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+                )
+        self._lines = lines
+
+    def __iter__(self):
+        return iter(self._lines)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
 def _http_error(url: str, code: int) -> urllib.error.HTTPError:
     return urllib.error.HTTPError(url, code, "boom", {}, io.BytesIO(b"err"))
 
@@ -193,6 +217,41 @@ class LlmRetryTest(unittest.TestCase):
         self.assertEqual(payloads[0]["max_tokens"], 32)
         self.assertEqual(payloads[1]["max_tokens"], 64)
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [llm.REASONING_BACKOFF])
+
+    def test_streaming_request_accumulates_content_reasoning_and_tool_calls(self):
+        events = [
+            {"choices": [{"index": 0, "delta": {
+                "role": "assistant", "content": "", "reasoning_content": "想"
+            }}]},
+            {"choices": [{"index": 0, "delta": {"reasoning_content": "一下"}}]},
+            {"choices": [{"index": 0, "delta": {"content": "好"}}]},
+            {"choices": [{"index": 0, "delta": {"content": "的"}}]},
+            {"choices": [{"index": 0, "delta": {"tool_calls": [{
+                "index": 0, "id": "call_1", "type": "function",
+                "function": {"name": "search_docs", "arguments": '{"query":'},
+            }]}}]},
+            {"choices": [{"index": 0, "delta": {"tool_calls": [{
+                "index": 0, "function": {"arguments": '"转码"}'},
+            }]}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+            {"choices": [], "usage": {"prompt_tokens": 10}},
+            "[DONE]",
+        ]
+        seen = []
+
+        def fake_urlopen(req, timeout=None):
+            seen.append(json.loads(req.data))
+            return _SseResp(events)
+
+        with patch("meowbot.llm.urllib.request.urlopen", side_effect=fake_urlopen):
+            msg = llm.chat(self.config, self.messages)
+
+        self.assertTrue(seen[0]["stream"])
+        self.assertEqual(msg["content"], "好的")
+        self.assertEqual(msg["reasoning_content"], "想一下")
+        self.assertEqual(msg["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "search_docs")
+        self.assertEqual(msg["tool_calls"][0]["function"]["arguments"], '{"query":"转码"}')
 
     def test_reasoning_only_twice_degrades_to_next_candidate(self):
         empty = {"choices": [{"message": {"content": "", "reasoning_content": "thinking..."}}]}

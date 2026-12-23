@@ -4,6 +4,7 @@ import dataclasses
 import json
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -608,6 +609,44 @@ class ModelFirstTest(unittest.TestCase):
         self.assertEqual(record["slots"]["platform"], "Windows")
         self.assertEqual(record["slots"]["version"], "1.5.13")
         self.assertEqual(record["slots"]["symptom"], "转码卡顿")
+
+    def test_parallel_tool_calls_run_concurrently_and_keep_order(self):
+        first = {
+            "content": "",
+            "tool_calls": [
+                self._call("search_docs", '{"query":"转码"}', "c1"),
+                self._call("search_docs", '{"query":"片库"}', "c2"),
+            ],
+        }
+        captured = {}
+        barrier = threading.Barrier(2, timeout=3)
+
+        def fake_chat(config, messages, **kwargs):
+            if not any(m.get("tool_calls") for m in messages):
+                return first
+            captured["tool_msgs"] = [m for m in messages if m.get("role") == "tool"]
+            return {"content": "优先直连播放。\n依据：guide/library.md"}
+
+        def fake_run(name, args, member_openid, group_openid):
+            # 两个调用必须同时进入；如果引擎仍然串行，第一个调用会在这里超时。
+            barrier.wait()
+            query = json.loads(args)["query"]
+            return ToolResult(f"结果:{query}", sources=[("guide/library.md", "片库")])
+
+        with patch("meowbot.engine.llm.chat", side_effect=fake_chat), patch.object(
+            self.engine.toolbox, "run", side_effect=fake_run
+        ):
+            answer = self.engine.answer("g", "u", "量子纠缠")
+
+        self.assertEqual(answer.meta["status"], "agent")
+        self.assertEqual(
+            [m["content"] for m in captured["tool_msgs"]],
+            ["结果:转码", "结果:片库"],
+        )
+        self.assertEqual(
+            [m["tool_call_id"] for m in captured["tool_msgs"]],
+            ["c1", "c2"],
+        )
 
 
 class NewToolsTest(unittest.TestCase):

@@ -94,6 +94,7 @@ class Toolbox:
         self.settings = settings
         self._symbol_cache: tuple[float, list[dict]] | None = None
         self._symbol_warm_started = False
+        self._symbol_lock = threading.Lock()
         # 由 App 注入的群上下文快照提供者；由模型按需调用 read_group_context。
         self.context_provider = None
         self._turn = threading.local()
@@ -1467,56 +1468,61 @@ class Toolbox:
         cached = getattr(self, "_symbol_cache", None)
         if cached and now - cached[0] < SYMBOL_CACHE_TTL:
             return cached[1]
-        src_exts = {
-            ".py", ".ts", ".tsx", ".js", ".jsx", ".java", ".kt", ".go", ".rs",
-            ".c", ".h", ".cpp",
-        }
-        entries: list[dict] = []
-        files = 0
-        for root in self.config.code_roots:
-            root = Path(root)
-            if not root.exists():
-                continue
-            try:
-                paths = self._walk_files(root)
-            except OSError:
-                continue
-            for path in paths:
-                if files >= 10000 or len(entries) >= 20000:
-                    break
-                if not path.is_file() or path.suffix.lower() not in src_exts:
-                    continue
-                if any(part in SKIP_DIRS for part in path.parts):
-                    continue
-                low_name = path.name.lower()
-                if any(s in low_name for s in SECRET_NAMES):
+        with self._symbol_lock:
+            now = time.time()
+            cached = getattr(self, "_symbol_cache", None)
+            if cached and now - cached[0] < SYMBOL_CACHE_TTL:
+                return cached[1]
+            src_exts = {
+                ".py", ".ts", ".tsx", ".js", ".jsx", ".java", ".kt", ".go", ".rs",
+                ".c", ".h", ".cpp",
+            }
+            entries: list[dict] = []
+            files = 0
+            for root in self.config.code_roots:
+                root = Path(root)
+                if not root.exists():
                     continue
                 try:
-                    if path.stat().st_size > MAX_CODE_FILE_BYTES:
-                        continue
-                    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    paths = self._walk_files(root)
                 except OSError:
                     continue
-                files += 1
-                try:
-                    rel = path.relative_to(root).as_posix()
-                except ValueError:
-                    rel = path.as_posix()
-                for lineno, line in enumerate(lines, 1):
-                    if len(line) > 400:
+                for path in paths:
+                    if files >= 10000 or len(entries) >= 20000:
+                        break
+                    if not path.is_file() or path.suffix.lower() not in src_exts:
                         continue
-                    for regex, kind in self._SYMBOL_DEFS:
-                        m = regex.match(line)
-                        if m:
-                            entries.append({
-                                "name": m.group(1),
-                                "kind": kind,
-                                "rel": rel,
-                                "line": lineno,
-                            })
-                            break
-        self._symbol_cache = (now, entries)
-        return entries
+                    if any(part in SKIP_DIRS for part in path.parts):
+                        continue
+                    low_name = path.name.lower()
+                    if any(s in low_name for s in SECRET_NAMES):
+                        continue
+                    try:
+                        if path.stat().st_size > MAX_CODE_FILE_BYTES:
+                            continue
+                        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    except OSError:
+                        continue
+                    files += 1
+                    try:
+                        rel = path.relative_to(root).as_posix()
+                    except ValueError:
+                        rel = path.as_posix()
+                    for lineno, line in enumerate(lines, 1):
+                        if len(line) > 400:
+                            continue
+                        for regex, kind in self._SYMBOL_DEFS:
+                            m = regex.match(line)
+                            if m:
+                                entries.append({
+                                    "name": m.group(1),
+                                    "kind": kind,
+                                    "rel": rel,
+                                    "line": lineno,
+                                })
+                                break
+            self._symbol_cache = (now, entries)
+            return entries
 
     def _code_search_rg(
         self, roots: list[str], terms: list[str], code_only: bool, max_per_file: int = 8

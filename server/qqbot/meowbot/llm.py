@@ -39,6 +39,143 @@ def _has_json_object(text: str) -> bool:
     return any(True for _ in _iter_json_objects(text))
 
 
+def _resp_header(resp, name: str) -> str:
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return ""
+    try:
+        return str(headers.get(name) or "").lower()
+    except Exception:
+        return ""
+
+
+def _iter_stream_lines(resp):
+    """兼容真实 HTTPResponse（逐行迭代）和测试里的假响应对象。"""
+    if hasattr(resp, "__iter__"):
+        yield from resp
+    else:
+        raw = resp.read()
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "ignore")
+        yield from str(raw or "").splitlines()
+
+
+def _stream_chat_response(resp, deadline: float | None = None) -> dict:
+    """消费 OpenAI 兼容的 SSE 流，拼回非流式的 choices/message 结构。
+
+    推理模型的 reasoning_content 和 tool_calls 分片都会累积；每收到一行检查一次
+    deadline，预算耗尽时直接关闭连接，避免上游在 bot 放弃后继续生成。
+    """
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    tool_calls: dict[int, dict] = {}
+    finish_reason = ""
+    meta_id = ""
+    model = ""
+    usage: dict = {}
+    saw_chunk = False
+
+    for raw in _iter_stream_lines(resp):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("LLM 调用超过总时间预算")
+        if isinstance(raw, bytes):
+            line = raw.decode("utf-8", "ignore").strip()
+        else:
+            line = str(raw).strip()
+        if not line or not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            if data == "[DONE]":
+                break
+            continue
+        try:
+            event = json.loads(data)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        saw_chunk = True
+        if event.get("id"):
+            meta_id = str(event["id"])
+        if event.get("model"):
+            model = str(event["model"])
+        if isinstance(event.get("usage"), dict):
+            usage = event["usage"]
+        choices = event.get("choices") or []
+        if not choices:
+            continue
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            delta = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        if delta.get("content"):
+            chunk = delta["content"]
+            if isinstance(chunk, str):
+                content_parts.append(chunk)
+            elif isinstance(chunk, list):
+                for part in chunk:
+                    if isinstance(part, dict) and part.get("type") == "text":
+                        content_parts.append(str(part.get("text") or ""))
+        reasoning = delta.get("reasoning_content")
+        if reasoning is None:
+            reasoning = delta.get("reasoning")
+        if reasoning:
+            reasoning_parts.append(str(reasoning))
+        for tc in delta.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            idx = tc.get("index")
+            try:
+                idx = int(idx)
+            except (TypeError, ValueError):
+                idx = len(tool_calls)
+            entry = tool_calls.setdefault(
+                idx,
+                {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+            )
+            if tc.get("id"):
+                entry["id"] = str(tc["id"])
+            if tc.get("type"):
+                entry["type"] = str(tc["type"])
+            fn = tc.get("function") or {}
+            if isinstance(fn, dict):
+                if fn.get("name"):
+                    entry["function"]["name"] += str(fn["name"])
+                if fn.get("arguments"):
+                    entry["function"]["arguments"] += str(fn["arguments"])
+        if choice.get("finish_reason"):
+            finish_reason = str(choice["finish_reason"])
+
+    if not saw_chunk:
+        raise ValueError("LLM 流式响应为空")
+    message: dict = {"role": "assistant", "content": "".join(content_parts)}
+    if reasoning_parts:
+        message["reasoning_content"] = "".join(reasoning_parts)
+    if tool_calls:
+        ordered = []
+        for idx in sorted(tool_calls):
+            item = tool_calls[idx]
+            fn = item.get("function") or {}
+            if not fn.get("name") and not fn.get("arguments"):
+                continue
+            if not item.get("id"):
+                item["id"] = f"call_stream_{idx}"
+            ordered.append(item)
+        if ordered:
+            message["tool_calls"] = ordered
+    return {
+        "id": meta_id or "chatcmpl-stream",
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": message,
+            "finish_reason": finish_reason,
+        }],
+        "usage": usage,
+    }
+
+
 def _post_chat(
     url: str,
     payload: dict,
@@ -47,10 +184,14 @@ def _post_chat(
     retries=RETRY_DELAYS,
     deadline: float | None = None,
 ) -> dict:
-    """POST /chat/completions，瞬时错误退避重试，其余异常原样抛出。
+    """POST /chat/completions（流式），瞬时错误退避重试，其余异常原样抛出。
 
     deadline 是绝对 monotonic 截止时间；设置后总耗时不会超过这个预算。
+    请求走 SSE 流式，让超时/断开时能真正停止上游继续生成；响应同时兼容
+    非流式 JSON（部分本地假服务或测试桩）。
     """
+    payload = dict(payload or {})
+    payload["stream"] = True
     last: Exception | None = None
     for delay in (0.0,) + tuple(retries):
         if deadline is not None and delay:
@@ -74,7 +215,14 @@ def _post_chat(
         )
         try:
             with urllib.request.urlopen(req, timeout=attempt_timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                ctype = _resp_header(resp, "Content-Type")
+                if "text/event-stream" in ctype:
+                    return _stream_chat_response(resp, deadline)
+                raw = resp.read()
+                text = raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else str(raw or "")
+                if text.lstrip().startswith(("data:", "event:")):
+                    return _stream_chat_response(text.splitlines(), deadline)
+                return json.loads(text)
         except urllib.error.HTTPError as exc:
             if exc.code not in RETRY_CODES:
                 raise

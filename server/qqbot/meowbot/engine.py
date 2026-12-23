@@ -10,6 +10,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
@@ -932,16 +933,125 @@ class Engine:
             messages.append({"role": "assistant", "content": content, "tool_calls": batch})
             timed_out = False
             batch_progress = False
+            turn_message_id = getattr(self.toolbox._turn, "message_id", "")
+
+            # 同一轮模型给出的多个工具调用彼此独立，并发执行；结果仍按调用顺序回填。
+            # 若同时给出 ask_user，保持原顺序语义：它之前的工具照常执行，ask_user 立即结束本轮。
+            stop_at = len(batch)
             for idx, call in enumerate(batch):
+                fn = call.get("function") or {}
+                if str(fn.get("name") or "") == "ask_user" and not quick_answer.strip():
+                    stop_at = idx + 1
+                    break
+            entries: list[dict] = []
+            to_run: list[int] = []
+            for idx, call in enumerate(batch[:stop_at]):
                 fn = call.get("function") or {}
                 name = str(fn.get("name") or "")
                 raw_args = str(fn.get("arguments") or "")
-                used_tools.append(name)
-                calls_total += 1
-                tool_started = time.monotonic()
-                if time.monotonic() > tool_deadline:
+                call_id = call.get("id") or f"call_{calls_total + idx + 1}"
+                cache_key = _tool_cache_key(name, raw_args)
+                if name == "ask_user":
+                    kind = "ask_user"
+                elif tool_cache.get(cache_key) is not None:
+                    kind = "cached"
+                else:
+                    kind = "run"
+                entry = {
+                    "idx": idx,
+                    "call_id": call_id,
+                    "name": name,
+                    "raw_args": raw_args,
+                    "cache_key": cache_key,
+                    "started": time.monotonic(),
+                    "kind": kind,
+                    "result": None,
+                    "timed_out": False,
+                }
+                entries.append(entry)
+                if kind == "run":
+                    to_run.append(len(entries) - 1)
+
+            if time.monotonic() > tool_deadline:
+                timed_out = True
+                timeout_started = time.monotonic()
+                for rest in batch:
+                    fn = rest.get("function") or {}
+                    rest_id = rest.get("id") or f"call_{calls_total}"
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": rest_id,
+                            "content": "系统提示：本轮工具时间预算已用完，停止调用工具，请基于已获得的资料直接给出最终回答。",
+                        }
+                    )
+                    trace.append(
+                        {
+                            "step": step + 1,
+                            "name": str(fn.get("name") or ""),
+                            "args": str(fn.get("arguments") or "")[:200],
+                            "ms": int((time.monotonic() - timeout_started) * 1000),
+                            "ok": 0,
+                            "sources": [],
+                            "note": "timeout_skipped",
+                        }
+                    )
+                break
+
+            def _run_tool(entry: dict) -> ToolResult:
+                if turn_message_id:
+                    try:
+                        self.toolbox._turn.message_id = turn_message_id
+                    except Exception:
+                        pass
+                return self.toolbox.run(
+                    entry["name"], entry["raw_args"], member_openid, group_openid
+                )
+
+            if len(to_run) == 1:
+                # 单工具同步执行，保留当前线程上的 tool 上下文（message_id 等）。
+                entry = entries[to_run[0]]
+                try:
+                    entry["result"] = self.toolbox.run(
+                        entry["name"], entry["raw_args"], member_openid, group_openid
+                    )
+                except Exception as exc:
+                    log.warning("agent tool %s 异常：%s", entry["name"], type(exc).__name__)
+                    entry["result"] = ToolResult(f"工具执行失败（{type(exc).__name__}）")
+            elif len(to_run) > 1:
+                executor = ThreadPoolExecutor(
+                    max_workers=min(4, len(to_run)),
+                    thread_name_prefix="meow-tool",
+                )
+                try:
+                    futures = {}
+                    for pos in to_run:
+                        entry = entries[pos]
+                        future = executor.submit(_run_tool, entry)
+                        entry["future"] = future
+                        futures[future] = entry
+                    wait_budget = max(0.0, tool_deadline - time.monotonic())
+                    done, not_done = futures_wait(list(futures), timeout=wait_budget)
+                    for future, entry in futures.items():
+                        if future in done:
+                            try:
+                                entry["result"] = future.result()
+                            except Exception as exc:
+                                log.warning("agent tool %s 异常：%s", entry["name"], type(exc).__name__)
+                                entry["result"] = ToolResult(f"工具执行失败（{type(exc).__name__}）")
+                        else:
+                            entry["timed_out"] = True
+                    for future in not_done:
+                        future.cancel()
+                finally:
+                    executor.shutdown(wait=False)
+
+            for entry in entries:
+                if entry.get("timed_out"):
                     timed_out = True
-                    for rest in batch[idx:]:
+                    timeout_started = entry["started"]
+                    for rest in batch[entry["idx"]:]:
+                        fn = rest.get("function") or {}
                         rest_id = rest.get("id") or f"call_{calls_total}"
                         messages.append(
                             {
@@ -953,40 +1063,49 @@ class Engine:
                         trace.append(
                             {
                                 "step": step + 1,
-                                "name": str((rest.get("function") or {}).get("name") or ""),
-                                "args": str((rest.get("function") or {}).get("arguments") or "")[:200],
-                                "ms": int((time.monotonic() - tool_started) * 1000),
+                                "name": str(fn.get("name") or ""),
+                                "args": str(fn.get("arguments") or "")[:200],
+                                "ms": int((time.monotonic() - timeout_started) * 1000),
                                 "ok": 0,
                                 "sources": [],
                                 "note": "timeout_skipped",
                             }
                         )
                     break
+
+                name = entry["name"]
+                raw_args = entry["raw_args"]
+                call_id = entry["call_id"]
+                cache_key = entry["cache_key"]
+                tool_started = entry["started"]
+                used_tools.append(name)
+                calls_total += 1
                 call_key = (name, raw_args.strip())
                 call_counts[call_key] = call_counts.get(call_key, 0) + 1
-                cache_key = _tool_cache_key(name, raw_args)
-                cached = tool_cache.get(cache_key)
-                if cached is not None:
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": call.get("id") or f"call_{calls_total}",
-                            "content": "系统提示：相同工具和参数本轮已调用过，直接复用缓存结果：\n"
-                            + cached.content,
-                        }
-                    )
-                    trace.append(
-                        {
-                            "step": step + 1,
-                            "name": name,
-                            "args": raw_args[:200],
-                            "ms": int((time.monotonic() - tool_started) * 1000),
-                            "ok": 1,
-                            "sources": [],
-                            "note": "duplicate_cached",
-                        }
-                    )
-                    continue
+
+                if entry["kind"] == "cached":
+                    cached = tool_cache.get(cache_key)
+                    if cached is not None:
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "content": "系统提示：相同工具和参数本轮已调用过，直接复用缓存结果：\n"
+                                + cached.content,
+                            }
+                        )
+                        trace.append(
+                            {
+                                "step": step + 1,
+                                "name": name,
+                                "args": raw_args[:200],
+                                "ms": int((time.monotonic() - tool_started) * 1000),
+                                "ok": 1,
+                                "sources": [],
+                                "note": "duplicate_cached",
+                            }
+                        )
+                        continue
 
                 if name == "ask_user":
                     if quick_answer.strip():
@@ -995,7 +1114,7 @@ class Engine:
                         messages.append(
                             {
                                 "role": "tool",
-                                "tool_call_id": call.get("id") or f"call_{calls_total}",
+                                "tool_call_id": call_id,
                                 "content": (
                                     "系统提示：这个问题已由上面的高频手册直答/固定事实完整覆盖，"
                                     "不需要追问设备或平台。请直接结合卡片内容回答用户，"
@@ -1074,12 +1193,8 @@ class Engine:
                         self.sessions.add(key, session_q, ask_q[:max_chars])
                     return Answer(ask_q[:max_chars], meta)
 
-                try:
-                    result = self.toolbox.run(name, raw_args, member_openid, group_openid)
-                except Exception as exc:
-                    log.warning("agent tool %s 异常：%s", name, type(exc).__name__)
-                    result = ToolResult(f"工具执行失败（{type(exc).__name__}）")
-                if name != "ask_user" and result.content and not result.content.startswith("工具执行失败"):
+                result = entry.get("result") or ToolResult("工具执行失败（未知）")
+                if result.content and not result.content.startswith("工具执行失败"):
                     tool_cache[cache_key] = result
                 for source, _title in result.sources:
                     if source not in seen_sources:
@@ -1092,7 +1207,7 @@ class Engine:
                 messages.append(
                     {
                         "role": "tool",
-                        "tool_call_id": call.get("id") or f"call_{calls_total}",
+                        "tool_call_id": call_id,
                         "content": result.content,
                     }
                 )
