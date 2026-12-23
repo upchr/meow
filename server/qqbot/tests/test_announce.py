@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import sqlite3
 import sys
 import tempfile
 import time
@@ -23,6 +24,7 @@ class FakeHTTP:
         self.calls = []
         self.put_calls = []
         self.delete_calls = []
+        self.media_seq = 0
         self.fail = False
 
     def __call__(self, url, payload, headers):
@@ -37,9 +39,15 @@ class FakeHTTP:
                 "presigned_url": "https://upload.example/put",
             }
         if url.endswith("/v2/media-images/complete"):
+            self.media_seq += 1
+            n = self.media_seq
             return 200, {
-                "image_id": "IMG1",
-                "url": "qqbot-media://image/v1/token",
+                "image_id": "IMG1" if n == 1 else f"IMG{n}",
+                "url": (
+                    "qqbot-media://image/v1/token"
+                    if n == 1
+                    else f"qqbot-media://image/v1/token{n}"
+                ),
             }
         if url.endswith("/messages"):
             if self.fail:
@@ -226,6 +234,67 @@ class AnnouncementTest(unittest.TestCase):
         self.assertIn("配文", content)
         self.assertIn("![配图](qqbot-media://image/v1/token)", content)
 
+    def test_multi_image_with_text_native_captions(self):
+        image1 = self.root / "a.png"
+        image2 = self.root / "b.png"
+        image1.write_bytes(PNG)
+        image2.write_bytes(PNG)
+        self.store.create_batch(
+            batch="b1", send_at=0, groups=["g1"], text="配文",
+            image_path=str(image1), image_paths=[str(image1), str(image2)],
+            image_mode="upload", at_all=False, operator="test",
+        )
+        row = self.store.due(time.time() + 1)[0]
+        self.assertEqual(row["image_paths"], [str(image1), str(image2)])
+        ok, error = self.service.send_one(row)
+        self.assertTrue(ok, error)
+        messages = self._messages()
+        self.assertEqual([call[1].get("msg_type") for call in messages], [7, 7])
+        self.assertEqual([call[1].get("content") for call in messages], ["配文", ""])
+        files = [call for call in self.http.calls if call[0].endswith("/files")]
+        self.assertEqual(len(files), 2)
+        self.assertFalse(any("/media-images/" in call[0] for call in self.http.calls))
+
+    def test_multi_image_only_native_order(self):
+        image1 = self.root / "a.png"
+        image2 = self.root / "b.png"
+        image1.write_bytes(PNG)
+        image2.write_bytes(PNG)
+        self.store.create_batch(
+            batch="b1", send_at=0, groups=["g1"], text="",
+            image_path=str(image1), image_paths=[str(image1), str(image2)],
+            image_mode="upload", at_all=False, operator="test",
+        )
+        row = self.store.due(time.time() + 1)[0]
+        ok, error = self.service.send_one(row)
+        self.assertTrue(ok, error)
+        messages = self._messages()
+        self.assertEqual([call[1].get("msg_type") for call in messages], [7, 7])
+        self.assertEqual([call[1].get("content") for call in messages], ["", ""])
+
+    def test_multi_image_with_mentions_single_markdown(self):
+        member = "F" * 32
+        image1 = self.root / "a.png"
+        image2 = self.root / "b.png"
+        image1.write_bytes(PNG)
+        image2.write_bytes(PNG)
+        self.store.create_batch(
+            batch="b1", send_at=0, groups=["g1"], text="配文",
+            image_path=str(image1), image_paths=[str(image1), str(image2)],
+            image_mode="upload", at_all=False, operator="test",
+            mentions={"g1": [member]},
+        )
+        row = self.store.due(time.time() + 1)[0]
+        ok, error = self.service.send_one(row)
+        self.assertTrue(ok, error)
+        messages = self._messages()
+        self.assertEqual([call[1].get("msg_type") for call in messages], [2])
+        content = messages[0][1]["markdown"]["content"]
+        self.assertTrue(content.startswith(f'<qqbot-at-user id="{member}" /> '))
+        self.assertIn("![配图1](qqbot-media://image/v1/token)", content)
+        self.assertIn("![配图2](qqbot-media://image/v1/token2)", content)
+        self.assertEqual(self.http.delete_calls, ["IMG1", "IMG2"])
+
     def test_upload_image_only_stays_native_image(self):
         image = self.root / "a.png"
         image.write_bytes(PNG)
@@ -294,6 +363,44 @@ class AnnouncementTest(unittest.TestCase):
         self.assertFalse(self.store.cancel(ids[0]))
         due = self.store.due(time.time() + 7200)
         self.assertEqual([row["id"] for row in due], [ids[1]])
+
+    def test_old_db_gets_image_paths_and_fallback(self):
+        path = self.root / "old.sqlite3"
+        db = sqlite3.connect(str(path))
+        db.executescript(
+            """
+            CREATE TABLE announcements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch TEXT NOT NULL DEFAULT '',
+                created_ts REAL NOT NULL,
+                send_at REAL NOT NULL,
+                group_openid TEXT NOT NULL DEFAULT '',
+                text TEXT NOT NULL DEFAULT '',
+                image_path TEXT NOT NULL DEFAULT '',
+                image_mode TEXT NOT NULL DEFAULT '',
+                at_all INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'scheduled',
+                error TEXT NOT NULL DEFAULT '',
+                sent_ts REAL,
+                operator TEXT NOT NULL DEFAULT '',
+                mentions TEXT NOT NULL DEFAULT '[]'
+            );
+            """
+        )
+        db.execute(
+            "INSERT INTO announcements(batch, created_ts, send_at, group_openid,"
+            " text, image_path, image_mode, at_all, status, operator, mentions)"
+            " VALUES('b',0,0,'g1','旧公告','/tmp/old.png','upload',0,'scheduled','test','[]')"
+        )
+        db.commit()
+        db.close()
+        store = announce.AnnouncementStore(path)
+        self.addCleanup(store.close)
+        cols = {row[1] for row in store._db.execute("PRAGMA table_info(announcements)")}
+        self.assertIn("image_paths", cols)
+        rows = store.due(1)
+        self.assertEqual(rows[0]["image_paths"], ["/tmp/old.png"])
+        self.assertEqual(rows[0]["image_path"], "/tmp/old.png")
 
     def test_save_upload(self):
         path = self.service.save_upload(PNG, "a.png")

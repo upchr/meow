@@ -33,6 +33,7 @@ TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 AT_ALL = "<qqbot-at-everyone /> "
 MAX_IMAGE = 4 * 1024 * 1024
 MATERIAL_MAX = 10 * 1024 * 1024
+MAX_IMAGES = 9
 
 
 def _day_start() -> float:
@@ -61,6 +62,25 @@ def _clean_mentions(values) -> list[str]:
     return out
 
 
+def _parse_image_paths(raw, fallback: str = "") -> list[str]:
+    """兼容旧行（只有 image_path）与新行（image_paths JSON 列表）。"""
+    if isinstance(raw, list):
+        items = raw
+    else:
+        try:
+            items = json.loads(raw or "[]")
+        except (TypeError, ValueError):
+            items = []
+    if not isinstance(items, list):
+        items = []
+    paths = [str(item).strip() for item in items if str(item or "").strip()]
+    if not paths:
+        one = str(fallback or "").strip()
+        if one:
+            paths = [one]
+    return paths
+
+
 class AnnouncementStore:
     KEEP_DAYS = 30
     MAX_ROWS = 5000
@@ -79,6 +99,7 @@ class AnnouncementStore:
                 group_openid TEXT NOT NULL DEFAULT '',
                 text         TEXT NOT NULL DEFAULT '',
                 image_path   TEXT NOT NULL DEFAULT '',
+                image_paths  TEXT NOT NULL DEFAULT '[]',
                 image_mode   TEXT NOT NULL DEFAULT '',
                 at_all       INTEGER NOT NULL DEFAULT 0,
                 status       TEXT NOT NULL DEFAULT 'scheduled',
@@ -105,6 +126,10 @@ class AnnouncementStore:
                 self._db.execute(
                     "ALTER TABLE announcements ADD COLUMN mentions TEXT NOT NULL DEFAULT '[]'"
                 )
+            if "image_paths" not in cols:
+                self._db.execute(
+                    "ALTER TABLE announcements ADD COLUMN image_paths TEXT NOT NULL DEFAULT '[]'"
+                )
             self._db.commit()
         except sqlite3.Error:
             pass
@@ -128,25 +153,37 @@ class AnnouncementStore:
         image_path: str,
         at_all: bool,
         operator: str,
+        image_paths: list[str] | None = None,
         image_mode: str = "",
         mentions: dict[str, list[str]] | None = None,
     ) -> list[int]:
         now = time.time()
+        paths = [
+            str(item).strip()
+            for item in (image_paths or [])
+            if str(item).strip()
+        ]
+        if not paths:
+            one = str(image_path or "").strip()
+            if one:
+                paths = [one]
+        primary = paths[0] if paths else ""
         ids: list[int] = []
         with self._lock:
             for group in groups:
                 targets = _clean_mentions((mentions or {}).get(group) or [])
                 cur = self._db.execute(
                     "INSERT INTO announcements(batch, created_ts, send_at, group_openid,"
-                    " text, image_path, image_mode, at_all, status, operator, mentions)"
-                    " VALUES(?,?,?,?,?,?,?,?, 'scheduled', ?, ?)",
+                    " text, image_path, image_paths, image_mode, at_all, status, operator, mentions)"
+                    " VALUES(?,?,?,?,?,?,?,?,?, 'scheduled', ?, ?)",
                     (
                         batch,
                         now,
                         float(send_at),
                         group,
                         (text or "")[:2000],
-                        image_path or "",
+                        primary,
+                        json.dumps(paths, ensure_ascii=False),
                         image_mode if image_mode in ("card", "upload") else "",
                         1 if at_all else 0,
                         operator or "",
@@ -201,16 +238,16 @@ class AnnouncementStore:
         try:
             with self._lock:
                 rows = self._db.execute(
-                    "SELECT id, batch, group_openid, text, image_path, image_mode, at_all,"
-                    " send_at, mentions"
+                    "SELECT id, batch, group_openid, text, image_path, image_paths,"
+                    " image_mode, at_all, send_at, mentions"
                     " FROM announcements WHERE status='scheduled' AND send_at<=?"
                     " ORDER BY send_at ASC LIMIT ?",
                     (now, max(1, min(100, limit))),
                 ).fetchall()
         except sqlite3.Error:
             return []
-        keys = ("id", "batch", "group", "text", "image_path", "image_mode", "at_all",
-                "send_at", "mentions")
+        keys = ("id", "batch", "group", "text", "image_path", "image_paths", "image_mode",
+                "at_all", "send_at", "mentions")
         out = []
         for row in rows:
             item = dict(zip(keys, row))
@@ -218,6 +255,9 @@ class AnnouncementStore:
                 item["mentions"] = json.loads(item.get("mentions") or "[]")
             except (TypeError, ValueError):
                 item["mentions"] = []
+            item["image_paths"] = _parse_image_paths(
+                item.get("image_paths"), item.get("image_path")
+            )
             out.append(item)
         return out
 
@@ -284,8 +324,8 @@ class AnnouncementStore:
             with self._lock:
                 rows = self._db.execute(
                     "SELECT id, batch, created_ts, send_at, group_openid, text,"
-                    " image_path, image_mode, at_all, status, error, sent_ts, operator,"
-                    " mentions"
+                    " image_path, image_paths, image_mode, at_all, status, error, sent_ts,"
+                    " operator, mentions"
                     " FROM announcements ORDER BY created_ts DESC LIMIT ?",
                     (max(1, min(200, limit)),),
                 ).fetchall()
@@ -293,7 +333,8 @@ class AnnouncementStore:
             return []
         keys = (
             "id", "batch", "created_ts", "send_at", "group", "text", "image_path",
-            "image_mode", "at_all", "status", "error", "sent_ts", "operator", "mentions",
+            "image_paths", "image_mode", "at_all", "status", "error", "sent_ts",
+            "operator", "mentions",
         )
         out = []
         for row in rows:
@@ -302,6 +343,9 @@ class AnnouncementStore:
                 item["mentions"] = json.loads(item.get("mentions") or "[]")
             except (TypeError, ValueError):
                 item["mentions"] = []
+            item["image_paths"] = _parse_image_paths(
+                item.get("image_paths"), item.get("image_path")
+            )
             out.append(item)
         return out
 
@@ -580,60 +624,98 @@ class AnnouncementService:
             return True, ""
         return False, _err(data, code)
 
+    def _send_native_images(
+        self,
+        group: str,
+        images: list[str],
+        caption: str = "",
+        *,
+        with_text: bool = False,
+    ) -> tuple[bool, str]:
+        """原生富媒体一条只能带一张图：多图按顺序逐条发，第一张带配文。"""
+        for idx, image_path in enumerate(images):
+            try:
+                info = self.upload_image(group, image_path)
+            except RuntimeError as exc:
+                if idx:
+                    return False, f"已发送 {idx} 张，第 {idx + 1} 张图片上传失败：{exc}"
+                return False, str(exc)
+            ok, error = self.send_image(
+                group, info, content=(caption if idx == 0 else "")
+            )
+            if not ok:
+                if idx:
+                    return False, f"已发送 {idx} 张，第 {idx + 1} 张图片发送失败：{error}"
+                prefix = "图文消息发送失败" if with_text else "图片发送失败"
+                return False, f"{prefix}：{error}"
+        return True, ""
+
     def send_one(self, row: dict) -> tuple[bool, str]:
         group = row["group"]
         text = (row.get("text") or "").strip()
-        image = (row.get("image_path") or "").strip()
+        images = _parse_image_paths(
+            row.get("image_paths"), row.get("image_path") or ""
+        )
         image_mode = str(row.get("image_mode") or "")
         at_all = bool(row.get("at_all"))
         mentions = _clean_mentions(row.get("mentions") or [])
+        if len(images) > MAX_IMAGES:
+            return False, f"图片最多 {MAX_IMAGES} 张"
         if at_all and not text:
             return False, "@全体成员需要同时提供文字内容"
         if at_all and self.store.at_all_used(group, _day_start()):
             return False, "今天这个群的 @全体成员 已经用过了"
         if mentions and not text:
             return False, "@群成员需要同时提供文字内容"
-        if not text and not image:
+        if not text and not images:
             return False, "内容为空"
         sent_any = False
-        if image:
+        if images:
             # 上传图片 + 配文：普通场景走原生富媒体 msg_type=7（media 图片 + content 配文），
-            # 手机 QQ / 电脑 QQ 都能显示；带 @群成员 时原生 content 不渲染 @ 标签，
-            # 仍用单条 markdown（正文 + 配图 + @标签）。
+            # 手机 QQ / 电脑 QQ 都能显示；多图按顺序逐条发送，第一张带配文。
+            # 带 @群成员 时原生 content 不渲染 @ 标签，仍用单条 markdown（多图内嵌 + @标签）。
             if text and image_mode != "card":
                 if mentions:
+                    uploaded: list[tuple[str, str]] = []
                     try:
-                        image_id, media_url = self.upload_material(image)
-                    except RuntimeError as exc:
-                        return False, str(exc)
-                    prefix = self._markdown_prefix(mentions)
-                    body = (AT_ALL if at_all else "") + text
-                    content = f"{prefix}{body}\n\n![配图]({media_url})"
-                    try:
-                        ok, error = self.send_markdown(group, content)
+                        for image_path in images:
+                            try:
+                                image_id, media_url = self.upload_material(image_path)
+                            except RuntimeError as exc:
+                                return False, str(exc)
+                            uploaded.append((image_id, media_url))
+                        prefix = self._markdown_prefix(mentions)
+                        body = (AT_ALL if at_all else "") + text
+                        if len(uploaded) == 1:
+                            image_md = f"![配图]({uploaded[0][1]})"
+                        else:
+                            image_md = "\n".join(
+                                f"![配图{i}]({url})"
+                                for i, (_, url) in enumerate(uploaded, 1)
+                            )
+                        ok, error = self.send_markdown(
+                            group, f"{prefix}{body}\n\n{image_md}"
+                        )
+                        if not ok:
+                            return False, f"图文消息发送失败：{error}"
+                        return True, ""
                     finally:
-                        if image_id:
-                            self.delete_material(image_id)
-                    if not ok:
-                        return False, f"图文消息发送失败：{error}"
-                    return True, ""
-                try:
-                    info = self.upload_image(group, image)
-                except RuntimeError as exc:
-                    return False, str(exc)
+                        for image_id, _ in uploaded:
+                            if image_id:
+                                self.delete_material(image_id)
                 caption = (AT_ALL if at_all else "") + text
-                ok, error = self.send_image(group, info, content=caption)
-                if not ok:
-                    return False, f"图文消息发送失败：{error}"
-                return True, ""
-            try:
-                info = self.upload_image(group, image)
-            except RuntimeError as exc:
-                return False, str(exc)
-            ok, error = self.send_image(group, info)
+                ok, error = self._send_native_images(
+                    group, images, caption, with_text=True
+                )
+                return (True, "") if ok else (False, error)
+            # 仅图片（可多张）或自动卡片图：卡片正文已画进图里，只发第一张
+            target_images = images[:1] if image_mode == "card" else images
+            ok, error = self._send_native_images(group, target_images)
             if not ok:
-                return False, f"图片发送失败：{error}"
+                return False, error
             sent_any = True
+            if image_mode != "card":
+                return True, ""
         # 自动卡片图正文已画进图里：没有 @ 时不再发文字；要 @ 全体/@成员 时单独发一条
         need_text = bool(text) and not (
             image_mode == "card" and not at_all and not mentions
@@ -656,6 +738,7 @@ class AnnouncementService:
         groups: list[str],
         text: str,
         image_path: str = "",
+        image_paths: list[str] | None = None,
         image_mode: str = "",
         at_all: bool = False,
         send_at: float | None = None,
@@ -670,6 +753,7 @@ class AnnouncementService:
             groups=groups,
             text=text,
             image_path=image_path,
+            image_paths=image_paths,
             at_all=at_all,
             operator=operator,
             image_mode=image_mode,

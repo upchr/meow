@@ -30,6 +30,7 @@ from . import llm
 from . import coderelease
 from . import operations
 from . import proactive
+from .announce import MAX_IMAGES as MAX_ANNOUNCE_IMAGES
 from .analytics import build_dashboard
 from .console import (  # noqa: F401  (对外保留旧名字)
     AUTO_ACTION_LABEL,
@@ -1207,15 +1208,30 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                                     f"群名校验失败：{name or '-'} ≠ {expected}"
                                 )
                         text = str(body.get("text") or "").strip()[:2000]
-                        image_path = str(body.get("image_path") or "").strip()
                         image_mode = str(body.get("image_mode") or "").strip()
-                        if image_path:
+                        raw_paths = body.get("image_paths")
+                        image_paths: list[str] = []
+                        if isinstance(raw_paths, list):
+                            image_paths = [
+                                str(item).strip()
+                                for item in raw_paths
+                                if str(item or "").strip()
+                            ]
+                        legacy_path = str(body.get("image_path") or "").strip()
+                        if not image_paths and legacy_path:
+                            image_paths = [legacy_path]
+                        if len(image_paths) > MAX_ANNOUNCE_IMAGES:
+                            raise ValueError(f"最多上传 {MAX_ANNOUNCE_IMAGES} 张图片")
+                        if image_mode == "card" and len(image_paths) > 1:
+                            raise ValueError("自动卡片图只支持 1 张图片")
+                        for image_path in image_paths:
                             path = Path(image_path).resolve()
                             if (
                                 path.parent != status.announce.image_dir.resolve()
                                 or not path.exists()
                             ):
                                 raise ValueError("图片路径无效")
+                        image_path = image_paths[0] if image_paths else ""
                         at_all = bool(body.get("at_all"))
                         if at_all and not text:
                             raise ValueError("@全体需要文字内容")
@@ -1242,7 +1258,7 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                                     mentions[group] = cleaned
                         if mentions and not text:
                             raise ValueError("@群成员需要文字内容")
-                        if not text and not image_path:
+                        if not text and not image_paths:
                             raise ValueError("内容和图片至少填一个")
                         now = time.time()
                         try:
@@ -1257,6 +1273,7 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                             groups=groups,
                             text=text,
                             image_path=image_path,
+                            image_paths=image_paths,
                             image_mode=image_mode,
                             at_all=at_all,
                             send_at=send_at,

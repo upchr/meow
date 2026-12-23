@@ -495,6 +495,8 @@ details.raw summary{cursor:pointer}
 .an-form .frow>label{display:inline-flex;gap:6px;align-items:center;color:var(--ink2);font-size:12.5px}
 .an-form textarea{width:100%;resize:vertical;font:13px/1.6 inherit}
 .an-form .preview{margin-top:4px}
+.an-form .preview .an-thumbs{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.an-form .preview .an-thumbs img{width:150px;height:150px;object-fit:cover;border-radius:8px;border:1px solid var(--line2)}
 .chks{display:flex;gap:8px;flex-wrap:wrap}
 .chk{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line2);border-radius:999px;
   padding:3px 10px;font-size:12px;color:var(--ink2);cursor:pointer}
@@ -1351,6 +1353,17 @@ ANNOUNCE_JS = r"""
 function anGroups(){ return Array.from(document.querySelectorAll('input[name="an-group"]:checked')).map(x => x.value); }
 function anGroupNames(){ return Array.from(document.querySelectorAll('input[name="an-group"]:checked')).map(x => (x.closest('label')?.textContent || '').trim()); }
 function anMode(){ const el = document.querySelector('input[name="an-img"]:checked'); return el ? el.value : 'none'; }
+const AN_MAX_IMAGES = 9;
+function anUploadFiles(){ const el = document.getElementById('an-file'); return el && el.files ? Array.from(el.files) : []; }
+function anCheckUploadFiles(files){
+  if (!files.length) return '先选图片';
+  if (files.length > AN_MAX_IMAGES) return `最多上传 ${AN_MAX_IMAGES} 张图片`;
+  for (const file of files) {
+    if (file.size > 4*1024*1024) return `图片 ${file.name} 超过 4MB`;
+    if (!/\.(png|jpe?g)$/i.test(file.name) && !['image/png','image/jpeg'].includes(file.type)) return `图片 ${file.name} 只支持 PNG/JPG`;
+  }
+  return '';
+}
 const AN_MSEL = new Map();
 function anMentions(){
   const out = {};
@@ -1424,7 +1437,10 @@ async function anPost(path, body){
 }
 function anEsc(v){ return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 document.querySelectorAll('input[name="an-img"]').forEach(el => el.addEventListener('change', () => {
-  document.getElementById('an-file').style.display = anMode()==='upload' ? '' : 'none';
+  const upload = anMode() === 'upload';
+  document.getElementById('an-file').style.display = upload ? '' : 'none';
+  const hint = document.getElementById('an-file-hint');
+  if (hint) hint.style.display = upload ? '' : 'none';
 }));
 async function anPreview(){
   try {
@@ -1433,9 +1449,11 @@ async function anPreview(){
     const box = document.getElementById('an-preview');
     if (!text && mode !== 'upload') { box.innerHTML = '<p class="err">先写内容</p>'; return; }
     if (mode === 'upload') {
-      const file = document.getElementById('an-file').files[0];
-      if (!file) { box.innerHTML = '<p class="err">先选图片</p>'; return; }
-      box.innerHTML = `<img class="dimg" src="${await anRead(file)}" alt="预览">`;
+      const files = anUploadFiles();
+      const bad = anCheckUploadFiles(files);
+      if (bad) { box.innerHTML = `<p class="err">${anEsc(bad)}</p>`; return; }
+      const urls = await Promise.all(files.map(f => anRead(f)));
+      box.innerHTML = `<div class="an-thumbs">${urls.map(src => `<img src="${src}" alt="预览">`).join('')}</div><p class="muted" style="font-size:12px">共 ${files.length} 张：${files.map(f => anEsc(f.name)).join('、')}</p>`;
       return;
     }
     if (mode === 'card') {
@@ -1457,15 +1475,21 @@ async function anSend(){
     const mode = anMode();
     if (!text && mode !== 'upload') { anMsg('先写内容'); return; }
     let imagePath = '';
+    let imagePaths = [];
     if (mode === 'upload') {
-      const file = document.getElementById('an-file').files[0];
-      if (!file) { anMsg('先选图片'); return; }
-      if (file.size > 4*1024*1024) { anMsg('图片超过 4MB'); return; }
-      const up = await anPost('/api/announce/upload', {filename:file.name, data:anB64(await anRead(file))});
-      imagePath = up.path;
+      const files = anUploadFiles();
+      const bad = anCheckUploadFiles(files);
+      if (bad) { anMsg(bad); return; }
+      for (let i = 0; i < files.length; i++) {
+        anMsg(`上传图片 ${i + 1}/${files.length}…`);
+        const up = await anPost('/api/announce/upload', {filename:files[i].name, data:anB64(await anRead(files[i]))});
+        imagePaths.push(up.path);
+      }
+      imagePath = imagePaths[0] || '';
     } else if (mode === 'card') {
       const pv = await anPost('/api/announce/preview', {text});
       imagePath = pv.path;
+      imagePaths = [imagePath];
     }
     const atAll = document.getElementById('an-atall').checked;
     if (atAll && !text) { anMsg('@全体需要文字内容'); return; }
@@ -1478,7 +1502,7 @@ async function anSend(){
     const sendAt = whenRaw ? new Date(whenRaw).getTime()/1000 : 0;
     anMsg('提交中…');
     document.querySelectorAll('.an-form button').forEach(b => b.disabled = true);
-    const d = await anPost('/api/announce/send', {groups, confirm_names:names, text, image_path:imagePath, image_mode:imagePath ? mode : '', at_all:atAll, mentions, send_at:sendAt, request_id:String(Date.now())});
+    const d = await anPost('/api/announce/send', {groups, confirm_names:names, text, image_path:imagePath, image_paths:imagePaths, image_mode:imagePath ? mode : '', at_all:atAll, mentions, send_at:sendAt, request_id:String(Date.now())});
     anMsg(`已排队：${d.count} 个群（批次 ${d.batch}）`);
     setTimeout(()=>location.reload(), 2500);
   } catch(e) { document.querySelectorAll('.an-form button').forEach(b => b.disabled = false); anMsg('发送失败：'+e.message); }
@@ -2251,13 +2275,24 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
                 if item["status"] in ("failed", "cancelled")
                 else ""
             )
+            paths = item.get("image_paths") or (
+                [item["image_path"]] if item.get("image_path") else []
+            )
+            if paths:
+                image_label = (
+                    "卡片"
+                    if item.get("image_mode") == "card"
+                    else (f"{len(paths)} 图" if len(paths) > 1 else "图")
+                )
+            else:
+                image_label = "-"
             hist_rows.append(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>"
                 "<td>{}</td><td>{}</td><td>{}</td></tr>".format(
                     _ts(item["created_ts"]),
                     html.escape(_group_name(item["group"])),
                     _q(item["text"], 100),
-                    ("卡片" if item.get("image_mode") == "card" else "图") if item["image_path"] else "-",
+                    image_label,
                     "@all" if item["at_all"] else "-",
                     f'{len(item.get("mentions") or [])} 人' if item.get("mentions") else "-",
                     html.escape(status_label.get(item["status"], item["status"])),
@@ -2282,7 +2317,8 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
           <label><input type="radio" name="an-img" value="none" checked> 纯文本</label>
           <label><input type="radio" name="an-img" value="upload"> 上传图片</label>
           <label><input type="radio" name="an-img" value="card"> 自动卡片图</label>
-          <input type="file" id="an-file" accept="image/png,image/jpeg" style="display:none">
+          <input type="file" id="an-file" accept="image/png,image/jpeg" multiple style="display:none">
+          <span id="an-file-hint" class="muted" style="display:none;font-size:11px">可多选，最多 9 张，每张 ≤4MB（PNG/JPG）</span>
         </div>
         <div class="frow">
           <label><input type="checkbox" id="an-atall"> @全体成员（每群每天 1 次）</label>
