@@ -23,8 +23,10 @@ import android.os.IBinder;
  */
 public class GatewayService extends Service {
 
-    /** 导入配置后要求重建网关（旧 loader / 站点表作废）。 */
+    /** 导入配置后要求重建网关（旧 loader / 站点表作废；显式重启路径）。 */
     static final String ACTION_RESTART = "com.meow.tv.action.GATEWAY_RESTART";
+    /** 导入配置后的进程内热刷新：保留监听端口，只重建站点投影与配置表。 */
+    static final String ACTION_RELOAD = "com.meow.tv.action.GATEWAY_RELOAD";
     /**
      * 用户手动「启用本机执行」：显式放行 paused。
      *
@@ -64,6 +66,16 @@ public class GatewayService extends Service {
             getSharedPreferences(MainActivity.PREF, MODE_PRIVATE).edit()
                     .putString(MainActivity.K_MODE, "local").commit();
             ProcessLog.append(this, "info", "gateway", "force start (paused -> local)");
+        }
+        if (ACTION_RELOAD.equals(intent == null ? null : intent.getAction())) {
+            ProcessLog.append(this, "info", "gateway", "reload requested");
+            new Thread(() -> {
+                boolean ok = GatewayServer.reloadInProcess(getApplicationContext());
+                ProcessLog.append(getApplicationContext(), ok ? "info" : "error", "gateway",
+                        "reload " + (ok ? "ok" : "FAILED"));
+                android.util.Log.i("MeowTv", "GatewayService reload=" + ok);
+            }, "meow-gateway-reload").start();
+            return START_STICKY;
         }
         if (ACTION_RESTART.equals(intent == null ? null : intent.getAction())) {
             ProcessLog.append(this, "info", "gateway", "restart requested");

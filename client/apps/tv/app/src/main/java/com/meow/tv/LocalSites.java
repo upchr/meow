@@ -7,33 +7,47 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 端上站点表：哪些站点由本地 jar 执行。
+ * 端上站点视图：哪些站点由本地 jar / 脚本执行。
  *
- * ## 为什么单独存一份，而不是复用后端的
+ * <p><b>数据归属（单一真源）</b>：
+ * <ul>
+ *   <li>{@code files/gateway/config.sites.json} 是唯一权威配置（与 ApiServer 共用）</li>
+ *   <li>本类内存里的 {@code TABLE} 是从这份配置解析出来的「可本地执行」投影</li>
+ *   <li>SharedPreferences 里的旧 {@code sites} 只用于老版本升级迁移，不再作为真源</li>
+ * </ul>
  *
- * 后端在别的机器上（甚至不存在），它的站点表 TV 读不到。
- * 端上执行是 TV 独有的能力，站点表也必须端上维护。
- *
- * ## 存哪
- *
- * SharedPreferences（App 私有）。存 JSON 字符串而不是建数据库：
- * 一个配置几百个站点，序列化一次几毫秒，没有查询需求。
+ * <p>投影规则：配置里的 {@code csp_ + jar} 站点、{@code .js/.mjs} 脚本，以及
+ * 配置里的 {@code _bundledSites}（内置 dex jar 兜底站）会被投影成本地表。
+ * 替换导入会重建整张表，不再出现旧站只增不减、拖慢后续重启的问题。
  */
 public final class LocalSites {
 
     private static final String PREF = "meow_tv_sites";
-    private static final String KEY = "sites";
+    /** 旧版本缓存键：仅用于一次性迁移，不再作为持久真源。 */
+    private static final String LEGACY_KEY = "sites";
+    /** 旧桥导入的原始配置键：仅用于迁移兼容。 */
+    private static final String LEGACY_RAW = "config_raw";
     private static final String TAG = "MeowSites";
+
+    private static final String GATEWAY_DIR = "gateway";
+    private static final String CONFIG_NAME = "config.sites.json";
+    private static final String BACKUP_NAME = "config.sites.json.bak";
+    private static final String BUNDLED_FIELD = "_bundledSites";
 
     /** 一个本地执行的站点 */
     static final class Site {
@@ -46,198 +60,207 @@ public final class LocalSites {
         /**
          * 脚本地址（.js）。与 {@link #jar} 二选一：
          * 有 js 走内置 QuickJS，有 jar 走 DexClassLoader。
-         *
-         * <p>为什么单独一个字段而不复用 jar：两条链路的缓存、校验、失败原因
-         * 完全不同（jar 要 md5 + 只读 + dex 优化；js 是文本，改了内容就该重下）。
-         * 混用一个字段后面必然要靠 api 前缀猜，猜错就是"下载了 js 却当 jar 加载"。
          */
         String js = "";
     }
 
     private static final Map<String, Site> TABLE = new LinkedHashMap<>();
     private static volatile boolean loaded;
+    private static volatile String loadedSig = "";
 
     private LocalSites() {
     }
 
+    /** 兼容旧调用：按需从权威配置刷新投影。 */
     static synchronized void load(Context ctx) {
-        if (loaded) return;
-        loaded = true;
+        if (ctx == null) return;
+        String sig = fileSig(configFile(ctx));
+        if (loaded && sig.equals(loadedSig)) return;
+        reloadFromConfig(ctx);
+    }
+
+    /** 强制从权威配置重建端上投影（不看 mtime 缓存）。 */
+    static synchronized void reloadFromConfig(Context ctx) {
+        if (ctx == null) return;
+        LinkedHashMap<String, Site> next = new LinkedHashMap<>();
+        ImportResult r = new ImportResult();
+        boolean ok = false;
         try {
-            SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_MULTI_PROCESS);
-            String raw = sp.getString(KEY, "");
-            if (raw == null || raw.isEmpty()) return;
-            JSONArray arr = new JSONArray(raw);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                Site s = new Site();
-                s.key = o.optString("key", "");
-                s.name = o.optString("name", s.key);
-                s.api = o.optString("api", "");
-                s.jar = o.optString("jar", "");
-                // 旧版本把 `?hash?` 原样存进了表；升级后必须在这里裁一次，
-                // 否则老用户不重新导入就永远校验失败（见 LocalSpiderHost.normalizeMd5）。
-                s.md5 = LocalSpiderHost.normalizeMd5(o.optString("md5", ""));
-                s.ext = o.optString("ext", "");
-                s.js = o.optString("js", "");
-                // jar 站与脚本站二选一：两者都空说明这条记录没用（旧版本写的 csp_ 无 jar）
-                if (!s.key.isEmpty() && !s.api.isEmpty()
-                        && (!s.jar.isEmpty() || !s.js.isEmpty())) {
-                    TABLE.put(s.key, s);
+            JSONObject cfg = readConfigJson(ctx);
+            if (cfg != null) {
+                /*
+                 * 升级迁移：syncConfigFile 会给全新安装写一个 {} 空壳；
+                 * 如果老版本只留下了 SharedPreferences 的 sites（没有真正配置），
+                 * 一次性迁到 _bundledSites 并原子写盘，之后清掉旧 key。
+                 */
+                boolean emptyShell = !cfg.has("sites") && !cfg.has(BUNDLED_FIELD);
+                if (emptyShell) {
+                    JSONObject legacy = legacyConfigFromPrefs(ctx);
+                    if (legacy != null) {
+                        if (legacy.has("sites")) {
+                            cfg.put("sites", legacy.optJSONArray("sites"));
+                        }
+                        if (legacy.has(BUNDLED_FIELD)) {
+                            cfg.put(BUNDLED_FIELD, legacy.optJSONArray(BUNDLED_FIELD));
+                        }
+                        for (String table : TABLES_TO_SEED) {
+                            if (!cfg.has(table) && legacy.has(table)) {
+                                cfg.put(table, legacy.optJSONArray(table));
+                            }
+                        }
+                        if (cfg.has("sites") || cfg.has(BUNDLED_FIELD)) {
+                            writeConfigFile(ctx, cfg.toString(), false);
+                            clearLegacyPrefs(ctx);
+                        }
+                    }
+                }
+                String base = cfg.optString("_activeUrl", "");
+                parseSitesInto(cfg, base, next, r);
+                appendBundled(cfg, next);
+                ok = true;
+            } else {
+                JSONObject legacy = legacyConfigFromPrefs(ctx);
+                if (legacy != null) {
+                    parseSitesInto(legacy, "", next, r);
+                    ok = true;
+                    // 有能力写盘时把迁移结果落成唯一真源；失败仍保留内存投影
+                    JSONObject migrated = new JSONObject();
+                    if (legacy.has("sites")) migrated.put("sites", legacy.optJSONArray("sites"));
+                    else migrated.put("sites", new JSONArray());
+                    if (legacy.has(BUNDLED_FIELD)) {
+                        migrated.put(BUNDLED_FIELD, legacy.optJSONArray(BUNDLED_FIELD));
+                    }
+                    for (String table : TABLES_TO_SEED) {
+                        if (legacy.has(table)) migrated.put(table, legacy.optJSONArray(table));
+                    }
+                    if (writeConfigFile(ctx, migrated.toString(), false)) clearLegacyPrefs(ctx);
                 }
             }
         } catch (Throwable t) {
-            Log.w(TAG, "load failed", t);
+            Log.w(TAG, "reloadFromConfig failed: " + t.getClass().getSimpleName());
+        }
+        commitProjection(ctx, next, false);
+        loaded = true;
+        loadedSig = fileSig(configFile(ctx));
+        if (ok) {
+            try {
+                if (ctx != null) LocalDns.applyStored(ctx);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
-    static synchronized void save(Context ctx) {
+    private static void clearLegacyPrefs(Context ctx) {
         try {
-            JSONArray arr = new JSONArray();
-            for (Site s : TABLE.values()) {
-                JSONObject o = new JSONObject();
-                o.put("key", s.key);
-                o.put("name", s.name);
-                o.put("api", s.api);
-                o.put("jar", s.jar);
-                o.put("md5", s.md5);
-                o.put("ext", s.ext);
-                o.put("js", s.js);
-                arr.put(o);
-            }
             ctx.getSharedPreferences(PREF, Context.MODE_MULTI_PROCESS)
-                    .edit().putString(KEY, arr.toString()).apply();
+                    .edit().remove(LEGACY_KEY).remove(LEGACY_RAW).commit();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 投影提交：清旧 host 映射，再登记新站点对应的 jar。
+     *
+     * <p>必须按顺序：先清旧 loader/SITE_JAR，再登记新表；反过来会把刚登记的
+     * 多包映射抹掉（历史实测）。冷启动只清内存映射，不删已下载的 jar；
+     * 导入新配置时 wipeJarFiles=true 清掉旧源包缓存。
+     */
+    private static void commitProjection(Context ctx, Map<String, Site> next, boolean wipeJarFiles) {
+        synchronized (TABLE) {
+            if (wipeJarFiles) LocalSpiderHost.clear(ctx);
+            else LocalSpiderHost.resetMemory();
+            TABLE.clear();
+            TABLE.putAll(next);
+            for (Site s : TABLE.values()) {
+                if (s.jar != null && !s.jar.isEmpty()) {
+                    registerSiteJar(s.key, s.jar, s.md5);
+                }
+            }
+        }
+    }
+
+    /** 兼容旧测试/旧调用：登记站点所属 jar（委托给 LocalSpiderHost）。 */
+    private static void registerSiteJar(String key, String jar, String md5) {
+        LocalSpiderHost.registerSiteJar(key, jar, md5);
+    }
+
+    /** 兼容旧接口：真源是 config.sites.json，不再把端上表另存一份 SharedPreferences。 */
+    static synchronized void save(Context ctx) {
+        // 单一真源：不写第二份持久化数据。
+    }
+
+    private static JSONObject legacyConfigFromPrefs(Context ctx) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_MULTI_PROCESS);
+            String raw = sp.getString(LEGACY_KEY, "");
+            if (raw == null || raw.isEmpty()) {
+                raw = sp.getString(LEGACY_RAW, "");
+                if (raw != null && !raw.isEmpty()) {
+                    JSONObject cfg = new JSONObject(raw);
+                    return cfg;
+                }
+                return null;
+            }
+            JSONArray arr = new JSONArray(raw);
+            if (arr.length() == 0) return null;
+            JSONObject cfg = new JSONObject();
+            cfg.put(BUNDLED_FIELD, arr);
+            return cfg;
         } catch (Throwable t) {
-            Log.w(TAG, "save failed", t);
+            Log.w(TAG, "legacy prefs parse failed", t);
+            return null;
         }
     }
 
     static Site get(String key) {
-        return TABLE.get(key);
+        synchronized (TABLE) {
+            return TABLE.get(key);
+        }
     }
 
     /** 全部站点（类加载钩子按需准备 jar 时遍历用）。 */
     static java.util.List<Site> all() {
-        return new java.util.ArrayList<>(TABLE.values());
+        synchronized (TABLE) {
+            return new java.util.ArrayList<>(TABLE.values());
+        }
     }
 
     static int size() {
-        return TABLE.size();
+        synchronized (TABLE) {
+            return TABLE.size();
+        }
     }
 
     /**
-     * 从一份 CatVod 配置里挑出"本机能执行"的站点。
+     * 从一份 CatVod 配置投影出"本机能执行"的站点。
      *
-     * <p>只收 `api` 是 `csp_` 且配置里带 jar 的：drpy（.js）需要 JS 引擎、
-     * 直接 http 的不需要本地执行。跳过的原因要能报出来（见 {@link ImportResult}）。
+     * <p>保留这个入口兼容旧调用；新代码应优先走 {@link #importConfig} / 
+     * {@link #applyConfigProjection}，统一以 config.sites.json 为真源。
      */
     static ImportResult importFrom(Context ctx, String configJson, String configBase) {
+        return importFrom(ctx, configJson, configBase, false);
+    }
+
+    static ImportResult importFrom(Context ctx, String configJson, String configBase, boolean replace) {
         ImportResult r = new ImportResult();
         configBase = core.ConfigText.idnUrl(configBase);
         try {
             JSONObject cfg = new JSONObject(configJson);
-            // DNS 相关的表（hosts / doh）必须在这里就应用：spider 的第一次
-            // 请求可能紧跟着导入发生，晚一步就是一次"搜不到"（见 LocalDns 注释）
-            LocalDns.apply(cfg);
-            String topJar = topJarOf(cfg);
-            JSONArray sites = cfg.optJSONArray("sites");
-            if (sites == null) {
-                r.message = "配置里没有 sites";
+            LinkedHashMap<String, Site> parsed = new LinkedHashMap<>();
+            parseSitesInto(cfg, configBase, parsed, r);
+            if (r.total == 0 && r.message != null && !r.message.isEmpty()) {
                 return r;
             }
-            r.total = sites.length();
-            /*
-             * 运行时键必须和 shared ApiServer.loadMultiInstances 的编号一致：
-             * csp_ 站按类名（cls / cls#n），非 csp_ 站按配置 key（key / key#n）。
-             * 不能直接用配置 key 当运行时键——基础包常把 csp_AppRJ 显示成
-             * 「热播影视」，端上按「热播影视」登记，网关却按 AppRJ 路由，
-             * 结果找不到 jar，或者拿到别的包同名类的 jar。
-             */
-            java.util.Map<String, Integer> seenCsp = new java.util.HashMap<>();
-            java.util.Map<String, String> takenOther = new java.util.HashMap<>();
-            for (int i = 0; i < sites.length(); i++) {
-                JSONObject o = sites.optJSONObject(i);
-                if (o == null) continue;
-                String api = o.optString("api", "");
-                /*
-                 * 脚本源（.js / .mjs）：内置 QuickJS 之后 TV 能本地跑了。
-                 *
-                 * <p>判据不看 `csp_` 前缀——脚本站的 api 是一个 URL（常见
-                 * `http://…/drpy2.min.js`、相对路径 `./js/a.js`，有的还带 `?v=3`）。
-                 * 只判结尾会漏掉带 query 的（实测配置里就有），所以放宽到"路径段以
-                 * .js/.mjs 结束，后面允许 query/fragment"。
-                 *
-                 * <p>直接 http 的 CMS 源（api 是 `…/api.php/provide/vod`）仍然不本地跑：
-                 * 那是采集接口，由后端 CmsSource 转发，端上执行没意义。
-                 */
-                String pathOnly = api;
-                int q = pathOnly.indexOf('?');
-                if (q >= 0) pathOnly = pathOnly.substring(0, q);
-                int h = pathOnly.indexOf('#');
-                if (h >= 0) pathOnly = pathOnly.substring(0, h);
-                boolean isScript = pathOnly.endsWith(".js") || pathOnly.endsWith(".mjs");
-                if (isScript) {
-                    String rawKey = o.optString("key", api);
-                    /*
-                     * 非 csp_ 站的运行时键就是配置 key；同 key 不同 api 要
-                     * 编号，同 key 同 api 是重复条目，跳过（与后端一致）。
-                     */
-                    String key = rawKey;
-                    boolean duplicate = false;
-                    for (int n = 1; ; n++) {
-                        String prev = takenOther.get(key);
-                        if (prev == null) break;
-                        if (prev.equals(api)) { duplicate = true; break; }
-                        key = rawKey + "#" + (n + 1);
-                    }
-                    if (duplicate) { r.skipped++; continue; }
-                    takenOther.put(key, api);
-                    Site s = new Site();
-                    s.key = key;
-                    s.name = o.optString("name", s.key);
-                    s.api = api;
-                    s.js = absolutize(api, configBase);
-                    Object ext = o.opt("ext");
-                    s.ext = ext == null ? "" : String.valueOf(ext);
-                    TABLE.put(s.key, s);
-                    r.imported++;
-                    continue;
+            LinkedHashMap<String, Site> next = new LinkedHashMap<>();
+            if (!replace) {
+                synchronized (TABLE) {
+                    next.putAll(TABLE);
                 }
-                if (!api.startsWith("csp_")) {
-                    r.skipped++;
-                    continue;
-                }
-                String jarRaw = siteJarOf(o, topJar);
-                if (jarRaw.isEmpty()) {
-                    // 没有 jar 的 csp_ 站点要靠内置类，端上不认识 → 跳过
-                    r.skipped++;
-                    continue;
-                }
-                String[] jm = LocalSpiderHost.splitMd5(jarRaw);
-                String cls = api.substring(4);
-                int n = seenCsp.merge(cls, 1, Integer::sum);
-                String key = n == 1 ? cls : cls + "#" + n;
-                Site s = new Site();
-                s.key = key;
-                s.name = o.optString("name", s.key);
-                s.api = api;
-                s.jar = absolutize(jm[0], configBase);
-                s.md5 = jm[1];
-                // ext 可能是对象也可能是字符串，统一转成字符串给 spider
-                Object ext = o.opt("ext");
-                s.ext = ext == null ? "" : String.valueOf(ext);
-                TABLE.put(s.key, s);
-                /*
-                 * 多包：登记“运行时站点键 → 所属 jar”。键必须和网关路由的
-                 * 站点键一致（csp 是类名 / 类名#n），不能用配置 key：基础包
-                 * 的 csp_AppRJ 常显示成「热播影视」，按配置 key 登记后
-                 * /api/AppRJ 找不到 jar，或者被别的包同名类顶掉。
-                 */
-                LocalSpiderHost.registerSiteJar(s.key, s.jar, s.md5);
-                r.imported++;
             }
-            save(ctx);
+            next.putAll(parsed);
+            appendBundled(cfg, next);
+            commitProjection(ctx, next, true);
+            LocalDns.apply(cfg);
             r.ok = true;
             r.message = "已导入 " + r.imported + "/" + r.total + " 站";
         } catch (Throwable t) {
@@ -248,15 +271,380 @@ public final class LocalSites {
     }
 
     /**
+     * 从一份完整配置文本重建端上投影（网关 HTTP 导入 / 手动恢复配置共用）。
+     *
+     * <p>不写 config.sites.json：调用方（ApiServer / LocalSites.importConfig）
+     * 已经负责原子写盘；这里只把权威配置投影到端上执行表。
+     */
+    static ImportResult applyConfigProjection(Context ctx, String rawConfigJson, String configBase, boolean replace) {
+        ImportResult r = new ImportResult();
+        if (ctx == null || rawConfigJson == null || rawConfigJson.trim().isEmpty()) {
+            r.message = "配置为空";
+            return r;
+        }
+        configBase = core.ConfigText.idnUrl(configBase);
+        try {
+            JSONObject cfg = new JSONObject(rawConfigJson);
+            LinkedHashMap<String, Site> parsed = new LinkedHashMap<>();
+            parseSitesInto(cfg, configBase, parsed, r);
+            if (r.message != null && r.message.startsWith("配置里没有 sites")) {
+                return r;
+            }
+            LinkedHashMap<String, Site> next = new LinkedHashMap<>();
+            if (!replace) {
+                synchronized (TABLE) {
+                    next.putAll(TABLE);
+                }
+            }
+            next.putAll(parsed);
+            appendBundled(cfg, next);
+            commitProjection(ctx, next, true);
+            LocalDns.apply(cfg);
+            r.ok = true;
+            r.message = "已同步 " + r.imported + "/" + r.total + " 站";
+        } catch (Throwable t) {
+            r.ok = false;
+            r.message = "配置解析失败：" + t.getClass().getSimpleName();
+        }
+        return r;
+    }
+
+    /**
+     * 唯一写配置入口：解析、归一化、备份、原子写、投影。
+     *
+     * <p>任一步失败都不会把当前配置换成半截状态；写盘失败时旧配置和旧投影都保留。
+     * replace=true 时整表替换 sites，解决旧版本 LocalSites 只增不减的问题。
+     */
+    static ImportResult importConfig(Context ctx, String rawConfigJson, String configBase, boolean replace) {
+        ImportResult r = new ImportResult();
+        if (ctx == null || rawConfigJson == null || rawConfigJson.trim().isEmpty()) {
+            r.message = "配置为空";
+            return r;
+        }
+        configBase = core.ConfigText.idnUrl(configBase);
+        try {
+            JSONObject in = new JSONObject(rawConfigJson);
+            r.total = in.optJSONArray("sites") == null ? 0 : in.optJSONArray("sites").length();
+            // 先做一次完整投影解析（不变量：解析成功才允许写盘/替换表）
+            LinkedHashMap<String, Site> parsed = new LinkedHashMap<>();
+            parseSitesInto(in, configBase, parsed, r);
+            if (in.optJSONArray("sites") == null || r.message.startsWith("配置里没有 sites")) {
+                r.ok = false;
+                r.message = "配置里没有 sites";
+                return r;
+            }
+            if (in.optJSONArray("sites") != null && r.total == 0 && r.imported == 0 && r.skipped == 0) {
+                // 空 sites 数组是合法配置，允许导入清空；不是错误
+            }
+            JSONObject out = buildMergedConfig(ctx, in, configBase, replace);
+            if (!writeConfigFile(ctx, out.toString(), true)) {
+                r.ok = false;
+                r.message = "写入配置失败";
+                return r;
+            }
+            LinkedHashMap<String, Site> projection = new LinkedHashMap<>();
+            ImportResult pr = new ImportResult();
+            parseSitesInto(out, out.optString("_activeUrl", configBase), projection, pr);
+            appendBundled(out, projection);
+            commitProjection(ctx, projection, true);
+            loaded = true;
+            loadedSig = fileSig(configFile(ctx));
+            LocalDns.apply(out);
+            r.ok = true;
+            r.message = "已导入 " + r.imported + "/" + r.total + " 站";
+        } catch (Throwable t) {
+            r.ok = false;
+            r.message = "配置解析失败：" + t.getClass().getSimpleName();
+        }
+        return r;
+    }
+
+    private static JSONObject buildMergedConfig(Context ctx, JSONObject in, String base, boolean replace) throws Exception {
+        JSONObject cur = new JSONObject();
+        try {
+            JSONObject existing = readConfigJson(ctx);
+            if (existing != null) cur = new JSONObject(existing.toString());
+        } catch (Throwable ignored) {
+        }
+        JSONObject out = new JSONObject(cur.toString());
+
+        String sp = in.optString("spider", "");
+        if (!sp.isEmpty()) out.put("spider", absolutize(sp, base));
+
+        JSONArray inSites = in.optJSONArray("sites");
+        if (inSites == null) inSites = new JSONArray();
+        if (replace) {
+            JSONArray normalized = new JSONArray();
+            for (int i = 0; i < inSites.length(); i++) {
+                JSONObject o = inSites.optJSONObject(i);
+                if (o != null) normalized.put(normalizeSite(o, base));
+            }
+            out.put("sites", normalized);
+        } else {
+            JSONArray outSites = out.optJSONArray("sites");
+            if (outSites == null) {
+                outSites = new JSONArray();
+                out.put("sites", outSites);
+            }
+            Map<String, Integer> at = new LinkedHashMap<>();
+            for (int i = 0; i < outSites.length(); i++) {
+                JSONObject o = outSites.optJSONObject(i);
+                if (o != null) at.put(o.optString("key", ""), i);
+            }
+            for (int i = 0; i < inSites.length(); i++) {
+                JSONObject o = inSites.optJSONObject(i);
+                if (o == null) continue;
+                JSONObject n = normalizeSite(o, base);
+                Integer idx = at.get(n.optString("key", ""));
+                if (idx != null) outSites.put(idx, n);
+                else {
+                    at.put(n.optString("key", ""), outSites.length());
+                    outSites.put(n);
+                }
+            }
+        }
+
+        // 能力表：本地缺失才从导入配置补，已有值不覆盖；与 ApiServer CONFIG_TABLES_TO_SEED 一致。
+        for (String table : TABLES_TO_SEED) {
+            JSONArray have = out.optJSONArray(table);
+            if (have != null && have.length() > 0) continue;
+            JSONArray fromImport = in.optJSONArray(table);
+            if (fromImport != null && fromImport.length() > 0) {
+                out.put(table, fromImport);
+            }
+        }
+        if (!base.isEmpty()) out.put("_activeUrl", base);
+        return out;
+    }
+
+    private static JSONObject normalizeSite(JSONObject o, String base) throws Exception {
+        JSONObject s = new JSONObject(o.toString());
+        String jar = s.optString("jar", "");
+        if (!jar.isEmpty()) s.put("jar", absolutize(jar, base));
+        String spider = s.optString("spider", "");
+        if (!spider.isEmpty()) s.put("spider", absolutize(spider, base));
+        return s;
+    }
+
+    /**
+     * 把一份 CatVod 配置解析进给定 Map。
+     *
+     * <p>只收 {@code csp_ + jar} 与 {@code .js/.mjs} 脚本；直接 http CMS 由
+     * ApiServer 转发，不在端上执行。运行时 key 规则必须与 ApiServer
+     * {@code loadMultiInstances} 一致（csp 按类名 / 类名#n，其它按配置 key）。
+     */
+    private static void parseSitesInto(JSONObject cfg, String configBase,
+                                       Map<String, Site> out, ImportResult r) throws Exception {
+        String topJar = topJarOf(cfg);
+        JSONArray sites = cfg.optJSONArray("sites");
+        if (sites == null) {
+            r.message = "配置里没有 sites";
+            return;
+        }
+        r.total = sites.length();
+        java.util.Map<String, Integer> seenCsp = new java.util.HashMap<>();
+        java.util.Map<String, String> takenOther = new java.util.HashMap<>();
+        for (int i = 0; i < sites.length(); i++) {
+            JSONObject o = sites.optJSONObject(i);
+            if (o == null) continue;
+            String api = o.optString("api", "");
+            String pathOnly = api;
+            int q = pathOnly.indexOf('?');
+            if (q >= 0) pathOnly = pathOnly.substring(0, q);
+            int h = pathOnly.indexOf('#');
+            if (h >= 0) pathOnly = pathOnly.substring(0, h);
+            boolean isScript = pathOnly.endsWith(".js") || pathOnly.endsWith(".mjs");
+            if (isScript) {
+                String rawKey = o.optString("key", api);
+                String key = rawKey;
+                boolean duplicate = false;
+                for (int n = 1; ; n++) {
+                    String prev = takenOther.get(key);
+                    if (prev == null) break;
+                    if (prev.equals(api)) { duplicate = true; break; }
+                    key = rawKey + "#" + (n + 1);
+                }
+                if (duplicate) { r.skipped++; continue; }
+                takenOther.put(key, api);
+                Site s = new Site();
+                s.key = key;
+                s.name = o.optString("name", s.key);
+                s.api = api;
+                s.js = absolutize(api, configBase);
+                Object ext = o.opt("ext");
+                s.ext = ext == null ? "" : String.valueOf(ext);
+                out.put(s.key, s);
+                r.imported++;
+                continue;
+            }
+            if (!api.startsWith("csp_")) {
+                r.skipped++;
+                continue;
+            }
+            String jarRaw = siteJarOf(o, topJar);
+            if (jarRaw.isEmpty()) {
+                r.skipped++;
+                continue;
+            }
+            String[] jm = LocalSpiderHost.splitMd5(jarRaw);
+            String cls = api.substring(4);
+            int n = seenCsp.merge(cls, 1, Integer::sum);
+            String key = n == 1 ? cls : cls + "#" + n;
+            Site s = new Site();
+            s.key = key;
+            s.name = o.optString("name", s.key);
+            s.api = api;
+            s.jar = absolutize(jm[0], configBase);
+            s.md5 = jm[1];
+            Object ext = o.opt("ext");
+            s.ext = ext == null ? "" : String.valueOf(ext);
+            out.put(s.key, s);
+            r.imported++;
+        }
+    }
+
+    /** 追加 config.sites.json 里的内置兜底站（不进网关站点表，只进端上投影）。 */
+    private static void appendBundled(JSONObject cfg, Map<String, Site> out) {
+        JSONArray arr = cfg.optJSONArray(BUNDLED_FIELD);
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            Site s = siteFromJson(o);
+            if (s != null && !out.containsKey(s.key)) out.put(s.key, s);
+        }
+    }
+
+    private static Site siteFromJson(JSONObject o) {
+        try {
+            Site s = new Site();
+            s.key = o.optString("key", "");
+            s.name = o.optString("name", s.key);
+            s.api = o.optString("api", "");
+            s.jar = o.optString("jar", "");
+            s.md5 = LocalSpiderHost.normalizeMd5(o.optString("md5", ""));
+            s.ext = o.optString("ext", "");
+            s.js = o.optString("js", "");
+            if (!s.key.isEmpty() && !s.api.isEmpty()
+                    && (!s.jar.isEmpty() || !s.js.isEmpty())) return s;
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * 写入 config.sites.json：先备份旧文件，再写临时文件并原子替换。
+     *
+     * <p>备份只保留一份（config.sites.json.bak），语义是「撤销上一次导入」，
+     * 与 ApiServer 的备份协议一致。
+     */
+    private static synchronized boolean writeConfigFile(Context ctx, String text, boolean backup) {
+        if (ctx == null) return false;
+        try {
+            File dir = new File(ctx.getFilesDir(), GATEWAY_DIR);
+            if (!dir.isDirectory() && !dir.mkdirs()) return false;
+            File target = new File(dir, CONFIG_NAME);
+            if (backup && target.isFile() && target.length() > 0) {
+                try {
+                    Files.copy(target.toPath(), new File(dir, BACKUP_NAME).toPath(),
+                            StandardCopyOption.REPLACE_EXISTING);
+                } catch (Throwable t) {
+                    Log.w(TAG, "backup config failed: " + t.getClass().getSimpleName());
+                }
+            }
+            if (!atomicWrite(target, text)) return false;
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "writeConfigFile failed: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static boolean atomicWrite(File target, String text) {
+        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+        try {
+            byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(bytes);
+                try { fos.getFD().sync(); } catch (Throwable ignored) { }
+            }
+            try {
+                Files.move(tmp.toPath(), target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (Throwable atomicFailed) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "atomicWrite failed: " + t.getClass().getSimpleName());
+            try { //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            } catch (Throwable ignored) {
+            }
+            return false;
+        }
+    }
+
+    static File configFile(Context ctx) {
+        return new File(new File(ctx.getFilesDir(), GATEWAY_DIR), CONFIG_NAME);
+    }
+
+    private static File backupFile(Context ctx) {
+        return new File(new File(ctx.getFilesDir(), GATEWAY_DIR), BACKUP_NAME);
+    }
+
+    static String readConfigFile(Context ctx) {
+        try {
+            File f = configFile(ctx);
+            if (!f.isFile() || f.length() == 0) return null;
+            return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static JSONObject readConfigJson(Context ctx) {
+        try {
+            String txt = readConfigFile(ctx);
+            if (txt == null || txt.trim().isEmpty()) return null;
+            return new JSONObject(txt);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 写盘失败回滚：把导入前的配置原文恢复回 config.sites.json，并重建投影。
+     * 用于热刷新失败时保证「旧配置继续服务」。
+     */
+    static boolean restoreConfigFile(Context ctx, String previousText) {
+        if (ctx == null) return false;
+        try {
+            File f = configFile(ctx);
+            if (previousText == null) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            } else if (!atomicWrite(f, previousText)) {
+                return false;
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "restoreConfigFile failed: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static String fileSig(File f) {
+        try {
+            if (!f.isFile()) return "missing";
+            return f.length() + ":" + f.lastModified();
+        } catch (Throwable t) {
+            return "err";
+        }
+    }
+
+    /**
      * 顶层 jar 地址，两种键名都认。
-     *
-     * <p><b>为什么必须认 `spider`</b>：CatVod 标准（Fongmi / TVBox 全系）的顶层字段
-     * 叫 `spider`，形如 {@code http://x/spider.php;md5;abc}。我们原来只读 `jar`，
-     * 拿肥猫的真实配置实测是 <b>0/38 全跳过</b>——因为每一站都被判成"没有 jar"。
-     * 同一份内容只把顶层键改名成 `jar` 就变成 3/3 导入成功，差别只在这个键名。
-     *
-     * <p>顺序是先 `spider` 再 `jar`：我们自己的后端 /config.json 两种都写，
-     * 但外部配置以 `spider` 为准。
      */
     private static String topJarOf(JSONObject cfg) {
         String spider = cfg.optString("spider", "");
@@ -264,13 +652,6 @@ public final class LocalSites {
         return cfg.optString("jar", "");
     }
 
-    /**
-     * 站点级 jar：先 `jar` 再 `spider`，都没有才用顶层。
-     *
-     * <p>顺序与顶层相反，因为站点级写 `jar` 是 CatVod 的原生写法
-     * （我们后端的 sitesForCatVod 就是给每个 csp_ 站补 {@code "jar":"./spider-latest.jar"}），
-     * 站点级写 `spider` 的极罕见但认一下不吃亏。
-     */
     private static String siteJarOf(JSONObject site, String topJar) {
         String jar = site.optString("jar", "");
         if (!jar.isEmpty()) return jar;
@@ -292,131 +673,32 @@ public final class LocalSites {
     }
 
     /**
-     * 把一份 CatVod 配置并进**网关**的 {@code gateway/config.sites.json}。
-     *
-     * <p><b>为什么需要反向同步</b>：设置页有两个导入入口——
-     * 「导入配置」走 {@code /api/config/import}（只写网关表），
-     * 「导入到本机」走 {@code meowTv.importLocalConfig}（只写端上表）。
-     * 用户点哪个都期望"站点能看到、jar 也能执行"，所以两边必须收敛：
-     * 网关导入 → {@code Bridge.ConfigImportHook} 写端上表；
-     * 端上导入 → 这里写网关表。任一方向缺一半就会出现
-     * "导入成功但站点列表为空 / 站点在但一调就 ClassNotFound"。
-     *
-     * <p>合并语义：按 {@code key} 合并，同 key 以**新导入的为准**；
-     * 其它表（parses/lives/doh…）原样保留，不动。
-     *
-     * @return 是否写成功（失败不影响端上表，只是网关看不到新站）
-     */
-    /**
      * 网关文件里**缺失**才从导入配置补的表（+flags）。
-     *
-     * <p>与 ApiServer 的 `CONFIG_TABLES_TO_SEED` 是同一份清单、同一语义：
-     * 两条导入入口（正式导入 / 导入到本机）必须补齐同一组表，否则
-     * "走哪个按钮"会决定解析器/hosts/广告过滤能不能用。
      */
     private static final String[] TABLES_TO_SEED = {
             "parses", "lives", "doh", "hosts", "headers", "rules", "ads", "proxy", "flags",
     };
 
+    /**
+     * 兼容旧调用：把一份配置合并/替换写入网关的 config.sites.json。
+     * 新代码统一走 {@link #importConfig}；这里保留给旧测试/旧桥兼容。
+     */
     static synchronized boolean syncGatewayConfig(Context ctx, String rawConfig, String base) {
-        if (ctx == null || rawConfig == null || rawConfig.trim().isEmpty()) return false;
-        try {
-            File dir = new File(ctx.getFilesDir(), "gateway");
-            if (!dir.isDirectory() && !dir.mkdirs()) return false;
-            File f = new File(dir, "config.sites.json");
-
-            JSONObject cur = new JSONObject();
-            if (f.isFile()) {
-                String txt = readText(f);
-                if (txt != null && !txt.trim().isEmpty()) cur = new JSONObject(txt);
-            }
-            JSONObject in = new JSONObject(rawConfig);
-
-            // 顶层 spider：新导入的优先（用户刚换的 jar 源），相对路径补全
-            String sp = in.optString("spider", "");
-            if (!sp.isEmpty()) cur.put("spider", absolutize(sp, base));
-
-            JSONArray out = cur.optJSONArray("sites");
-            if (out == null) {
-                out = new JSONArray();
-                cur.put("sites", out);
-            }
-            Map<String, Integer> at = new LinkedHashMap<>();
-            for (int i = 0; i < out.length(); i++) {
-                JSONObject o = out.optJSONObject(i);
-                if (o != null) at.put(o.optString("key", ""), i);
-            }
-
-            JSONArray inSites = in.optJSONArray("sites");
-            if (inSites != null) {
-                for (int i = 0; i < inSites.length(); i++) {
-                    JSONObject o = inSites.optJSONObject(i);
-                    if (o == null) continue;
-                    String jar = o.optString("jar", "");
-                    if (!jar.isEmpty()) o.put("jar", absolutize(jar, base));
-                    String sp2 = o.optString("spider", "");
-                    if (!sp2.isEmpty()) o.put("spider", absolutize(sp2, base));
-                    Integer idx = at.get(o.optString("key", ""));
-                    if (idx != null) out.put(idx, o);
-                    else {
-                        at.put(o.optString("key", ""), out.length());
-                        out.put(o);
-                    }
-                }
-            }
-            /*
-             * ★ 本地缺失才补的 8 张能力表（+flags），语义与 ApiServer 的
-             * CONFIG_TABLES_TO_SEED 一致（2026-11-16 补"导入到本机"缺口）。
-             *
-             * 不补的后果（实测 .77）：网关 config.sites.json 只剩 sites/spider，
-             * 解析器（parses 空 -> /api/parse 报"配置里没有解析器"）、域级 DoH
-             * 映射（doh 空 -> 一批源在污染网络下永远搜不到）、hosts、广告规则、
-             * proxy/headers 全部缺失。
-             *
-             * 判断"缺失"= null 或空数组：用户/后端写过的非空表一律保留，
-             * 下一次导入不会覆盖手改值。
-             */
-            for (String table : TABLES_TO_SEED) {
-                JSONArray have = cur.optJSONArray(table);
-                if (have != null && have.length() > 0) continue;
-                JSONArray fromImport = in.optJSONArray(table);
-                if (fromImport != null && fromImport.length() > 0) {
-                    cur.put(table, fromImport);
-                }
-            }
-            writeText(f, cur.toString());
-            return true;
-        } catch (Throwable t) {
-            Log.w(TAG, "syncGatewayConfig failed", t);
-            return false;
-        }
-    }
-
-    private static String readText(File f) throws Exception {
-        try (InputStream in = new FileInputStream(f)) {
-            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) != -1) bo.write(buf, 0, n);
-            return new String(bo.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
-        }
-    }
-
-    private static void writeText(File f, String text) throws Exception {
-        try (FileOutputStream out = new FileOutputStream(f)) {
-            out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
+        ImportResult r = importConfig(ctx, rawConfig, base, false);
+        return r.ok;
     }
 
     static String asJson() {
         try {
             JSONArray arr = new JSONArray();
-            for (Site s : TABLE.values()) {
-                JSONObject o = new JSONObject();
-                o.put("key", s.key);
-                o.put("name", s.name);
-                o.put("api", s.api);
-                arr.put(o);
+            synchronized (TABLE) {
+                for (Site s : TABLE.values()) {
+                    JSONObject o = new JSONObject();
+                    o.put("key", s.key);
+                    o.put("name", s.name);
+                    o.put("api", s.api);
+                    arr.put(o);
+                }
             }
             return new JSONObject().put("sites", arr).toString();
         } catch (Throwable t) {
@@ -434,43 +716,68 @@ public final class LocalSites {
     }
 
     static synchronized void clearAll(Context ctx) {
-        TABLE.clear();
-        save(ctx);
+        commitProjection(ctx, new LinkedHashMap<String, Site>(), true);
     }
 
     /**
-     * 用内置 dex jar 装几个不依赖 ext 的内置站点。
-     *
-     * <p>挑这三个是因为它们最"干净"：Douban 只要 apikey（jar 内自带）、
-     * Config 是配置中心、YGP 是豆瓣预告——都不需要用户填 ext、也不需要登录，
-     * 够验证「jar 能加载 + 能出数据」这条链路。
-     *
-     * @return 本次新增条数；已存在返回 0
+     * 内置兜底站（豆瓣/豆瓣预告/配置中心）：写入 config.sites.json 的
+     * {@code _bundledSites}，再由统一投影生成端上表。
      */
     static synchronized int addBundled(Context ctx, String jarPath) {
-        String[][] defs = {
-                {"豆瓣", "豆瓣", "csp_Douban"},
-                {"豆瓣预告", "豆瓣预告", "csp_YGP"},
-                {"config", "配置中心", "csp_Config"},
-        };
-        int added = 0;
-        for (String[] d : defs) {
-            if (TABLE.containsKey(d[0])) continue;
-            Site s = new Site();
-            s.key = d[0];
-            s.name = d[1];
-            s.api = d[2];
-            s.jar = jarPath;
-            s.md5 = "";
-            s.ext = "";
-            TABLE.put(s.key, s);
-            added++;
+        if (ctx == null || jarPath == null || jarPath.isEmpty()) return 0;
+        try {
+            loaded = true;
+            JSONObject cur = readConfigJson(ctx);
+            if (cur == null) {
+                cur = new JSONObject();
+                cur.put("sites", new JSONArray());
+            }
+            JSONArray bundled = cur.optJSONArray(BUNDLED_FIELD);
+            if (bundled == null) {
+                bundled = new JSONArray();
+                cur.put(BUNDLED_FIELD, bundled);
+            }
+            java.util.Set<String> have = new java.util.HashSet<>();
+            for (int i = 0; i < bundled.length(); i++) {
+                JSONObject o = bundled.optJSONObject(i);
+                if (o != null) have.add(o.optString("key", ""));
+            }
+            synchronized (TABLE) {
+                for (String k : TABLE.keySet()) have.add(k);
+            }
+            String[][] defs = {
+                    {"豆瓣", "豆瓣", "csp_Douban"},
+                    {"豆瓣预告", "豆瓣预告", "csp_YGP"},
+                    {"config", "配置中心", "csp_Config"},
+            };
+            int added = 0;
+            for (String[] d : defs) {
+                if (have.contains(d[0])) continue;
+                JSONObject o = new JSONObject();
+                o.put("key", d[0]);
+                o.put("name", d[1]);
+                o.put("api", d[2]);
+                o.put("jar", jarPath);
+                o.put("md5", "");
+                o.put("ext", "");
+                bundled.put(o);
+                have.add(d[0]);
+                added++;
+            }
+            if (added == 0) return 0;
+            // 内置兜底站走同一条原子写；不覆盖用户真实配置的站点表
+            if (!writeConfigFile(ctx, cur.toString(), true)) return 0;
+            reloadFromConfig(ctx);
+            return added;
+        } catch (Throwable t) {
+            Log.w(TAG, "addBundled failed", t);
+            return 0;
         }
-        if (added > 0) save(ctx);
-        return added;
     }
 
     static List<String> keys() {
-        return new ArrayList<>(TABLE.keySet());
+        synchronized (TABLE) {
+            return new ArrayList<>(TABLE.keySet());
+        }
     }
 }

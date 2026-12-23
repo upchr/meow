@@ -612,6 +612,16 @@ public final class LocalSpiderHost {
         }
     }
 
+    /** 只清运行时映射，不动 codeCache 里已下载的 jar（冷启动/投影刷新用）。 */
+    static synchronized void resetMemory() {
+        INSTANCES.clear();
+        LOADERS.clear();
+        BY_HASH.clear();
+        SITE_JAR.clear();
+        FAILED_AT.clear();
+        lastError = "";
+    }
+
     /** 清空缓存（设置页"清空本地缓存"用） */
     static synchronized void clear(Context ctx) {
         INSTANCES.clear();

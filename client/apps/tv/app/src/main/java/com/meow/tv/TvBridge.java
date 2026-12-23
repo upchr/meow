@@ -808,6 +808,12 @@ public class TvBridge {
         String mode = sp.getString(MainActivity.K_MODE, "");
         boolean paused = MainActivity.MODE_PAUSED.equals(mode);
         boolean running = GatewayServer.isRunning();
+        String lifecycle = GatewayServer.lifecycleState();
+        // 隔离模式主进程不持有 ApiServer 本地状态；端口活着就按 RUNNING 展示，
+        // 真实 reload/lifecycle 细节由 /api/health 提供。
+        if (running && GatewayServer.STATE_STOPPED.equals(lifecycle)) {
+            lifecycle = GatewayServer.STATE_RUNNING;
+        }
         int retry = activity instanceof MainActivity ? ((MainActivity) activity).gwRetryCount() : 0;
         StringBuilder sb = new StringBuilder(320);
         sb.append("{\"ok\":true,\"api\":").append(q(api == null ? "" : api))
@@ -824,6 +830,7 @@ public class TvBridge {
         sb.append(",\"mode\":").append(q(mode == null ? "" : mode))
                 .append(",\"paused\":").append(paused)
                 .append(",\"gatewayRunning\":").append(running)
+                .append(",\"lifecycle\":").append(q(lifecycle))
                 .append(",\"starting\":").append(MainActivity.isLocalStartInFlight())
                 .append(",\"isolate\":").append(GatewayServer.isolateMode())
                 .append(",\"gateway\":").append(q(running ? GatewayServer.baseUrl() : ""))
@@ -2857,32 +2864,39 @@ public class TvBridge {
             if (json == null || json.isEmpty()) {
                 return "{\"ok\":false,\"message\":\"配置下载失败\"}";
             }
-            LocalSites.ImportResult r =
-                    LocalSites.importFrom(activity, json, normalized);
             /*
-             * 导入成功 = 站点表/ jar 地址都可能变了 → 旧 DexClassLoader 与旧
-             * Spider 实例必须作废，否则"换了配置还跑旧代码"，而且每换一次
-             * 就在非移动区多叠一份类对象（32 位 ART 的 MarkNonMoving 最敏感）。
+             * 单一真源导入：config.sites.json 原子写盘 + 端上投影重建。
+             * 失败时恢复导入前的配置原文，旧网关/旧站点表继续服务。
              */
-            if (r.ok) {
-                /*
-                 * ★ 反向同步网关表。
-                 *
-                 * 这个入口（"导入到本机"）原来只写端上的 SharedPreferences 表，
-                 * 网关的 config.sites.json 一个字不动 —— 结果是导入完站能执行、
-                 * 但站点列表（来自网关 /api/sites）里根本没有它们。
-                 * 网关此刻可能还没起（前端是导入之后才 startLocalGateway），
-                 * 所以这里直接写文件，不依赖网关进程。
-                 */
-                LocalSites.syncGatewayConfig(activity, json, normalized);
-                LocalSpiderHost.clear(activity);
-                GatewayServer.restart(activity);
+            String previous = LocalSites.readConfigFile(activity);
+            boolean wasRunning = GatewayServer.isRunningNow();
+            LocalSites.ImportResult r = LocalSites.importConfig(activity, json, normalized, true);
+            if (!r.ok) {
+                return "{\"ok\":false,\"total\":" + r.total + ",\"imported\":" + r.imported
+                        + ",\"skipped\":" + r.skipped
+                        + ",\"message\":" + q(r.message) + "}";
             }
-            return "{\"ok\":" + r.ok + ",\"total\":" + r.total
+            // 网关已在运行 → 进程内热刷新（不关监听）；没运行 → 正常启动
+            boolean reloaded = GatewayServer.reloadOrStart(activity);
+            if (!reloaded) {
+                LocalSites.restoreConfigFile(activity, previous);
+                LocalSites.reloadFromConfig(activity);
+                LocalSpiderHost.seedInitNow(activity);
+                LocalDns.applyStored(activity);
+                try {
+                    GatewayServer.reloadOrStart(activity);
+                } catch (Throwable ignored) {
+                }
+                return "{\"ok\":false,\"total\":" + r.total + ",\"imported\":" + r.imported
+                        + ",\"skipped\":" + r.skipped
+                        + ",\"message\":\"已恢复原配置：网关刷新失败\"}";
+            }
+            return "{\"ok\":true,\"total\":" + r.total
                     + ",\"imported\":" + r.imported + ",\"skipped\":" + r.skipped
-                    + ",\"message\":\"" + r.message.replace("\"", "\\\"") + "\"}";
+                    + ",\"hotReload\":" + (wasRunning && reloaded)
+                    + ",\"message\":" + q(r.message) + "}";
         } catch (Throwable t) {
-            return "{\"ok\":false,\"message\":\"" + t.getClass().getSimpleName() + "\"}";
+            return "{\"ok\":false,\"message\":" + q(t.getClass().getSimpleName()) + "}";
         }
     }
 

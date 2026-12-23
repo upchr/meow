@@ -6451,10 +6451,14 @@ async function importLocalConfig() {
     return
   }
   localBusy.value = true
+  // 先让「正在导入」提示渲染出来，再走同步 JNI 下载/解析（长配置不会看起来像卡死）
+  localMsg.value = '正在下载并解析配置…'
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
   try {
     const r = await b.importLocalConfig(url)
     const o = JSON.parse(r)
     if (o.ok && o.imported > 0) {
+      localMsg.value = o.hotReload ? '配置已生效，正在切换后端地址…' : '配置已解析，正在启动本机网关…'
       // 导入成功才切：导入 0 站时切过去只会得到一片空白
       const gw = typeof b.startLocalGatewayWith === 'function'
         ? b.startLocalGatewayWith(apiBase())
@@ -6462,7 +6466,9 @@ async function importLocalConfig() {
       if (gw) {
         localGw.value = gw
         switchToGateway()
-        localMsg.value = `${o.message || '已导入'}。后端地址已切到 ${gw}`
+        localMsg.value = o.hotReload
+          ? `${o.message || '已导入'}。本机网关已热刷新（监听端口未重启）`
+          : `${o.message || '已导入'}。后端地址已切到 ${gw}`
       } else {
         localMsg.value = `${o.message || '已导入'}，但网关启动失败（端口 9978 被占）`
       }

@@ -1125,7 +1125,10 @@ public class ApiServer {
         core.Transcode.apiPort = port;
         // 上次进程可能把转码 ffmpeg 留成孤儿（继续占 VDEC/RGA、永远不写 .done）
         core.Transcode.killStaleTranscodes();
-        HOST = server;
+        synchronized (LISTENER_LOCK) {
+            HOST = server;
+            LISTENER_GENERATION++;
+        }
         startHostKeeper(bind, port, threads);
         resumePendingJarConversion();
         return server;
@@ -1133,6 +1136,57 @@ public class ApiServer {
 
     /** 当前监听器；看门狗重绑时替换。 */
     private static volatile platform.HttpServer HOST;
+
+    /** 串行化 listen / 看门狗重绑；generation 让过期探活结果失效。 */
+    private static final Object LISTENER_LOCK = new Object();
+    private static volatile long LISTENER_GENERATION = 0L;
+    /** 网关生命周期状态（TV 端内壳上报；JVM/iOS 默认 RUNNING）。 */
+    private static volatile String GATEWAY_LIFECYCLE = "RUNNING";
+    private static volatile String GATEWAY_LIFECYCLE_REASON = "";
+    /** 最近一次配置热刷新结果，供 /api/health 观测。 */
+    private static volatile long RELOAD_SEQ = 0L;
+    private static volatile long LAST_RELOAD_AT = 0L;
+    private static volatile long LAST_RELOAD_MS = 0L;
+    private static volatile boolean LAST_RELOAD_OK = true;
+    private static volatile String LAST_RELOAD_ERROR = "";
+
+    public static void setGatewayLifecycle(String state, String reason) {
+        GATEWAY_LIFECYCLE = (state == null || state.isEmpty()) ? "RUNNING" : state;
+        GATEWAY_LIFECYCLE_REASON = reason == null ? "" : reason;
+        System.out.println("[lifecycle] " + GATEWAY_LIFECYCLE
+                + (GATEWAY_LIFECYCLE_REASON.isEmpty() ? "" : " (" + GATEWAY_LIFECYCLE_REASON + ")"));
+    }
+
+    public static String gatewayLifecycle() {
+        return GATEWAY_LIFECYCLE;
+    }
+
+    public static void noteGatewayReload(boolean ok, long ms, String error) {
+        RELOAD_SEQ++;
+        LAST_RELOAD_AT = System.currentTimeMillis();
+        LAST_RELOAD_MS = Math.max(0L, ms);
+        LAST_RELOAD_OK = ok;
+        LAST_RELOAD_ERROR = error == null ? "" : error;
+        System.out.println("[reload] #" + RELOAD_SEQ + (ok ? " ok " : " FAILED ") + ms + "ms"
+                + (LAST_RELOAD_ERROR.isEmpty() ? "" : " " + LAST_RELOAD_ERROR));
+    }
+
+    /**
+     * 进程内配置热刷新：配置已由调用方原子写盘，只重建站点/缓存，不碰监听端口。
+     * 返回 true 表示站点表已按新配置重建。
+     */
+    public static boolean reloadConfig() {
+        try {
+            synchronized (IMPORT_LOCK) {
+                invalidateConfigTables();
+                rebuildSites();
+            }
+            return true;
+        } catch (Throwable t) {
+            System.out.println("[reload] rebuild failed: " + t);
+            return false;
+        }
+    }
 
     /** 守夜/看门狗只起一次（listen 可能被重绑逻辑再次调用）。 */
     private static volatile boolean hostKeeperStarted;
@@ -1207,11 +1261,12 @@ public class ApiServer {
                 try {
                     Thread.sleep(5_000L);
                     /*
-                     * 端内壳主动停用网关（TV 设置页「停用本机执行」）时，
-                     * GatewayServer.stop() 会把看门狗关掉；否则 5 秒后它发现
-                     * 端口连不上，会「好心」重绑 —— 用户刚停用又被拉起来。
+                     * 端内壳主动停用/重启/刷新配置期间（STOPPED/STARTING/
+                     * RELOADING/STOPPING）看门狗一律不重绑；只有 RUNNING 才自愈。
                      */
                     if (!WATCHDOG_ENABLED) continue;
+                    if (!"RUNNING".equals(GATEWAY_LIFECYCLE)) continue;
+                    long gen = LISTENER_GENERATION;
                     int st = probeState(port);
                     long now = System.currentTimeMillis();
                     if (st > 0) {
@@ -1238,13 +1293,12 @@ public class ApiServer {
                         System.out.println("[watchdog] connect failed; confirming");
                         Thread.sleep(1_200L);
                         if (!WATCHDOG_ENABLED) continue;
+                        if (!"RUNNING".equals(GATEWAY_LIFECYCLE)) continue;
+                        if (gen != LISTENER_GENERATION) continue;
                         if (probeState(port) < 0) {
-                            /*
-                             * 端内网关 restartInProcess() 会在 stop 前把看门狗关掉；
-                             * 这里再确认一次，避免关闭瞬间已在确认流程里的看门狗又
-                             * 把 9978 抢绑，导致新监听 EADDRINUSE。
-                             */
                             if (!WATCHDOG_ENABLED) continue;
+                            if (!"RUNNING".equals(GATEWAY_LIFECYCLE)) continue;
+                            if (gen != LISTENER_GENERATION) continue;
                             rebindListener(port, threads);
                         } else {
                             System.out.println("[watchdog] back before rebind");
@@ -1331,21 +1385,24 @@ public class ApiServer {
     /** 分发线程被带走后的自愈：停掉旧监听器，在原端口重建。 */
     private static void rebindListener(int port, int threads) {
         String bind = BIND_ADDR;
-        try {
-            platform.HttpServer old = HOST;
-            if (old != null) {
-                try {
-                    old.stop();
-                } catch (Throwable ignored) {
+        synchronized (LISTENER_LOCK) {
+            try {
+                platform.HttpServer old = HOST;
+                if (old != null) {
+                    try {
+                        old.stop();
+                    } catch (Throwable ignored) {
+                    }
                 }
+                platform.HttpServer again = platform.HttpServer.create(
+                        new InetSocketAddress(bind, port), 0);
+                again.start(ApiServer::handle, threads);
+                HOST = again;
+                LISTENER_GENERATION++;
+                System.out.println("[watchdog] listener rebound on " + bind + ":" + port);
+            } catch (Throwable t) {
+                System.out.println("[watchdog] rebind failed: " + t);
             }
-            platform.HttpServer again = platform.HttpServer.create(
-                    new InetSocketAddress(bind, port), 0);
-            again.start(ApiServer::handle, threads);
-            HOST = again;
-            System.out.println("[watchdog] listener rebound on " + bind + ":" + port);
-        } catch (Throwable t) {
-            System.out.println("[watchdog] rebind failed: " + t);
         }
     }
 
@@ -3151,6 +3208,14 @@ public class ApiServer {
             o.put("docker", new java.io.File("/.dockerenv").exists());
             o.put("proxyEnv", core.Outbound.envConfigured());
             o.put("sites", siteCount());
+            o.put("lifecycle", GATEWAY_LIFECYCLE);
+            JSONObject reloadState = new JSONObject();
+            reloadState.put("seq", RELOAD_SEQ);
+            reloadState.put("at", LAST_RELOAD_AT);
+            reloadState.put("ms", LAST_RELOAD_MS);
+            reloadState.put("ok", LAST_RELOAD_OK);
+            reloadState.put("error", LAST_RELOAD_ERROR);
+            o.put("reload", reloadState);
             /*
              * configured vs implemented（issue #9 P2）：
              * 前端原来只能从导入结果的 "100/1" 猜"配置里有几条、真正能用几条"。

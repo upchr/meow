@@ -6,6 +6,8 @@ import android.content.Context;
 
 import java.io.File;
 
+import org.json.JSONObject;
+
 import platform.Bridge;
 import platform.HttpServer;
 
@@ -43,8 +45,50 @@ public final class GatewayServer {
     private static volatile HttpServer server;
     private static volatile Context appCtx;
     private static volatile boolean started;
+    /** ApiServer 是否已经完成 DataPaths 初始化并可安全反射访问。 */
+    private static volatile boolean apiReady = false;
+
+    /*
+     * 网关生命周期状态机。
+     *
+     * STARTING / RELOADING / STOPPING 阶段看门狗一律不重绑；只有 RUNNING 才允许
+     * 自愈。之前只用 WATCHDOG_ENABLED 一个布尔值，restart/stop 旁路很容易漏；
+     * 统一状态后，新增启停/刷新路径也只改这一处。
+     */
+    static final String STATE_STOPPED = "STOPPED";
+    static final String STATE_STARTING = "STARTING";
+    static final String STATE_RUNNING = "RUNNING";
+    static final String STATE_RELOADING = "RELOADING";
+    static final String STATE_STOPPING = "STOPPING";
+    private static volatile String lifecycle = STATE_STOPPED;
 
     private GatewayServer() {
+    }
+
+    static String lifecycleState() {
+        return lifecycle;
+    }
+
+    private static void setLifecycle(String state, String reason) {
+        lifecycle = state;
+        // 隔离模式主进程没有 ApiServer；Class.forName 会把整套站点类拉进 32 位 UI 进程。
+        if (!apiReady || (isolateMode() && !serviceProcess)) return;
+        try {
+            Class<?> api = Class.forName("ApiServer");
+            api.getMethod("setGatewayLifecycle", String.class, String.class)
+                    .invoke(null, state, reason == null ? "" : reason);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void reportReload(boolean ok, long ms, String error) {
+        if (!apiReady || (isolateMode() && !serviceProcess)) return;
+        try {
+            Class<?> api = Class.forName("ApiServer");
+            api.getMethod("noteGatewayReload", boolean.class, long.class, String.class)
+                    .invoke(null, ok, ms, error == null ? "" : error);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -217,6 +261,7 @@ public final class GatewayServer {
              * 早先只有 stop() 关了看门狗，restartInProcess 漏了这一步。
              */
             setApiWatchdog(false);
+            setLifecycle(STATE_STOPPING, "restart");
             try {
                 server.stop();
             } catch (Throwable ignored) {
@@ -225,6 +270,118 @@ public final class GatewayServer {
         server = null;
         started = false;
         return startInProcess(ctx);
+    }
+
+    /**
+     * 配置导入后的入口：网关已在跑就做进程内热刷新（不关监听）；没跑就正常启动。
+     *
+     * <p>隔离模式（32 位）由 :spider 服务进程执行热刷新，主进程通过
+     * {@link GatewayService#ACTION_RELOAD} 通知并轮询 /api/health 的 reload.seq。
+     */
+    static synchronized boolean reloadOrStart(Context ctx) {
+        if (ctx == null) return false;
+        if (isolateMode() && !serviceProcess) {
+            if (httpListening()) return reloadServiceProcess(ctx);
+            return startIsolated(ctx, false);
+        }
+        if (started && server != null) return reloadInProcess(ctx);
+        return startInProcess(ctx);
+    }
+
+    /** 进程内热刷新：配置已原子写盘，只重建端上投影 + ApiServer 站点表，不停止监听。 */
+    static synchronized boolean reloadInProcess(Context ctx) {
+        if (ctx == null) return false;
+        if (!started || server == null) return startInProcess(ctx);
+        appCtx = ctx.getApplicationContext();
+        long t0 = android.os.SystemClock.elapsedRealtime();
+        setLifecycle(STATE_RELOADING, "config reload");
+        // 监听保持运行，但 reload 期间不让看门狗做任何重绑判断
+        setApiWatchdog(false);
+        try {
+            // 清旧 loader 并重投影（reloadFromConfig 内部会 clear + register SITE_JAR）
+            LocalSites.reloadFromConfig(appCtx);
+            LocalSpiderHost.seedInitNow(appCtx);
+            LocalDns.applyStored(appCtx);
+            core.Jars.invalidateClassCache();
+            com.meow.tv.js.QuickJsRuntimeServer.invalidate();
+            Class<?> api = Class.forName("ApiServer");
+            Object ok = api.getMethod("reloadConfig").invoke(null);
+            if (!Boolean.TRUE.equals(ok)) {
+                throw new IllegalStateException("ApiServer.reloadConfig returned false");
+            }
+            applyProxyFromPolicy();
+            long ms = android.os.SystemClock.elapsedRealtime() - t0;
+            reportReload(true, ms, "");
+            setLifecycle(STATE_RUNNING, "reload ok");
+            setApiWatchdog(true);
+            ProcessLog.append(appCtx, "info", "gateway",
+                    "config reloaded in " + ms + "ms (listener kept)");
+            return true;
+        } catch (Throwable t) {
+            long ms = android.os.SystemClock.elapsedRealtime() - t0;
+            android.util.Log.w(TAG, "reload failed", t);
+            reportReload(false, ms, String.valueOf(t));
+            // 监听还在：恢复运行态，保持现有服务可用；失败配置由调用方回滚
+            setLifecycle(STATE_RUNNING, "reload failed");
+            setApiWatchdog(true);
+            ProcessLog.append(appCtx, "error", "gateway",
+                    "config reload FAILED in " + ms + "ms: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** 32 位隔离模式：通知 :spider 进程热刷新，轮询 health reload.seq 等结果。 */
+    private static boolean reloadServiceProcess(Context ctx) {
+        long before = healthReloadSeq();
+        try {
+            android.content.Intent i = new android.content.Intent(ctx, GatewayService.class);
+            i.setAction(GatewayService.ACTION_RELOAD);
+            ctx.startService(i);
+        } catch (Throwable t) {
+            android.util.Log.w(TAG, "startService reload failed: " + t);
+            return false;
+        }
+        for (int n = 0; n < 80; n++) { // 最多 20 秒，热刷新比冷启动快得多
+            try {
+                Thread.sleep(250L);
+            } catch (InterruptedException ignored) {
+            }
+            JSONObject h = fetchHealth();
+            if (h == null) continue;
+            JSONObject r = h.optJSONObject("reload");
+            long seq = r == null ? -1 : r.optLong("seq", -1);
+            if (seq > before && STATE_RUNNING.equals(h.optString("lifecycle", ""))) {
+                return r != null && r.optBoolean("ok", false);
+            }
+        }
+        return false;
+    }
+
+    private static long healthReloadSeq() {
+        JSONObject h = fetchHealth();
+        JSONObject r = h == null ? null : h.optJSONObject("reload");
+        return r == null ? -1 : r.optLong("seq", -1);
+    }
+
+    private static JSONObject fetchHealth() {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(baseUrl() + "/api/health").openConnection();
+            c.setConnectTimeout(1500);
+            c.setReadTimeout(2500);
+            if (c.getResponseCode() != 200) return null;
+            try (java.io.InputStream in = c.getInputStream()) {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                return new JSONObject(new String(bo.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     /**
@@ -650,6 +807,7 @@ public final class GatewayServer {
     /** 真正的进程内启动（原 start 的正文）。 */
     static synchronized boolean startInProcess(Context ctx) {
         if (started) return true;
+        lifecycle = STATE_STARTING;
         appCtx = ctx.getApplicationContext();
         /*
          * 内置弹幕：装了 node 运行时模块就接上它自带的 danmu_api。
@@ -686,6 +844,7 @@ public final class GatewayServer {
         File dataDir = new File(appCtx.getFilesDir(), "gateway");
         if (!dataDir.isDirectory() && !dataDir.mkdirs()) {
             android.util.Log.w(TAG, "cannot create data dir " + dataDir);
+            setLifecycle(STATE_STOPPED, "cannot create data dir");
             return false;
         }
         // ApiServer 的任何静态初始化都可能已经读过 DataPaths，所以这里必须在
@@ -719,34 +878,17 @@ public final class GatewayServer {
         Bridge.installConfigImport((raw, base, replace) -> {
             if (raw == null || raw.isEmpty()) return;
             try {
-                LocalSites.load(appCtx);
-                // 替换模式先清空：否则被新配置删掉的 jar 站会永远留在端上表里
-                if (replace) LocalSites.clearAll(appCtx);
                 /*
-                 * 清掉旧 loader：jar 地址可能换了（同 key 不同 jar），
-                 * 不清就是"导入成功但跑的还是旧实现"，而且每次换配置都会
-                 * 在非移动区多叠一份类对象（32 位 ART 的 MarkNonMoving 最敏感）。
-                 *
-                 * ★ 必须在 importFrom **之前**清：importFrom 会登记 SITE_JAR
-                 *   （站点类 → 所属 jar），清在后面会把刚登记的多包映射抹掉。
+                 * 网关 HTTP 导入 / 配置恢复后，配置文件的权威内容已由 ApiServer
+                 * 写好；这里只把同一份配置投影到端上执行表，不再独立写第二份数据。
                  */
-                LocalSpiderHost.clear(appCtx);
-                LocalSites.ImportResult r = LocalSites.importFrom(appCtx, raw, base);
-                /*
-                 * 端上 jar 表刚换过 → 作废 host 的类名缓存。
-                 *
-                 * 实测（2026-12-01 .76 肥猫源）：REBUILD 发生在钩子之前，那时
-                 * LocalSites 还是旧的/空的，41 个 csp_ 站全被判「类不存在」并
-                 * 按代次缓存；紧接着钩子把这批 jar 同步进来，但代次没再变，
-                 * 缓存永不刷新 —— 站点能搜能播，「未生效」却一直 39 条。
-                 */
+                LocalSites.ImportResult r = LocalSites.applyConfigProjection(
+                        appCtx, raw, base, replace);
                 core.Jars.invalidateClassCache();
-                // 脚本可能换了内容（同 URL 改了实现），实例必须重建；
-                // 只在导入时失效，跑起来之后不重下（脚本是启动期一次性的成本）。
                 com.meow.tv.js.QuickJsRuntimeServer.invalidate();
-                android.util.Log.i(TAG, "导入后同步端上 jar 表：" + r.imported + "/" + r.total);
+                android.util.Log.i(TAG, "导入后同步端上投影：" + r.imported + "/" + r.total);
             } catch (Throwable t) {
-                android.util.Log.w(TAG, "导入后同步端上 jar 表失败", t);
+                android.util.Log.w(TAG, "导入后同步端上投影失败", t);
             }
         });
 
@@ -804,6 +946,9 @@ public final class GatewayServer {
                  */
             }
             Class<?> api = Class.forName("ApiServer");
+            // 到这一步 DataPaths 已设好，后续状态/看门狗反射才安全
+            apiReady = true;
+            setLifecycle(STATE_STARTING, "start");
             api.getMethod("boot").invoke(null);
             /*
              * ★ 端口必须**先开**，预热一律异步（2026-11-05 真机复测推翻 syncWarm）。
@@ -846,6 +991,7 @@ public final class GatewayServer {
             core.Outbound.setListener(GatewayServer::applyProxyFromPolicy);
             // 重新启用看门狗：上一次 stop() 为「暂停」把它关了，重启后必须恢复，
             // 否则运行中监听线程真死了就没人重绑
+            setLifecycle(STATE_RUNNING, "listening");
             setApiWatchdog(true);
             ProcessLog.append(appCtx, "info", "gateway",
                     "listening on " + baseUrl() + " sites=" + LocalSites.size());
@@ -944,6 +1090,7 @@ public final class GatewayServer {
                 server = null;
             }
             started = false;
+            setLifecycle(STATE_STOPPED, "start failed");
             return false;
         }
     }
@@ -1651,6 +1798,7 @@ public final class GatewayServer {
 
     public static synchronized void stop() {
         started = false;
+        setLifecycle(STATE_STOPPING, "stop");
         // 停用后主进程的探活缓存必须立刻失效：否则 connState/日志页还会
         // 显示「运行中」最多 1.5 秒（缓存 TTL），用户以为没停掉。
         cachedListening = false;
@@ -1662,7 +1810,7 @@ public final class GatewayServer {
          * ★ 隔离模式下主进程没有 ApiServer：Class.forName 会把 44 个站点的
          *   静态初始化拉进 32 位主进程（内存/崩溃风险），必须跳过。
          */
-        if (!isolateMode() || serviceProcess) setApiWatchdog(false);
+        if (apiReady && (!isolateMode() || serviceProcess)) setApiWatchdog(false);
         HttpServer s = server;
         server = null;
         if (s != null) {
@@ -1672,6 +1820,7 @@ public final class GatewayServer {
             }
         }
         Bridge.reset();
+        setLifecycle(STATE_STOPPED, "stopped");
     }
 
     /**
@@ -1686,35 +1835,25 @@ public final class GatewayServer {
     }
 
     /**
-     * 把 SharedPreferences 里的原始配置写到数据目录，供后端 {@code loadConfigSites()} 读。
+     * 保证网关数据目录里有一份 config.sites.json（没有就建空壳）。
      *
-     * <p>不做这件事的后果很具体：{@code /api/parse} 拿不到 {@code parses} 表 →
-     * {@code parse=1} 的源一律起不来；{@code /api/live} 拿不到 {@code lives} 表 → 直播空;
-     * {@code doh}/{@code hosts}/{@code rules} 同理。
+     * <p>单一真源后配置由 {@link LocalSites#importConfig} / ApiServer 导入原子写入；
+     * 这里不再从旧的 SharedPreferences {@code config_raw} 覆盖新文件（老版本残留的
+     * 旧原文长度不同时会把刚导入的新配置冲掉）。空壳即可让 ApiServer 按空表启动，
+     * 站点投影仍由 LocalSites 从同一份配置文件生成。
      */
     static void syncConfigFile(Context ctx) {
         try {
+            File target = new File(new File(ctx.getFilesDir(), "gateway"), "config.sites.json");
+            if (target.isFile() && target.length() > 0) return;
+            // 极老安装没有 config.sites.json 但有 config_raw：只在这里一次性迁移
             String raw = ctx.getSharedPreferences("meow_tv_sites", Context.MODE_PRIVATE)
                     .getString("config_raw", "");
-            File target = new File(new File(ctx.getFilesDir(), "gateway"), "config.sites.json");
-            if (raw == null || raw.isEmpty()) {
-                // 没导入过完整配置：留空文件，让后端按空表继续（站点仍走 LocalSites）
-                if (!target.isFile()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    target.getParentFile().mkdirs();
-                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target)) {
-                        fos.write("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    }
-                }
-                return;
-            }
-            byte[] want = raw.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            if (target.isFile() && target.length() == want.length) {
-                // 长度相同就跳过：配置动辄几百 KB，每次启动都重写没必要
-                return;
-            }
+            File dir = target.getParentFile();
+            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return;
+            String content = raw != null && !raw.trim().isEmpty() ? raw : "{}";
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target)) {
-                fos.write(want);
+                fos.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
         } catch (Throwable t) {
             android.util.Log.w(TAG, "syncConfigFile failed", t);
