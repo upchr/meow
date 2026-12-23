@@ -1,4 +1,12 @@
-"""QQ 附件里的图片下载：只取图片，限制大小和数量，转成 data URL 给多模态模型。"""
+"""QQ 附件里的图片下载：只取图片，限制大小和数量，转成 data URL 给多模态模型。
+
+2026-12-23：所有送给模型的图片统一转成 JPEG。
+实测上游 hy4flash-free 对部分原始格式返回 HTTP 400 `unsupported_image_format`，
+以前 `_compress_image` 只在“长边 >1600 或 >1.2MB”时才转码，小尺寸 PNG/WebP/GIF
+会原样带着原 MIME 进请求，只要历史批次里混一张不支持的格式整批就 400。
+现在按魔数识别真实格式并强制转 JPEG（透明底铺白、限制长边），转不了的非常见格式
+直接跳过，不再把风险留给模型请求。
+"""
 
 from __future__ import annotations
 
@@ -23,33 +31,63 @@ def _data_url(data: bytes, mime: str) -> str:
     return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
+def _sniff_image_mime(data: bytes) -> str:
+    """按魔数判断图片真实格式；认不出返回空串。"""
+    if not data:
+        return ""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    return ""
+
+
 def _compress_image(data: bytes, mime: str, max_side: int = 1600) -> tuple[bytes, str]:
-    """截图压缩：长边限制 + JPEG，让 8~12 张群截图也能进多模态上下文。"""
+    """把图片统一转成 JPEG（处理透明、尺寸、错误 MIME）。
+
+    无法解码时退回原数据/原 MIME（保持老行为，避免把完全不可解析的附件直接吞掉）。
+    """
     try:
         import io
-        from PIL import Image
+        from PIL import Image, ImageOps
+
         with Image.open(io.BytesIO(data)) as im:
             try:
                 im.seek(0)
             except Exception:
                 pass
-            if max(im.size) <= max_side and len(data) <= 1_200_000:
-                return data, mime
-            rgb = im.convert("RGB")
-            rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            im = ImageOps.exif_transpose(im)
+            has_alpha = im.mode in ("RGBA", "LA") or (
+                im.mode == "P" and "transparency" in im.info
+            )
+            if has_alpha:
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.getchannel("A"))
+                rgb = bg
+            else:
+                rgb = im.convert("RGB")
+            if max(rgb.size) > max_side:
+                rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
             rgb.save(buf, format="JPEG", quality=84, optimize=True)
             out = buf.getvalue()
-            if out and len(out) < len(data):
+            if out:
                 return out, "image/jpeg"
     except Exception as exc:
-        log.debug("图片压缩失败，使用原图：%s", type(exc).__name__)
+        log.warning("图片转码失败，保留原格式：%s", type(exc).__name__)
     return data, mime
 
 
 def fetch_image_data_urls(
     attachments, max_images: int = MAX_IMAGES, max_bytes: int = MAX_BYTES,
-    *, compress: bool = False, max_side: int = 1600,
+    *, compress: bool = True, max_side: int = 1600,
 ) -> list[str]:
     images: list[str] = []
     for item in attachments or ():
@@ -103,8 +141,12 @@ def fetch_image_data_urls(
                 log.warning("图片下载失败：%s", exc)
         if not data:
             continue
-        out_mime = mime
+        out_mime = _sniff_image_mime(data) or mime
         if compress:
-            data, out_mime = _compress_image(data, mime, max_side=max_side)
+            data, out_mime = _compress_image(data, out_mime, max_side=max_side)
+            # 转码失败且属于上游明确不支持的格式：跳过，避免一次 400 拖垮整批图片。
+            if out_mime not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
+                log.warning("图片格式不受支持，跳过：%s", out_mime)
+                continue
         images.append(_data_url(data, out_mime))
     return images

@@ -223,6 +223,25 @@ class ToolboxTest(unittest.TestCase):
         self.assertIn("问题分类：源导入", result.content)
         self.assertIn("html", result.content.lower())
 
+    def test_parse_diagnostics_classifies_startup_log_noise(self):
+        text = (
+            "WARN cli:update 拉取更新清单失败（curl 退出码 6）\\n"
+            "WARN srv:url 域名解析不出 img.test.com\\n"
+            "WARN cli:plugin stderr: [api] /api/proxy/image failed: java.net.UnknownHostException: img.test.com\\n"
+            "WARN cli:plugin stderr: java.io.IOException: CreateProcess error=2, 系统找不到指定的文件\\n"
+            "at java.base/java.lang.ProcessImpl.create(Native Method)\\n"
+            "当前后端 http://127.0.0.1:9979"
+        )
+        result = self.tools.run(
+            "parse_diagnostics", '{"text":"' + text.replace('"', '\\"') + '"}', "u1"
+        )
+        self.assertIn("日志噪声", result.content)
+        self.assertIn("判断依据", result.content)
+        self.assertIn("9979", result.content)
+        self.assertNotIn("版本线索：127.0.0", result.content)
+        self.assertNotIn("HTTP 状态码线索：127", result.content)
+        self.assertNotIn("127\n", result.content)
+
     def test_version_info_mentions_unreleased_fixes(self):
         result = self.tools.run("get_version_info", '{"current":"1.5.13"}', "u1")
         self.assertIn("尚未进入当前发布 tag", result.content)

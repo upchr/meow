@@ -191,7 +191,7 @@ class Config:
     code_release_repo: str = "upchr/meow"
     # --- 上下文预算 / Agent 循环（1M 模型可用大窗口，但不无脑灌满） ---
     agent_max_calls: int = 12
-    agent_timeout_sec: int = 60
+    agent_timeout_sec: int = 180
     history_keep: int = 40
     history_summary_msgs: int = 40
     history_summary_chars: int = 240
@@ -282,7 +282,7 @@ class Config:
             llm_base_url=_env("MEOW_LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/"),
             llm_model=_env("MEOW_LLM_MODEL", "deepseek-chat"),
             llm_api_key=_env("MEOW_LLM_KEY"),
-            llm_timeout=_env_int("MEOW_LLM_TIMEOUT", 60),
+            llm_timeout=max(5, min(180, _env_int("MEOW_LLM_TIMEOUT", 180))),
             llm_max_tokens=_env_int("MEOW_LLM_MAX_TOKENS", 8000),
             agent_enabled=_env_bool("QQBOT_AGENT_ENABLED", True),
             agent_max_steps=max(2, _env_int("QQBOT_AGENT_MAX_STEPS", 8)),
@@ -303,7 +303,7 @@ class Config:
             embed_timeout=_env_int("QQBOT_EMBED_TIMEOUT", 30),
             embed_weight=_env_float("QQBOT_EMBED_WEIGHT", 0.7),
             embed_top=_env_int("QQBOT_EMBED_TOP", 20),
-            max_images=max(1, _env_int("QQBOT_MAX_IMAGES", 8)),
+            max_images=max(1, min(8, _env_int("QQBOT_MAX_IMAGES", 2))),
             attach_chars=_env_int("QQBOT_ATTACH_CHARS", 6000),
             image_reply=_env("QQBOT_IMAGE_REPLY", "always").lower(),
             image_min_chars=_env_int("QQBOT_IMAGE_MIN_CHARS", 350),
@@ -398,7 +398,7 @@ class Config:
             code_release_dir=Path(_env("QQBOT_CODE_RELEASE_DIR") or "/code/meow-release"),
             code_release_repo=_env("QQBOT_CODE_RELEASE_REPO", "upchr/meow"),
             agent_max_calls=max(4, _env_int("QQBOT_AGENT_MAX_CALLS", 12)),
-            agent_timeout_sec=max(15, _env_int("QQBOT_AGENT_TIMEOUT", 60)),
+            agent_timeout_sec=max(15, min(180, _env_int("QQBOT_AGENT_TIMEOUT", 180))),
             history_keep=max(4, _env_int("QQBOT_HISTORY_KEEP", 40)),
             history_summary_msgs=max(0, _env_int("QQBOT_HISTORY_SUMMARY_MSGS", 40)),
             history_summary_chars=max(80, _env_int("QQBOT_HISTORY_SUMMARY_CHARS", 240)),

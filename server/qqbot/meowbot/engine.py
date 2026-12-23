@@ -879,8 +879,8 @@ class Engine:
         ))
         timeout_sec = float(self._sv(
             "agent_timeout_sec", group_openid,
-            getattr(self.config, "agent_timeout_sec", 60),
-        ) or 60)
+            getattr(self.config, "agent_timeout_sec", 180),
+        ) or 180)
         deadline = started + max(15.0, timeout_sec)
         # 留出最后约 28% 时间给模型基于已有资料收束成最终回答。
         tool_deadline = started + max(12.0, timeout_sec * 0.72)
@@ -909,13 +909,13 @@ class Engine:
                     timeout_sec, group_openid, step,
                 )
                 break
-            call_budget = min(30.0, remaining)
+            call_budget = min(float(timeout_sec), remaining)
             msg = self._agent_chat(
                 messages,
                 tools=tools,
                 tool_choice="required" if (step == 0 and (require_first_tool or force_code)) else "auto",
                 task="image" if images else "chat",
-                timeout=max(1, int(min(30, remaining))),
+                timeout=max(1, int(min(timeout_sec, remaining))),
                 total_timeout=call_budget,
             )
             if not msg:
@@ -1164,8 +1164,8 @@ class Engine:
                 msg = self._agent_chat(
                     messages, tools=None, tool_choice=None,
                     task="image" if images else "chat",
-                    timeout=min(35, max(8, int(remaining))),
-                    total_timeout=min(35.0, max(5.0, remaining)),
+                    timeout=min(180, max(8, int(remaining))),
+                    total_timeout=min(180.0, max(5.0, remaining)),
                 )
                 reply = (msg or {}).get("content") or ""
             else:
@@ -1525,7 +1525,7 @@ class Engine:
                 try:
                     snap = provider(
                         group_openid, member_openid, exclude_mid=message_id,
-                        since_minutes=60, limit_messages=30, include_images=True, max_images=8,
+                        since_minutes=60, limit_messages=30, include_images=True, max_images=2,
                     ) or {}
                     ctx_text = str(snap.get("text") or "").strip()
                     notes = [str(x) for x in (snap.get("image_notes") or []) if str(x).strip()]

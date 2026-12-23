@@ -13,6 +13,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   clearClientLogs,
+  clearHostLogs,
   clearServerLogs,
   fetchServerLogs,
   logEvent,
@@ -95,6 +96,27 @@ const paused = ref(false)
  */
 const showNetInfo = ref(false)
 
+/**
+ * 插件 stderr 与核心错误分离（2026-12-23）。
+ *
+ * 第三方 spider 会把正常输出/异常堆栈写到 stderr，hostlog 采集时虽已按内容分级，
+ * 仍可能比猫窝自身的错误多得多。默认保留全部，但提供一键只看核心错误。
+ */
+const coreOnly = ref(queryStr(route.query.core) === '1')
+/** 折叠多行文本/堆栈：默认只显示第一行，点开再看完整内容 */
+const collapseStack = ref(true)
+
+const isPluginStderr = (it: LogItem): boolean => it.origin === 'client' && it.tag.startsWith('plugin/')
+function lineCount(text: string): number {
+  return String(text || '').split('\n').filter((x) => x.trim()).length
+}
+function rowText(it: LogItem): string {
+  const raw = String(it.text || '')
+  if (expandedKey.value === it.key || !collapseStack.value) return raw
+  const first = raw.split('\n')[0]
+  return first
+}
+
 /** 复制/导出的可见反馈。原来只往日志里写一行，用户根本注意不到。 */
 const notice = ref('')
 let noticeTimer: number | undefined
@@ -163,6 +185,7 @@ const filtered = computed(() => {
   const lv = tab.value
   return items.value.filter((it) => {
     if (tagFilter.value && it.tag !== tagFilter.value) return false
+    if (coreOnly.value && isPluginStderr(it)) return false
     // net 是"客户端网络记录"，按 tag 归类，和三个级别并列成第四个页签
     if (lv === 'net') {
       if (it.tag !== 'net') return false
@@ -336,10 +359,11 @@ function toggleLive() {
 }
 
 async function doClear() {
-  if (!(await confirmDialog('清空日志？（只清面板缓冲，不影响后端 stdout）', { danger: true })))
+  if (!(await confirmDialog('清空日志？（清空面板缓冲、服务端缓冲、PC 壳日志与插件 stderr 日志文件）', { danger: true })))
     return
   clearClientLogs()
   if (serverOk.value) await clearServerLogs().catch(() => false)
+  await clearHostLogs().catch(() => false)
   items.value = []
   lastId.value = 0
   serverStats.value = {
@@ -741,6 +765,20 @@ onBeforeUnmount(() => {
         <input v-model="showNetInfo" type="checkbox" />
         网络请求
       </label>
+      <label
+        class="flex items-center gap-1 text-[11px] text-ink-3"
+        title="隐藏第三方插件 stderr 采集行，只看猫窝后端与客户端核心日志"
+      >
+        <input v-model="coreOnly" type="checkbox" />
+        仅核心错误
+      </label>
+      <label
+        class="flex items-center gap-1 text-[11px] text-ink-3"
+        title="多行堆栈默认只显示第一行，点击该行展开完整内容"
+      >
+        <input v-model="collapseStack" type="checkbox" />
+        折叠堆栈
+      </label>
     </div>
 
     <p v-if="notice" class="mb-2 rounded-md bg-accent/10 px-3 py-1.5 text-[11px] text-accent">
@@ -842,7 +880,12 @@ onBeforeUnmount(() => {
                     :class="expandedKey === it.key ? 'whitespace-pre-wrap break-all' : 'block truncate'"
                     :title="expandedKey === it.key ? '' : it.text"
                     @click="toggleExpand(it.key)"
-                  >{{ it.text }}</span>
+                  >{{ rowText(it) }}</span>
+                  <span
+                    v-if="lineCount(it.text) > 1 && expandedKey !== it.key"
+                    class="shrink-0 rounded bg-white/10 px-1 text-[10px] text-ink-3"
+                    :title="`共 ${lineCount(it.text)} 行，点击展开`"
+                  >+{{ lineCount(it.text) - 1 }}行</span>
                   <span
                     v-if="it.count && it.count > 1"
                     class="shrink-0 rounded bg-white/10 px-1 text-[10px] text-ink-3"
@@ -861,6 +904,7 @@ onBeforeUnmount(() => {
       列表只渲染最近 {{ ROWS_STEP }} 条，点「加载更早」再放一屏，复制/导出始终按筛选后的全量。
       <code class="text-ink-2">srv</code> 是后端日志，<code class="text-ink-2">cli</code>
       是浏览器侧的错误与网络记录。健康检查、分片请求、进度同步等高频调用不记录，避免把有用的错误冲掉。
+      插件 stderr 已按内容分级并折叠堆栈，可勾选「仅核心错误」隐藏插件输出；清空会同时截断 PC 壳与插件 stderr 日志文件。
       <template v-if="serverStats.file">
         后端日志同时写入 <code class="text-ink-2">{{ serverStats.file }}</code>（2MB 轮转），
         重启后的现场去那里看。

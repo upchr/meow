@@ -2994,6 +2994,18 @@ public class ApiServer {
              * 现在：面板记 error（path + 剥壳后的原因 + 前 8 行堆栈），stdout 只留
              * 一行摘要（完整堆栈的噪音不再刷 docker 日志）。
              */
+            if ("/api/proxy/image".equals(path)) {
+                // 图片代理的坏图/占位域名属于预期失败：记一条简短 warn，不写完整堆栈。
+                Throwable imageRoot = unwrap(t);
+                core.LogBuffer.warn("proxy", "图片拉取异常：" + imageRoot.getClass().getSimpleName()
+                        + (imageRoot.getMessage() == null ? "" : " — " + firstLine(imageRoot.getMessage())));
+                try {
+                    sendJson(ex, 502, "{\"code\":-1,\"msg\":"
+                            + JSONObject.quote(friendlySourceError(imageRoot)) + "}");
+                } catch (Exception ignored) {
+                }
+                return;
+            }
             Throwable root = unwrap(t);
             // 消息只取第一行：VerifyError 的 getMessage 带整段 "Exception Details:
             // Location…"（实测 620B/条），直接拼会把一条错误撑成半屏
@@ -19798,6 +19810,56 @@ public class ApiServer {
         return c;
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> IMAGE_FAIL_UNTIL =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<String> IMAGE_PLACEHOLDER_LOGGED =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    /** 图片代理失败后的短负缓存，避免海报墙/重试每次都给同一坏地址打堆栈与错误日志。 */
+    private static final long IMAGE_FAIL_TTL_MS = 60_000L;
+
+    private static String imageHostOf(String url) {
+        try {
+            String h = new URL(url).getHost();
+            return h == null ? "" : h.toLowerCase();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * 测试/保留域名占位图地址：直接跳过，不进入 DNS/SSRF 检查，也不产生异常堆栈。
+     * 实测导入源/缓存里会出现 img.test.com 这类占位海报地址。
+     */
+    private static boolean isPlaceholderImageHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        return host.equals("img.test.com")
+                || host.equals("example.com")
+                || host.endsWith(".example.com")
+                || host.equals("example.org")
+                || host.endsWith(".example.org")
+                || host.equals("example.net")
+                || host.endsWith(".example.net")
+                || host.endsWith(".test")
+                || host.endsWith(".invalid")
+                || host.equals("localhost");
+    }
+
+    private static boolean imageRecentlyFailed(String url) {
+        Long until = IMAGE_FAIL_UNTIL.get(url);
+        if (until == null) return false;
+        if (System.currentTimeMillis() >= until) {
+            IMAGE_FAIL_UNTIL.remove(url);
+            return false;
+        }
+        return true;
+    }
+
+    private static void markImageFailed(String url) {
+        if (url == null || url.isEmpty()) return;
+        if (IMAGE_FAIL_UNTIL.size() > 2048) IMAGE_FAIL_UNTIL.clear();
+        IMAGE_FAIL_UNTIL.put(url, System.currentTimeMillis() + IMAGE_FAIL_TTL_MS);
+    }
+
     private static void handleImage(HttpExchange ex) throws IOException {
         Map<String, String> q = query(ex);
         String raw = q.get("url");
@@ -19824,6 +19886,19 @@ public class ApiServer {
         }
         if (q.containsKey("referer")) referer = q.get("referer");
         if (q.containsKey("ua")) ua = q.get("ua");
+
+        String imgHost = imageHostOf(realUrl);
+        if (isPlaceholderImageHost(imgHost)) {
+            if (IMAGE_PLACEHOLDER_LOGGED.add(imgHost)) {
+                core.LogBuffer.info("proxy", "跳过占位/测试图片域名：" + imgHost);
+            }
+            sendJson(ex, 404, "{\"code\":-1,\"msg\":\"placeholder image host\"}");
+            return;
+        }
+        if (imageRecentlyFailed(realUrl)) {
+            sendJson(ex, 404, "{\"code\":-1,\"msg\":\"image recently failed\"}");
+            return;
+        }
 
         // 与 /api/proxy/stream 同一个漏洞面：URL 由调用方给。
         // 图片用宽松档（本地海报/自建图床在局域网是合理场景），回环与云元数据仍拒绝。
@@ -19898,6 +19973,9 @@ public class ApiServer {
             try {
                 c = openStream(realUrl, referer != null ? referer : defaultRefererFor(realUrl), ua);
             } catch (IOException e) {
+                markImageFailed(realUrl);
+                core.LogBuffer.warn("proxy", "图片拉取失败 " + imgHost + "："
+                        + e.getClass().getSimpleName() + "（" + firstLine(String.valueOf(e.getMessage())) + "）");
                 sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
                 return;
             }
@@ -19975,6 +20053,9 @@ public class ApiServer {
                     }
                 }
                 if (c == null) {
+                    markImageFailed(realUrl);
+                    core.LogBuffer.warn("proxy", "图片拉取失败 " + imgHost + "："
+                            + (lastErr == null ? "unknown" : lastErr.getClass().getSimpleName()));
                     sendJson(ex, 502, "{\"code\":-1,\"msg\":"
                             + JSONObject.quote("all " + hosts.size() + " IPs failed: " + lastErr) + "}");
                     return;
@@ -20012,8 +20093,23 @@ public class ApiServer {
             c.setRequestProperty("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5");
         }
 
-        int code = c.getResponseCode();
+        int code;
+        try {
+            code = c.getResponseCode();
+        } catch (IOException e) {
+            try {
+                c.disconnect();
+            } catch (Exception ignored) {
+            }
+            markImageFailed(realUrl);
+            core.LogBuffer.warn("proxy", "图片拉取失败 " + imgHost + "："
+                    + e.getClass().getSimpleName() + "（" + firstLine(String.valueOf(e.getMessage())) + "）");
+            sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
+            return;
+        }
         if (code >= 400) {
+            markImageFailed(realUrl);
+            core.LogBuffer.warn("proxy", "图片上游返回 HTTP " + code + "：" + imgHost);
             sendJson(ex, code, "{\"code\":-1,\"msg\":\"upstream " + code + "\"}");
             c.disconnect();
             return;
@@ -20065,6 +20161,7 @@ public class ApiServer {
     /** 统一的图片成功响应（上游拉取 / single-flight 跟随者共用）。 */
     private static void writeImageResponse(HttpExchange ex, String realUrl, byte[] data,
                                            String sniffed, String upstreamCt) throws IOException {
+        IMAGE_FAIL_UNTIL.remove(realUrl);
         String real = sniffed != null ? sniffed : sniffImageType(data);
         String outCt = real == null
                 ? (upstreamCt == null ? "image/jpeg" : upstreamCt)

@@ -193,6 +193,7 @@ impl AppUpdater {
             let code = out.status.code().unwrap_or(-1);
             // curl --fail 把 HTTP 4xx/5xx 统一变成退出码 22，所以这里给的是组合提示
             let hint = match code {
+                6 => "（域名解析失败：更新源域名不可达，检查代理/DNS 或换加速线路）",
                 22 => "（HTTP 4xx/5xx：地址不存在，或私有仓需要访问令牌）",
                 28 => "（超时：网络不通或服务器无响应）",
                 _ => "",

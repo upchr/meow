@@ -328,6 +328,21 @@ class MetricsStore:
             )
         return {"hours": hours, "since": since, "tasks": tasks, "total": total}
 
+    def model_call_errors(self, hours: int = 1) -> dict:
+        """最近 N 小时模型调用失败的错误分类计数（如 image_format_400 / TimeoutError）。"""
+        hours = max(1, min(24 * 30, int(hours or 1)))
+        since = time.time() - hours * 3600
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT error,COUNT(*) FROM model_calls"
+                    " WHERE ts>=? AND ok=0 AND error!='' GROUP BY error ORDER BY COUNT(*) DESC",
+                    (since,),
+                ).fetchall()
+        except sqlite3.Error:
+            return {}
+        return {str(err or "unknown"): int(cnt or 0) for err, cnt in rows}
+
     def record_maintenance(
         self, kind: str, ok: bool = True, duration_ms: int = 0, detail: dict | None = None,
     ) -> bool:

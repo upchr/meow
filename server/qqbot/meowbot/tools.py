@@ -223,7 +223,7 @@ class Toolbox:
                     "type": "function",
                     "function": {
                         "name": "read_group_context",
-                        "description": "查看当前群最近的消息记录和群内缓存的截图（含时间、发言者和图片对应关系）。当用户说“上面/刚才/前面/他说的/这个报错/看下截图”等依赖群聊上下文，或需要确认最近谁发过什么图时，优先先调用本工具看清上下文再回答；结合发言者和时间理解指代，不要让用户重复贴已经发过的内容。默认最近 30 分钟、最多 15 条消息、最多 8 张截图（上限 12，自动压缩）；可按需放宽到 24 小时/150 条。",
+                        "description": "查看当前群最近的消息记录和群内缓存的截图（含时间、发言者和图片对应关系）。当用户说“上面/刚才/前面/他说的/这个报错/看下截图”等依赖群聊上下文，或需要确认最近谁发过什么图时，优先先调用本工具看清上下文再回答；结合发言者和时间理解指代，不要让用户重复贴已经发过的内容。默认最近 30 分钟、最多 15 条消息、默认只附带最近 1–2 张截图（上限 12，自动转 JPEG 压缩）；可按需放宽到 24 小时/150 条，但除非用户明确要翻历史图，不要一次带很多张。",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -231,7 +231,7 @@ class Toolbox:
                                 "limit_messages": {"type": "integer", "description": "最多返回多少条消息，默认 15，上限 150"},
                                 "keyword": {"type": "string", "description": "可选：只筛包含该关键词的消息"},
                                 "include_images": {"type": "boolean", "description": "是否附带群截图，默认 true"},
-                                "max_images": {"type": "integer", "description": "最多附带多少张截图，默认 8，上限 12"},
+                                "max_images": {"type": "integer", "description": "最多附带多少张截图，默认 2，上限 12"},
                             },
                         },
                     },
@@ -587,6 +587,8 @@ class Toolbox:
                 pass
         if not blocks:
             return ToolResult("FAQ 里没有查到这个问题的沉淀记录。")
+        if any(b.startswith("【排障卡片 · ") for b in blocks):
+            blocks.insert(0, "FAQ 里没有人工沉淀记录，下面是复用的排障卡片：")
         return ToolResult(_clip("\n\n".join(blocks)), sources)
 
     def _search_known_issues(self, query: str) -> ToolResult:
@@ -629,9 +631,9 @@ class Toolbox:
         except (TypeError, ValueError):
             limit = 15
         try:
-            max_images = max(1, min(12, int(args.get("max_images") or 8)))
+            max_images = max(1, min(12, int(args.get("max_images") or 2)))
         except (TypeError, ValueError):
-            max_images = 8
+            max_images = 2
         keyword = str(args.get("keyword") or "").strip()[:80]
         include_images = args.get("include_images", True)
         if isinstance(include_images, str):
@@ -666,12 +668,16 @@ class Toolbox:
             return ToolResult("text 为空；请让用户把完整报错或日志发出来。")
         sample = raw[:20000]
         versions = list(dict.fromkeys(
-            re.findall(r"\bv?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\b", sample)
+            re.findall(
+                r"(?<![\d.])v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?(?![\d.])",
+                sample,
+            )
         ))[:8]
         ports = list(dict.fromkeys(
             re.findall(r"(?:localhost|127\.0\.0\.1|\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):(\d{2,5})", sample)
         ))[:8]
-        codes = list(dict.fromkeys(re.findall(r"\b(?:HTTP\s*)?([1-5]\d{2})\b", sample)))[:8]
+        # 只提取 HTTP 4xx/5xx 状态码，避免把 127.0.0.1 里的 127 误当错误码
+        codes = list(dict.fromkeys(re.findall(r"\b(?:HTTP\s*)?([45]\d{2})\b", sample)))[:8]
         env_fields: dict[str, str] = {}
         for key, label in (
             ("端型", "端型"),
@@ -692,9 +698,31 @@ class Toolbox:
             if m:
                 env_fields[label] = m.group(1).strip()[:180]
         low = sample.lower()
+        log_noise = bool(re.search(
+            r"warn\s+cli:plugin\s+stderr|cli:update|拉取更新清单失败|curl\s*退出码|"
+            r"img\.test\.com|域名解析不出|/api/proxy/image|createprocess\s+error=2|"
+            r"url available:|cli:plugin",
+            sample,
+            re.I,
+        ))
+        real_playback_error = bool(re.search(
+            r"播放错误|换线错误|源不可用|无法播放|不能播放|解码失败|黑屏|转圈|卡顿|"
+            r"source ip is forbidden|exo.*(?:error|失败)|player.*(?:error|失败)",
+            sample,
+            re.I,
+        ))
         category = ""
         directions: list[str] = []
-        if re.search(r"not a json config|depot entry|返回的不是 json|/api/config/depot|value <html>|config\.all|导入源|读取配置|源配置|m3u|sites", low):
+        category_basis = ""
+        if log_noise and not real_playback_error:
+            category = "日志噪声 / 启动后台告警（不影响播放/弹幕）"
+            category_basis = "文本命中 cli:plugin stderr / 更新检查 curl / img.test.com / CreateProcess 等启动日志特征"
+            directions = [
+                "这不是播放或弹幕报错：多为启动后台自检、占位图地址、第三方源/插件 stderr 被日志页按 WARN 展示，不影响使用",
+                "日志清空后仍出现通常是插件 stderr 文件未被清空、轮询重新读取；新版本已优化为空同时清空原生文件",
+                "如果用户同时有实际播放失败，请以播放错误页/换线错误两行为准另行排查",
+            ]
+        elif re.search(r"not a json config|depot entry|返回的不是 json|/api/config/depot|value <html>|config\.all|导入源|读取配置|源配置|m3u|sites", low):
             category = "源导入 / 配置抓取"
             directions = [
                 "核对配置地址是否仍有效、是否发生 http→https 跳转或返回了网页 HTML",
@@ -726,6 +754,9 @@ class Toolbox:
             directions = ["检查代理与安全 DNS 是否冲突，用诊断中心网络页验证"]
         if not category:
             category = "未细分（需结合截图/上下文）"
+            category_basis = "仅按文本关键词提取，未能唯一分类"
+        elif not category_basis:
+            category_basis = "按文本关键词分类（从用户粘贴/OCR 的文字提取）"
         if not platform.strip():
             env_os = env_fields.get("系统", "")
             env_ty = env_fields.get("端型", "")
@@ -773,6 +804,8 @@ class Toolbox:
         urls = list(dict.fromkeys(re.findall(r"https?://[^\s<>\"'）)]+", sample)))[:4]
         lines = ["诊断信息（仅从用户贴出的文字中提取，不执行任何命令）："]
         lines.append(f"- 问题分类：{category}")
+        if category_basis:
+            lines.append(f"- 判断依据：{category_basis}")
         if platform.strip():
             lines.append(f"- 平台线索：{platform.strip()[:40]}")
         if env_fields:

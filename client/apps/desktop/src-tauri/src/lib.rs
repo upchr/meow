@@ -166,6 +166,14 @@ fn host_logs(limit: Option<usize>) -> String {
     hostlog::read(limit.unwrap_or(300))
 }
 
+/// 清空 PC 壳原生日志文件（shell.log + 各插件 stderr.log）。
+/// 前端日志页点“清空”时调用：只清环形缓冲的话，3 秒轮询会从 stderr 文件尾部
+/// 把同样的警告又读回来，用户体感就是“清空不掉”。
+#[tauri::command]
+fn clear_host_logs() {
+    hostlog::clear();
+}
+
 /// 切换"随应用启动"并持久化到 {appData}/enabled.json。
 #[tauri::command]
 fn plugin_set_enabled(
@@ -907,7 +915,9 @@ async fn app_update_manifest_text(
         .await
         .map_err(|e| format!("读清单任务失败：{e}"))?;
     if let Err(e) = &res {
-        hostlog::log("warn", "update", &format!("拉取更新清单失败：{e}"));
+        // 启动 5s 后的静默检查会对多个候选并发尝试，失败是常态；
+        // 手动检查的失败由前端 logEvent 记为 warn，这里不重复刷 WARN。
+        hostlog::log("info", "update", &format!("更新清单候选拉取失败：{e}"));
     }
     res
 }
@@ -1623,6 +1633,7 @@ pub fn run() {
             desktop_restart_backend,
             boot_info,
             host_logs,
+            clear_host_logs,
             mcp_status,
             // 电源
             system_sleep,

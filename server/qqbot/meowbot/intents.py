@@ -44,6 +44,29 @@ def _p(pattern: str, guard: bool = False, compare: bool = False, script: bool = 
 
 INTENTS: tuple[Intent, ...] = (
     Intent(
+        name="startup_log_noise",
+        pattern=_p(
+            r"(?:打开|启动|开机|一打开).{0,12}(?:就|一堆|很多|大量|刷).{0,14}(?:警告|warn|错误|日志)|"
+            r"(?:跳|刷|弹|出|报).{0,8}(?:这么多|很多|一堆|大量).{0,8}(?:警告|warn|错误|日志)|"
+            r"为什么.{0,20}(?:这么多|一堆|跳|刷).{0,12}(?:警告|warn)|"
+            r"关闭弹幕.{0,20}(?:警告|warn|错误|日志)|"
+            r"(?:警告|错误|warn).{0,10}日志.{0,12}(?:一堆|很多|刷|清空|还在|清不掉)|"
+            r"日志.{0,10}清空.{0,12}(?:还在|还有|清不掉)|"
+            r"CreateProcess\s+error=2|img\.test\.com|拉取更新清单失败|域名解析不出.{0,12}放行"
+        ),
+        answer=(
+            "这些警告不是播放或弹幕报错，是桌面端启动后的后台日志，不影响正常使用：\n"
+            "1. 启动约 5 秒后的自动更新检查走系统 curl 拉清单，失败会记 curl 退出码 6/28（解析失败或超时）；\n"
+            "2. 图片代理碰到测试占位域名 img.test.com 会报解析失败；\n"
+            "3. CreateProcess error=2 是某个第三方源/插件调用外部程序失败；日志页会把插件 stderr 的堆栈和调试输出按 WARN 展示，所以一次异常会刷十几行。\n"
+            "关于清空后还在：旧版清空只清面板缓冲，不会清插件 stderr 日志文件，轮询会把尾部读回来；新版已优化为同时清空原生日志并按内容分级折叠堆栈。\n"
+            "你可以先正常使用并忽略这类警告；如果确实播放不了或弹幕异常，再把具体报错截图发出来。\n"
+            "参考：{doc:reference/diagnostics.md}"
+        ),
+        docs=("reference/diagnostics.md", "guide/faq.md"),
+        direct=True,
+    ),
+    Intent(
         name="play_blocked_451",
         pattern=_p(r"X-Meow-Block|ssrf_blocked|本机代理拦截|安全策略.{0,10}(拦截|拒绝)|"
             r"(代理|策略).{0,6}拦截.{0,6}(地址|播放|源)"),

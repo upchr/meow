@@ -116,15 +116,75 @@ class AlertService:
         judge_text = operations.judge_bad_alert_text(dash)
         if judge_text:
             current["judge_bad"] = judge_text
+        # 2026-12-23：Bot 模型可靠性专项告警（连续兜底/超时、图片格式 400、单用户当天重复失败）
+        try:
+            interactions = getattr(self.status, "interactions", None)
+            if interactions is not None:
+                recent = interactions.query(limit=6) or []
+                streak = 0
+                for row in recent:
+                    if str(row.get("status") or "") == "fallback":
+                        streak += 1
+                    else:
+                        break
+                newest_ts = float(recent[0].get("ts") or 0) if recent else 0.0
+                if streak >= 3 and (not newest_ts or now - newest_ts <= 3600):
+                    current["consecutive_fallback"] = (
+                        f"⚠️ MeowBot 最近连续 {streak} 次问答落入兜底（模型超时/不可用），"
+                        "请检查模型网关与超时配置。"
+                    )
+                day_start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+                todays = interactions.query(limit=500, since=day_start) or []
+                fail_by_user: dict[str, int] = {}
+                for row in todays:
+                    if str(row.get("status") or "") == "fallback":
+                        user = str(row.get("user") or "")
+                        if user:
+                            fail_by_user[user] = fail_by_user.get(user, 0) + 1
+                repeat = max(fail_by_user.items(), key=lambda kv: kv[1], default=("", 0))
+                if repeat[1] >= 3:
+                    tail = repeat[0][-6:] if len(repeat[0]) > 6 else repeat[0]
+                    current["user_repeat_fail"] = (
+                        f"⚠️ MeowBot 今天同一用户（…{tail}）已有 {repeat[1]} 次问答兜底失败，"
+                        "可能是单用户连续触发模型异常，请查看控制台问答流水。"
+                    )
+        except Exception:
+            log.debug("alert interaction 统计失败", exc_info=True)
+        try:
+            metrics = getattr(self.status, "metrics", None)
+            if metrics is not None and hasattr(metrics, "model_call_errors"):
+                errs = metrics.model_call_errors(hours=1) or {}
+                img400 = int(errs.get("image_format_400") or 0)
+                if img400 >= 2:
+                    current["image_format_400"] = (
+                        f"⚠️ MeowBot 近 1 小时出现 {img400} 次上游图片格式拒绝"
+                        "（unsupported_image_format），请检查群图格式转码/重试逻辑。"
+                    )
+                timeout_errs = sum(
+                    int(v or 0)
+                    for k, v in errs.items()
+                    if "timeout" in str(k).lower() or "deadline" in str(k).lower()
+                )
+                if timeout_errs >= 3:
+                    current["model_timeout"] = (
+                        f"⚠️ MeowBot 近 1 小时模型调用超时/耗尽预算 {timeout_errs} 次，"
+                        "请检查模型响应速度与 180s 超时上限配置。"
+                    )
+        except Exception:
+            log.debug("alert model error 统计失败", exc_info=True)
         for kind, text in current.items():
             await self._send(send, groups, kind, text)
         recovered = self._active - set(current)
         for kind in sorted(recovered):
             labels = {
                 "outbox_pending": "待补发队列已清空",
-                "outbox_dead": "补发失败队列已处理",
+                "outbox_dead": "补发彻底失败队列已处理",
                 "high_degrade": "降级率已恢复",
                 "judge_bad": "语义复核异常率已恢复",
+                "consecutive_fallback": "连续兜底已恢复",
+                "user_repeat_fail": "单用户重复兜底已恢复",
+                "image_format_400": "图片格式拒绝已恢复",
+                "model_timeout": "模型超时已恢复",
             }
             await self._send(send, groups, "recover_" + kind, f"✅ MeowBot 已恢复：{labels.get(kind, kind)}。")
         self._active = set(current)

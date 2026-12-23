@@ -823,7 +823,7 @@ class MeowClient(botpy.Client):
         limit_messages: int = 15,
         keyword: str = "",
         include_images: bool = True,
-        max_images: int = 8,
+        max_images: int = 2,
     ) -> dict:
         """read_group_context 工具的数据源：由模型按需读取最近群消息/截图，不做关键词猜测。"""
         if getattr(self, "recent", None) is None:
@@ -911,7 +911,7 @@ class MeowClient(botpy.Client):
                 selected = [item for item in reversed(cached) if item["message_id"] in ids]
                 total_images = len(selected)
                 if selected:
-                    limit = max(1, min(12, int(max_images or 8)))
+                    limit = max(1, min(12, int(max_images or 2)))
                     shown = selected[-limit:]
                     attachments = [item["attachment"] for item in shown]
                     images = media.fetch_image_data_urls(
@@ -2119,7 +2119,7 @@ class MeowClient(botpy.Client):
             images = bundle.images
             context_note = ""
             # 不根据关键词自动注入群消息/截图：由模型在需要时调用 read_group_context 工具，
-            # 自己判断要不要看最近消息、要不要带图、带几张（默认 8，上限 12）。
+            # 自己判断要不要看最近消息、要不要带图、带几张（默认 2，上限 12）。
             if bundle.texts or bundle.notes:
                 question = f"{question}\n\n{bundle.prompt_block()}".strip()
             if context_note:

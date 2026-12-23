@@ -174,6 +174,23 @@ export async function clearServerLogs(): Promise<boolean> {
 }
 
 /**
+ * 清空 PC 壳原生日志文件（shell.log + 各插件 stderr.log）。
+ *
+ * 只清服务端/前端缓冲不够：host_logs 每次轮询都会从 stderr.log 尾部重新读出
+ * 同样的堆栈并标成 WARN，用户会看到“清空多次还在”。非桌面端返回 true（无原生文件）。
+ */
+export async function clearHostLogs(): Promise<boolean> {
+  if (!isDesktopShell()) return true
+  try {
+    await tauriInvoke<void>('clear_host_logs')
+    desktopNativeCache = []
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * 把 diagnostics.ts 的采集结果转成统一条目。
  *
  * 访问 window.__meowDiag 而不是 import 那个模块：它是给外部工具（MCP）
@@ -542,6 +559,9 @@ export function readEvents(): LogItem[] {
 
 export function clearClientLogs(): void {
   events.length = 0
+  desktopNativeCache = []
+  procCache = []
+  procCacheAt = 0
   if (saveTimer) {
     clearTimeout(saveTimer)
     saveTimer = null

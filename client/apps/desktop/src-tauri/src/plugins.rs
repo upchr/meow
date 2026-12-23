@@ -460,10 +460,12 @@ impl PluginManager {
         let mut cmd = Command::new(&exe);
         // ★ stderr 落盘（2026-11-26）：以前是 NUL，插件启动失败时一点线索都没有
         //   （pyrt「启动超时」只能靠手跑猜、猜了半小时）。文件在插件目录下 <id>.stderr.log。
+        let stderr_path = dir.join(format!("{}.stderr.log", manifest.id));
+        crate::hostlog::prepare_stderr_log(&stderr_path);
         let stderr_sink = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join(format!("{}.stderr.log", manifest.id)))
+            .open(&stderr_path)
             .map(std::process::Stdio::from)
             .unwrap_or_else(|_| std::process::Stdio::null());
         cmd.args(&args)

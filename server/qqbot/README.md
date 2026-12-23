@@ -189,8 +189,10 @@ openid（实测未开通时 `11253 应用无接口访问权限`）。所以控�
 | `MEOW_LLM_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容地址（不带 `/chat/completions`） |
 | `MEOW_LLM_MODEL` | `deepseek-chat` | 模型名 |
 | `MEOW_LLM_KEY` | 空 | 为空时只回固定事实和文档原文兜底 |
-| `MEOW_LLM_TIMEOUT` | `60` | 秒 |
+| `MEOW_LLM_TIMEOUT` | `180` | 秒（上限 180；超过会被钳制） |
 | `MEOW_LLM_MAX_TOKENS` | `8000` | 输出上限（不是上下文）；推理模型先花思考 token，content 为空自动翻倍重试 |
+| `QQBOT_AGENT_TIMEOUT` | `180` | Agent 总预算秒数（上限 180）；模型单次响应与工具循环共享该预算 |
+| `QQBOT_MAX_IMAGES` | `2` | 单次请求最多附带图片数（上限 8）；模型请求前统一转 JPEG |
 | `QQBOT_GROUPS` | 空 | 群 `group_openid` 白名单，逗号分隔；空 = 所有群 |
 | `QQBOT_DOCS_ROOT` | `<repo>/site/docs` | 文档根目录 |
 | `QQBOT_SITE_BASE` | `https://upchr.github.io/meow/` | 出处链接前缀 |
