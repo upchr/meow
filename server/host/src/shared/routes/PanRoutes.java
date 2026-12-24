@@ -225,6 +225,7 @@ new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie",
                     new String[]{"cookie"},
                     "浏览器登录 cloud.189.cn 后复制完整 Cookie（供网盘片库直连使用）"),
             new Pan("bili", "哔哩哔哩", ".bili_cookie.txt", "cookie",
+                    new String[]{"cookie"},
                     "粘贴含 SESSDATA 的 B 站 Cookie；也可在首页选中 B 站源后点「登录/登出/配置」扫码登录"),
     };
 
