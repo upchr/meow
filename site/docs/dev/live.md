@@ -16,12 +16,13 @@ IPTV 播放列表（`config.sites.json` 的 `lives` + 两条内置源）。后�
   设置页「直播源」只动 `lives` 表，不碰 `sites`（`ApiServer.java:2885-3075`）。
 - 内置源由 `livesWithBuiltin()` 注入，与用户源**并存**，不是二选一（`:12001-12027`）。
 
-### 1.1 内置的两条源
+### 1.1 内置的三条源
 
-`BUILTIN_LIVES` 预置两条（`ApiServer.java:11943-11956`）：
+`BUILTIN_LIVES` 预置三条（`ApiServer.java` 的 `BUILTIN_LIVES`）：
 
 | 名称 | 地址 | 量级（上游会变） |
 |---|---|---|
+| 直播源（每日更新·社区维护） | `https://gh-proxy.com/raw.githubusercontent.com/vbskycn/iptv/refs/heads/master/tv/iptv4.m3u` | 约 335 个唯一台 |
 | 公共直播源（每日更新） | `https://guovin.github.io/iptv-api/result.m3u` | 约 836 条 → 332 个唯一台 |
 | iptv-org 中文台 | `https://iptv-org.github.io/iptv/languages/zho.m3u` | 222 个唯一台 |
 
@@ -58,10 +59,40 @@ zho 独有 78 个（港澳台、CCTV-4 各洲版、CGTN 等）。一条顶替 cn
 
 ### 2.1 播放列表解析 `/api/live/playlist`
 
-- `POST {url}`。同时认 m3u（`group-title`）与 txt（`分组名,#genre#`）（`ApiServer.java:3115-3126`）。
-- 没有分组信息归「未分组」；非 http 地址丢弃（`:3226-3227`）。「更新时间 / 更新日期」这类元数据分组整组丢弃，它不是频道（`:3228-3239`、`:3265-3267`）。
-- 走宽松档 SSRF：允许局域网（自建 IPTV hub 是真实场景），仍拒回环与链路本地；8s connect / 20s read（`:3131-3145`、`:3154-3155`）。
-- 响应带 `updated`（取自 `Last-Modified`），前端据此显示「更新于 X 天前」（`:3148-3175`）；前端单条请求超时 30s（`api/index.ts:587-596`）。
+- `POST {url}`。同时认 m3u（`group-title`）与 txt（`分组名,#genre#`）（`ApiServer.java` 的 `parsePlaylist`）。
+- 没有分组信息归「未分组」；非 http 地址丢弃。「更新时间 / 更新日期」这类元数据分组整组丢弃，它不是频道。
+- 走宽松档 SSRF：允许局域网（自建 IPTV hub 是真实场景），仍拒回环与链路本地；8s connect / 20s read。
+- 响应带 `updated`（取自 `Last-Modified`）和 `epg`（取自 `#EXTM3U` 的 `x-tvg-url` / `url-tvg`，只取第一个 http(s) 地址）；前端据此显示「更新于 X 天前」和加载节目单。
+- 每个频道除 `name / urls` 外还解析 `logo`（`tvg-logo`）、`epgId`（`tvg-id`）、`catchup / catchupSource / catchupDays`，以及**逐线路** `headers`（与 `urls` 下标对齐）：支持 `#EXTINF` 的 `http-user-agent` / `http-referrer` / `http-origin` / `http-cookie` / `http-header`，以及 `#EXTVLCOPT:http-*`；`#EXTGRP:` 作为无 `group-title` 时的分组兜底。
+- 同目录若存在验活生成的 `live-status.json`，请求带 `status:true` 时会一并返回 `sourceHealth` 摘要（`alive/total`、最后检查时间、检测节点），不影响播放列表本身。
+
+### 2.2 逐线路请求头与多源合并
+
+- `liveMerge.ts` 的 `mergeSources` 把逐线路 `headers` 与 `urls` 同步合并、去重和重排；台标、EPG id、catchup 元数据取首个非空值。
+- `LiveView.vue` 的 `lineHeaderOf()` 合并「线路 header + 源级 `ua`」后交给 `/api/proxy/stream`；线路显式 `User-Agent` 优先于源级 UA。
+- 回看等临时地址（不在 `current.urls` 内）通过 `switchUrl(url, { headers })` 携带当前线路请求头。
+
+### 2.3 EPG 节目单与回看
+
+- 后端 `POST /api/live/epg {url}` 拉取 XMLTV 并解析，返回 `channels[id] = {names, programs:[{start,stop,title,desc?}]}`（时间为 epoch 毫秒）；禁用 DTD/外部实体，服务端缓存 15 分钟。
+- 前端 `ensureEpg()` 按播放列表头部 `epg` 或源配置 `epg` 懒加载并合并节目表；`findEpgChannel()` 优先 `tvg-id`，再按归一化台名匹配。
+- 频道顶栏与频道列表显示「当前节目 / 下一档」；底栏「节目单」打开当前台节目面板。
+- 支持 M3U `catchup-source` 常见模板：`${(b)yyyyMMddHHmmss}`、`${(e)yyyyMMddHHmmss}`、`${start}`、`${end}`（Unix 秒）。已结束且有有效模板的节目标「回看」，点击切到回看地址；没有模板的节目显示「已结束」不可点。时移/暂停直播仍不支持。
+
+### 2.4 TVBox / 源包 `lives[]` 导入
+
+- `POST /api/live/tvbox-lives {url}`（或 `{json}`）读取 TVBox `tvbox.json` 或源包配置：
+  - 根对象有 `lives[]` 时归一化返回 `sources[]`（带 `supported/reason`，`type=3` 或非 http(s) 标不支持）；
+  - 根对象是多仓索引（`urls[]`）时返回 `multi:true, repos[]`，前端选仓后再读。
+- `POST /api/lives/import {items:[...]}` 把勾选条目按 `url` 去重合并进本地 `lives`（不碰 `sites`），返回 `added/updated/skipped`。
+- 设置页「直播源」提供「从 TVBox / 源包导入直播源」区块；配置读取预览卡也会提示源包带了多少条直播源，并可一键跳到该区块读取。
+- 导入只更新元数据白名单字段（`name/url/type/ua/timeout/playerType/epg`），不覆盖已有站点表；已有直播源默认保留，仅按 URL 合并。
+
+### 2.5 验活脚本与源状态
+
+- 验活脚本在源包仓库侧：`deploy/source-pack/check_lives.py`（纯标准库），逻辑覆盖 HLS 清单 → 最高码率变体 → 媒体清单 → 首个分片、VOD/ENDLIST、`--freeze-sec` 冻结流复验、FLV/TS/网页频道识别，并尊重逐线路请求头。
+- 单出口：`--input live.m3u --out live.m3u --status node.json --node 节点名`；多出口：各节点分别产出 raw 状态，再 `--merge node-a.json node-b.json --out live.m3u --status live-status.json`，任一出出口判活即保留该线路。
+- 生成的 `live-status.json` 含 `updated/nodes/total/alive/totalLines/aliveLines/channels[]`；放在播放列表同目录时，前端请求 `/api/live/playlist` 带 `status:true` 即可展示「可播 x/y」。源服务仍只做静态托管，验活由独立定时任务执行。
 
 ## 三、前端合并：`liveMerge.ts`
 
@@ -188,9 +219,12 @@ zho 独有 78 个（港澳台、CCTV-4 各洲版、CGTN 等）。一条顶替 cn
   （`:624-625`）。
 - 初次 `loading` 是 `false`：有缓存时不能再用全屏转圈盖住已起播的画面（`LiveView.vue:59-70`）。
 
-## 六、EPG
+## 六、EPG 与频道体验
 
-不做节目单。全仓没有 EPG / XMLTV 解析代码，频道数据只有名字与线路。
+- 全仓有 EPG 解析（`liveEpg` + 后端 `/api/live/epg`），但只展示当前/下一档和当前台节目面板；不做录制、时移。
+- 直播页频道面板（触屏/桌面）支持台名/当前节目搜索、收藏（`meow.live.favorites.v1`）、隐藏已知不可播（`meow.live.hideBad.v1`，当前台不隐藏）。
+- 遥控器数字键可输入 1–3 位频道号，停 750ms 自动跳台；频道号按当前分类去重列表的 1-based 序号计算。
+- 面板内不能放原生 `<input>/<button>`（tv-nav 会抢方向键）；搜索框用 `contenteditable` div，且 TV 形态隐藏，TV 仍走原页面状态机。
 
 ## 七、改这块之前
 

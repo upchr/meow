@@ -23,7 +23,19 @@ export interface ParsedSource {
   /** 源 URL（记住"上次用哪条源"时要用） */
   url: string
   /** 后端 `/api/live/playlist` 解析出的分组 */
-  groups: Array<{ group: string; channels: Array<{ name?: string; urls?: string[] }> }>
+  groups: Array<{
+    group: string
+    channels: Array<{
+      name?: string
+      urls?: string[]
+      headers?: Array<Record<string, string> | null | undefined>
+      logo?: string
+      epgId?: string
+      catchup?: string
+      catchupSource?: string
+      catchupDays?: number
+    }>
+  }>
 }
 
 /** 合并后的台（urls 与 srcs 同长度，一一对应） */
@@ -32,6 +44,13 @@ export interface MergedChannel {
   urls: string[]
   /** 每条 url 来自哪个源（面板/换线路提示用） */
   srcs: string[]
+  /** 与 urls 一一对应的逐线路请求头（缺项为 null） */
+  headers?: Array<Record<string, string> | null | undefined>
+  logo?: string
+  epgId?: string
+  catchup?: string
+  catchupSource?: string
+  catchupDays?: number
 }
 
 /** 合并后的分组 */
@@ -277,7 +296,18 @@ export function mergeSources(sources: ParsedSource[], preferUrl?: string): Merge
   /** 全局线路池：归一化台名 → 线路集合 + 规范名（跨源、跨分类共享） */
   const pool = new Map<
     string,
-    { name: string; urls: string[]; srcs: string[]; from: string[] }
+    {
+      name: string
+      urls: string[]
+      srcs: string[]
+      from: string[]
+      headers: Array<Record<string, string> | null | undefined>
+      logo?: string
+      epgId?: string
+      catchup?: string
+      catchupSource?: string
+      catchupDays?: number
+    }
   >()
   /** 每个分类内已建过的台（**跨源**：两个源都有"电影"分类时也只建一行） */
   const seenByGroup = new Map<string, Set<string>>()
@@ -308,14 +338,21 @@ export function mergeSources(sources: ParsedSource[], preferUrl?: string): Merge
           // 规范名 = 首次出现的写法（清掉 [Geo-blocked] 这类噪音）：
           // 同一个台在**所有分类里用同一个名字**，否则 A 里叫 CCTV-1、
           // C 里叫 CCTV-1 (720p)，用户会以为是两个台
-          p = { name: cleanChannelName(name) || name, urls: [], srcs: [], from: [] }
+          p = { name: cleanChannelName(name) || name, urls: [], srcs: [], from: [], headers: [] }
           pool.set(key, p)
         }
-        for (const u of urls) {
+        if (!p.logo && ch.logo) p.logo = ch.logo
+        if (!p.epgId && ch.epgId) p.epgId = ch.epgId
+        if (!p.catchup && ch.catchup) p.catchup = ch.catchup
+        if (!p.catchupSource && ch.catchupSource) p.catchupSource = ch.catchupSource
+        if (p.catchupDays == null && ch.catchupDays != null) p.catchupDays = ch.catchupDays
+        for (let ui = 0; ui < urls.length; ui++) {
+          const u = urls[ui]
           if (p.urls.includes(u)) continue
           p.urls.push(u)
           p.srcs.push(srcName)
           p.from.push(src.url)
+          p.headers.push(ch.headers?.[ui] || null)
         }
         // 2) 分类结构：同一分类内只建一行（跨分类各建各的，第二遍统一回填线路）
         if (seen.has(key)) continue
@@ -335,9 +372,11 @@ export function mergeSources(sources: ParsedSource[], preferUrl?: string): Merge
       const urls = p.urls.slice()
       const srcs = p.srcs.slice()
       const from = p.from.slice()
+      const headers = p.headers.slice()
       p.urls = pick.map((i) => urls[i])
       p.srcs = pick.map((i) => srcs[i])
       p.from = pick.map((i) => from[i])
+      p.headers = pick.map((i) => headers[i])
     }
   }
 
@@ -352,6 +391,12 @@ export function mergeSources(sources: ParsedSource[], preferUrl?: string): Merge
       ch.name = p.name
       ch.urls = p.urls.slice()
       ch.srcs = p.srcs.slice()
+      ch.headers = p.headers.slice()
+      ch.logo = p.logo
+      ch.epgId = p.epgId
+      ch.catchup = p.catchup
+      ch.catchupSource = p.catchupSource
+      ch.catchupDays = p.catchupDays
     }
     out.push(g)
   }
@@ -372,3 +417,4 @@ export function describeSources(ch: { srcs?: string[] }): string {
   }
   return [...count.entries()].map(([s, n]) => `${s} ${n}`).join(' · ')
 }
+

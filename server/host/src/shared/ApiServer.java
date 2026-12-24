@@ -1751,6 +1751,7 @@ public class ApiServer {
                 || path.equals("/api/config/site/remove")
                 || path.equals("/api/config/packs/remove")
                 || path.equals("/api/lives")
+                || path.equals("/api/lives/import")
                 || path.equals("/api/policy")
                 || path.equals("/api/webdav")
                 || path.startsWith("/api/pan/")
@@ -2547,6 +2548,21 @@ public class ApiServer {
             if ("/api/live/playlist".equals(path)) {
                 String body = read(ex.getRequestBody());
                 sendJson(ex, 200, livePlaylist(body));
+                return;
+            }
+            if ("/api/live/epg".equals(path)) {
+                String body = read(ex.getRequestBody());
+                sendJson(ex, 200, liveEpg(body));
+                return;
+            }
+            if ("/api/live/tvbox-lives".equals(path)) {
+                String body = read(ex.getRequestBody());
+                sendJson(ex, 200, liveTvboxPreview(body));
+                return;
+            }
+            if ("/api/lives/import".equals(path)) {
+                String body = read(ex.getRequestBody());
+                sendJson(ex, 200, livesImport(body));
                 return;
             }
             if ("/api/proxy/danmaku/search".equals(path)) {
@@ -6585,6 +6601,9 @@ public class ApiServer {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<String, Object> LIVE_PL_LOCKS =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long LIVE_EPG_FRESH_MS = 15 * 60_000L;
+    private static final java.util.concurrent.ConcurrentHashMap<String, LivePlCache> LIVE_EPG_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * 内置源的旧镜像地址（如 gh-proxy.com/raw.githubusercontent.com/...）还原成
@@ -6890,6 +6909,7 @@ public class ApiServer {
                 String text = null;
                 String used = null;
                 JSONArray groups = null;
+                JSONObject meta = null;
                 int channels = 0;
                 String lastModified = null;
                 Throwable lastErr = null;
@@ -6919,6 +6939,7 @@ public class ApiServer {
                         }
                         text = t;
                         groups = g;
+                        meta = parsePlaylistMeta(t);
                         channels = ch;
                         used = cand;
                         lastModified = LIVE_LAST_MODIFIED.get();
@@ -6929,8 +6950,20 @@ public class ApiServer {
                 }
                 if (groups != null) {
                     out.put("ok", true).put("groups", groups).put("channels", channels);
+                    if (meta != null && meta.has("epg")) out.put("epg", meta.optString("epg"));
                     if (lastModified != null && !lastModified.trim().isEmpty()) {
                         out.put("updated", lastModified);
+                    }
+                    if (req.optBoolean("status", false)) {
+                        String statusUrl = adjacentLiveStatusUrl(url);
+                        if (statusUrl != null) {
+                            try {
+                                JSONObject health = fetchLiveStatusSummary(statusUrl, ua);
+                                if (health != null) out.put("sourceHealth", health);
+                            } catch (Throwable ignored) {
+                                /* 状态文件缺失不影响直播列表 */
+                            }
+                        }
                     }
                     if (used != null && !used.equals(url)) {
                         out.put("sourceUrl", used);
@@ -7034,6 +7067,389 @@ public class ApiServer {
      * 解析阶段被静默丢掉（现象：源显示 2548 台，但点进分组只剩普通 m3u8）。
      * 前缀由前端剥掉后交给各端网页播放出口。
      */
+    /**
+     * 解析 XMLTV 节目单。返回 `channels[id] = {names:[...], programs:[{start,stop,title,desc?}]}`，
+     * 时间统一为 epoch 毫秒（前端不用再猜时区）。
+     */
+    private static String liveEpg(String body) {
+        JSONObject out = new JSONObject();
+        try {
+            JSONObject req = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
+            String url = req.optString("url", "").trim();
+            if (url.isEmpty()) return out.put("ok", false).put("msg", "url required").toString();
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                return out.put("ok", false).put("msg", "EPG 地址必须是 http(s)").toString();
+            }
+            if (!core.UrlSafety.isSafeMediaUrl(url)) {
+                return out.put("ok", false).put("msg", "url not allowed").toString();
+            }
+            boolean force = req.optBoolean("force", false);
+            LivePlCache cached = LIVE_EPG_CACHE.get(url);
+            if (!force && cached != null && System.currentTimeMillis() - cached.at < LIVE_EPG_FRESH_MS) {
+                try {
+                    JSONObject hit = new JSONObject(cached.body);
+                    hit.put("cached", true);
+                    return hit.toString();
+                } catch (Exception ignore) {
+                }
+            }
+            String ua = req.optString("ua", "").trim();
+            if (ua.isEmpty()) ua = "Mozilla/5.0";
+            int timeoutSec = req.optInt("timeout", 15);
+            if (timeoutSec < 3) timeoutSec = 3;
+            if (timeoutSec > 15) timeoutSec = 15;
+            String xml = fetchLivePlaylistOnce(url, ua, timeoutSec);
+            JSONObject parsed = parseXmltv(xml);
+            JSONArray channels = parsed.optJSONArray("channels");
+            JSONObject map = new JSONObject();
+            int channelCount = 0;
+            for (int i = 0; channels != null && i < channels.length(); i++) {
+                JSONObject c = channels.optJSONObject(i);
+                if (c == null) continue;
+                String id = c.optString("id", "").trim();
+                if (id.isEmpty()) continue;
+                map.put(id, c);
+                channelCount++;
+            }
+            out.put("ok", true)
+                    .put("channels", map)
+                    .put("channelCount", channelCount)
+                    .put("programmeCount", parsed.optInt("programmeCount", 0))
+                    .put("updated", System.currentTimeMillis());
+            LivePlCache entry = new LivePlCache();
+            entry.ok = true;
+            entry.body = out.toString();
+            entry.at = System.currentTimeMillis();
+            LIVE_EPG_CACHE.put(url, entry);
+            return out.toString();
+        } catch (Throwable e) {
+            String msg = e.getMessage();
+            if (msg == null || msg.isEmpty()) msg = e.getClass().getSimpleName();
+            return liveFailJson("EPG 解析失败：" + msg);
+        }
+    }
+
+    /** 轻量 XMLTV 解析：只取频道别名与节目起止/标题，防 XXE。 */
+    private static JSONObject parseXmltv(String xml) {
+        JSONObject out = new JSONObject();
+        JSONArray channelsOut = new JSONArray();
+        java.util.Map<String, JSONObject> byId = new java.util.LinkedHashMap<>();
+        try {
+            javax.xml.parsers.DocumentBuilderFactory dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+            try {
+                dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            } catch (Throwable ignored) {
+            }
+            try {
+                dbf.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            } catch (Throwable ignored) {
+            }
+            try {
+                dbf.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            } catch (Throwable ignored) {
+            }
+            try {
+                dbf.setXIncludeAware(false);
+                dbf.setExpandEntityReferences(false);
+            } catch (Throwable ignored) {
+            }
+            org.w3c.dom.Document doc = dbf.newDocumentBuilder()
+                    .parse(new org.xml.sax.InputSource(new java.io.StringReader(xml)));
+            int programmeCount = 0;
+            org.w3c.dom.NodeList chNodes = doc.getElementsByTagName("channel");
+            for (int i = 0; i < chNodes.getLength(); i++) {
+                org.w3c.dom.Node n = chNodes.item(i);
+                if (!(n instanceof org.w3c.dom.Element)) continue;
+                org.w3c.dom.Element e = (org.w3c.dom.Element) n;
+                String id = e.getAttribute("id").trim();
+                if (id.isEmpty()) continue;
+                JSONObject c = byId.get(id);
+                if (c == null) {
+                    c = new JSONObject().put("id", id).put("names", new JSONArray()).put("programs", new JSONArray());
+                    byId.put(id, c);
+                }
+                JSONArray names = c.getJSONArray("names");
+                org.w3c.dom.NodeList children = e.getChildNodes();
+                for (int j = 0; j < children.getLength(); j++) {
+                    org.w3c.dom.Node cn = children.item(j);
+                    if (cn.getNodeType() == org.w3c.dom.Node.ELEMENT_NODE
+                            && "display-name".equals(cn.getNodeName())) {
+                        String nm = cn.getTextContent() == null ? "" : cn.getTextContent().trim();
+                        if (!nm.isEmpty() && !containsString(names, nm)) names.put(nm);
+                    }
+                }
+            }
+            org.w3c.dom.NodeList pNodes = doc.getElementsByTagName("programme");
+            for (int i = 0; i < pNodes.getLength(); i++) {
+                org.w3c.dom.Node n = pNodes.item(i);
+                if (!(n instanceof org.w3c.dom.Element)) continue;
+                org.w3c.dom.Element e = (org.w3c.dom.Element) n;
+                String cid = e.getAttribute("channel").trim();
+                if (cid.isEmpty()) continue;
+                JSONObject c = byId.get(cid);
+                if (c == null) {
+                    c = new JSONObject().put("id", cid).put("names", new JSONArray()).put("programs", new JSONArray());
+                    byId.put(cid, c);
+                }
+                long start = parseXmltvTime(e.getAttribute("start"));
+                long stop = parseXmltvTime(e.getAttribute("stop"));
+                String title = "";
+                String desc = "";
+                org.w3c.dom.NodeList children = e.getChildNodes();
+                for (int j = 0; j < children.getLength(); j++) {
+                    org.w3c.dom.Node cn = children.item(j);
+                    if (cn.getNodeType() != org.w3c.dom.Node.ELEMENT_NODE) continue;
+                    if ("title".equals(cn.getNodeName()) && title.isEmpty()) {
+                        title = cn.getTextContent() == null ? "" : cn.getTextContent().trim();
+                    } else if ("desc".equals(cn.getNodeName()) && desc.isEmpty()) {
+                        desc = cn.getTextContent() == null ? "" : cn.getTextContent().trim();
+                    }
+                }
+                if (title.isEmpty()) continue;
+                JSONObject p = new JSONObject().put("start", start).put("stop", stop).put("title", title);
+                if (!desc.isEmpty()) p.put("desc", desc.length() > 300 ? desc.substring(0, 300) : desc);
+                JSONArray programs = c.getJSONArray("programs");
+                if (programs.length() < 600) programs.put(p);
+                programmeCount++;
+            }
+            for (JSONObject c : byId.values()) {
+                JSONArray arr = c.getJSONArray("programs");
+                List<JSONObject> list = new ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject p = arr.optJSONObject(i);
+                    if (p != null) list.add(p);
+                }
+                list.sort((a, b) -> Long.compare(a.optLong("start", 0), b.optLong("start", 0)));
+                JSONArray sorted = new JSONArray();
+                for (JSONObject p : list) sorted.put(p);
+                c.put("programs", sorted);
+                channelsOut.put(c);
+            }
+            out.put("channels", channelsOut).put("programmeCount", programmeCount);
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static boolean containsString(JSONArray arr, String value) {
+        for (int i = 0; i < arr.length(); i++) {
+            if (value.equals(arr.optString(i))) return true;
+        }
+        return false;
+    }
+
+    private static long parseXmltvTime(String raw) {
+        if (raw == null) return 0;
+        String s = raw.trim();
+        if (s.length() < 14) return 0;
+        try {
+            int y = Integer.parseInt(s.substring(0, 4));
+            int mo = Integer.parseInt(s.substring(4, 6));
+            int d = Integer.parseInt(s.substring(6, 8));
+            int h = Integer.parseInt(s.substring(8, 10));
+            int mi = Integer.parseInt(s.substring(10, 12));
+            int se = Integer.parseInt(s.substring(12, 14));
+            java.time.LocalDateTime ldt = java.time.LocalDateTime.of(y, mo, d, h, mi, se);
+            String rest = s.length() > 14 ? s.substring(14).trim() : "";
+            java.time.ZoneOffset offset = null;
+            if (rest.length() >= 5 && (rest.charAt(0) == '+' || rest.charAt(0) == '-')) {
+                int sign = rest.charAt(0) == '-' ? -1 : 1;
+                int oh = Integer.parseInt(rest.substring(1, 3));
+                int om = Integer.parseInt(rest.substring(3, 5));
+                offset = java.time.ZoneOffset.ofTotalSeconds(sign * (oh * 3600 + om * 60));
+            }
+            if (offset == null) {
+                offset = java.time.ZoneId.systemDefault().getRules().getOffset(ldt);
+            }
+            return ldt.toInstant(offset).toEpochMilli();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /**
+     * 读取 TVBox JSON 或源包配置里的 `lives[]` 供前端预览/勾选。
+     * 只做读取与归一化，不改本地配置；真正写入走 `/api/lives/import`。
+     */
+    private static String liveTvboxPreview(String body) {
+        JSONObject out = new JSONObject();
+        try {
+            JSONObject req = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
+            JSONObject doc = null;
+            if (req.has("json")) {
+                Object j = req.opt("json");
+                if (j instanceof JSONObject) doc = (JSONObject) j;
+                else doc = parseJsonLoose(req.optString("json", ""), null);
+            } else {
+                String url = req.optString("url", "").trim();
+                if (url.isEmpty()) return out.put("ok", false).put("msg", "url required").toString();
+                if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                    return out.put("ok", false).put("msg", "url must be http(s)").toString();
+                }
+                if (!core.UrlSafety.isSafeMediaUrl(url)) {
+                    return out.put("ok", false).put("msg", "url not allowed").toString();
+                }
+                String[] smart = fetchConfigSmart(url, proxiesFromBody(req));
+                String raw = smart == null ? null : smart[0];
+                String base = smart == null ? null : smart[1];
+                if (raw == null || raw.trim().isEmpty()) {
+                    return out.put("ok", false).put("msg", "读取配置失败").toString();
+                }
+                doc = parseJsonLoose(raw, base);
+            }
+            if (doc == null) return out.put("ok", false).put("msg", "配置不是 JSON").toString();
+            JSONArray lives = doc.optJSONArray("lives");
+            JSONArray urls = doc.optJSONArray("urls");
+            if ((lives == null || lives.length() == 0) && urls != null && urls.length() > 0) {
+                // 多仓索引：把仓列表先给前端选，不直接当 lives 解析
+                JSONArray repos = new JSONArray();
+                for (int i = 0; i < urls.length(); i++) {
+                    JSONObject item = urls.optJSONObject(i);
+                    if (item == null) continue;
+                    String u = item.optString("url", "").trim();
+                    if (u.isEmpty()) continue;
+                    repos.put(new JSONObject().put("name", item.optString("name", hostNameOf(u))).put("url", u));
+                }
+                return out.put("ok", true).put("multi", true).put("repos", repos).put("sources", new JSONArray()).toString();
+            }
+            if (lives == null || lives.length() == 0) {
+                return out.put("ok", false).put("msg", "配置里没有 lives 直播源").toString();
+            }
+            JSONArray sources = new JSONArray();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (int i = 0; i < lives.length(); i++) {
+                JSONObject item = lives.optJSONObject(i);
+                if (item == null) continue;
+                String u = item.optString("url", "").trim();
+                if (u.isEmpty() || !seen.add(u)) continue;
+                JSONObject src = normalizeLiveImportItem(item);
+                if (src == null) continue;
+                boolean http = u.startsWith("http://") || u.startsWith("https://");
+                int type = item.optInt("type", 0);
+                boolean supported = http && type != 3;
+                src.put("supported", supported);
+                if (!http) src.put("reason", "仅支持 http/https 播放列表");
+                else if (type == 3) src.put("reason", "type=3 为 spider 直播，当前不支持");
+                sources.put(src);
+            }
+            out.put("ok", true).put("multi", false).put("sources", sources).put("count", sources.length());
+            return out.toString();
+        } catch (Throwable e) {
+            String msg = e.getMessage();
+            if (msg == null || msg.isEmpty()) msg = e.getClass().getSimpleName();
+            return liveFailJson("读取配置失败：" + msg);
+        }
+    }
+
+    private static JSONObject normalizeLiveImportItem(JSONObject item) throws Exception {
+        if (item == null) return null;
+        String u = item.optString("url", "").trim();
+        if (u.isEmpty()) return null;
+        JSONObject out = new JSONObject().put("url", u);
+        String name = item.optString("name", "").trim();
+        out.put("name", name.isEmpty() ? hostNameOf(u) : name);
+        for (String k : new String[]{"type", "ua", "timeout", "playerType", "epg"}) {
+            if (item.has(k) && !item.isNull(k)) {
+                Object v = item.opt(k);
+                if (v instanceof String && ((String) v).trim().isEmpty()) continue;
+                out.put(k, v);
+            }
+        }
+        return out;
+    }
+
+    /** 把前端勾选的直播源合并进本地 lives（按 url 去重；不碰 sites）。 */
+    private static String livesImport(String body) {
+        JSONObject out = new JSONObject();
+        try {
+            JSONObject req = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
+            JSONArray items = req.optJSONArray("items");
+            if (items == null || items.length() == 0) {
+                return out.put("ok", false).put("msg", "没有勾选直播源").toString();
+            }
+            JSONArray lives = new JSONArray(tableOrEmpty(loadConfigSites(), "lives").toString());
+            int added = 0;
+            int updated = 0;
+            int skipped = 0;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject raw = items.optJSONObject(i);
+                if (raw == null) { skipped++; continue; }
+                String u = raw.optString("url", "").trim();
+                if (!u.startsWith("http://") && !u.startsWith("https://")) { skipped++; continue; }
+                JSONObject src = normalizeLiveImportItem(raw);
+                if (src == null) { skipped++; continue; }
+                JSONObject existing = null;
+                for (int j = 0; j < lives.length(); j++) {
+                    JSONObject l = lives.optJSONObject(j);
+                    if (l != null && u.equals(l.optString("url", "").trim())) {
+                        existing = l;
+                        break;
+                    }
+                }
+                if (existing != null) {
+                    for (String k : new String[]{"name", "type", "ua", "timeout", "playerType", "epg"}) {
+                        if (src.has(k) && !src.isNull(k)) existing.put(k, src.opt(k));
+                    }
+                    updated++;
+                } else {
+                    lives.put(src);
+                    added++;
+                }
+            }
+            if (added + updated == 0) {
+                return out.put("ok", false).put("added", 0).put("updated", 0).put("skipped", skipped)
+                        .put("msg", "没有可导入的 http(s) 直播源").toString();
+            }
+            if (!saveLives(lives, null)) {
+                return out.put("ok", false).put("msg", "保存直播源失败").toString();
+            }
+            return out.put("ok", true).put("added", added).put("updated", updated).put("skipped", skipped)
+                    .put("lives", livesWithBuiltin()).put("builtin", builtinLiveUrls()).toString();
+        } catch (Throwable e) {
+            return liveFailJson("导入失败：" + e.getMessage());
+        }
+    }
+
+    /** live.m3u（或 /live）同目录的 live-status.json 地址；其他文件名返回 null。 */
+    private static String adjacentLiveStatusUrl(String playlistUrl) {
+        try {
+            URL u = new URL(playlistUrl);
+            String path = u.getPath() == null ? "" : u.getPath();
+            int slash = path.lastIndexOf('/');
+            String name = slash >= 0 ? path.substring(slash + 1) : path;
+            String lower = name.toLowerCase();
+            if (!(lower.equals("live.m3u") || lower.equals("live.m3u8") || lower.equals("live"))) {
+                return null;
+            }
+            String dir = slash >= 0 ? path.substring(0, slash + 1) : "/";
+            return new URL(u.getProtocol(), u.getHost(), u.getPort(), dir + "live-status.json").toString();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 读取 check_lives.py 生成的 live-status.json，只回摘要字段。 */
+    private static JSONObject fetchLiveStatusSummary(String statusUrl, String ua) throws Exception {
+        String raw = fetchLivePlaylistOnce(statusUrl, ua == null || ua.isEmpty() ? "Mozilla/5.0" : ua, 4);
+        JSONObject doc = new JSONObject(raw);
+        JSONObject out = new JSONObject();
+        if (doc.has("updated")) out.put("updated", doc.opt("updated"));
+        for (String k : new String[]{"total", "alive", "totalLines", "aliveLines"}) {
+            if (doc.has(k)) out.put(k, doc.optInt(k, 0));
+        }
+        JSONArray nodes = doc.optJSONArray("nodes");
+        if (nodes != null) out.put("nodes", nodes);
+        return out;
+    }
+
+    private static String liveFailJson(String msg) {
+        try {
+            return new JSONObject().put("ok", false).put("msg", msg == null ? "failed" : msg).toString();
+        } catch (Exception ignored) {
+            return "{\"ok\":false,\"msg\":\"failed\"}";
+        }
+    }
+
     private static boolean isPlayableLiveUrl(String url) {
         if (url == null) return false;
         String u = url.trim();
@@ -7047,6 +7463,12 @@ public class ApiServer {
         List<String> order = new ArrayList<>();
         String pendingName = null;
         String pendingGroup = null;
+        String pendingLogo = null;
+        String pendingEpgId = null;
+        String pendingCatchup = null;
+        String pendingCatchupSource = null;
+        String pendingCatchupDays = null;
+        JSONObject pendingHeaders = new JSONObject();
         try {
             // BOM / CRLF 都要吃掉，否则第一行 #EXTM3U 判断会失败。
             // 这里用 char 码点而不是转义：写转义时被工具链吃过一次，直接变成
@@ -7061,12 +7483,39 @@ public class ApiServer {
                 if (line.startsWith("#EXTINF")) {
                     pendingName = afterLastComma(line);
                     pendingGroup = attrOf(line, "group-title");
+                    pendingLogo = attrOf(line, "tvg-logo");
+                    pendingEpgId = attrOf(line, "tvg-id");
+                    pendingCatchup = attrOf(line, "catchup");
+                    pendingCatchupSource = attrOf(line, "catchup-source");
+                    pendingCatchupDays = attrOf(line, "catchup-days");
+                    pendingHeaders = new JSONObject();
+                    addHeaderIfPresent(pendingHeaders, "User-Agent", attrOfAny(line, "http-user-agent", "user-agent"));
+                    addHeaderIfPresent(pendingHeaders, "Referer", attrOfAny(line, "http-referrer", "http-referer", "referrer"));
+                    addHeaderIfPresent(pendingHeaders, "Origin", attrOf(line, "http-origin"));
+                    addHeaderIfPresent(pendingHeaders, "Cookie", attrOf(line, "http-cookie"));
+                    String rawHeader = attrOfAny(line, "http-header", "http-headers");
+                    if (rawHeader != null && !rawHeader.isEmpty()) applyHeaderPairs(pendingHeaders, rawHeader);
+                    continue;
+                }
+                if (line.startsWith("#EXTVLCOPT:")) {
+                    applyVlcOptHeader(pendingHeaders, line.substring("#EXTVLCOPT:".length()).trim());
+                    continue;
+                }
+                if (line.startsWith("#EXTGRP:")) {
+                    pendingGroup = line.substring("#EXTGRP:".length()).trim();
                     continue;
                 }
                 if (line.startsWith("#")) continue;
                 if (line.endsWith(",#genre#")) {
                     // txt 格式的分组分隔行
                     pendingGroup = line.substring(0, line.length() - 8).trim();
+                    pendingName = null;
+                    pendingLogo = null;
+                    pendingEpgId = null;
+                    pendingCatchup = null;
+                    pendingCatchupSource = null;
+                    pendingCatchupDays = null;
+                    pendingHeaders = new JSONObject();
                     continue;
                 }
                 int comma = line.indexOf(',');
@@ -7093,6 +7542,7 @@ public class ApiServer {
                  */
                 if (isMetadataGroup(g)) {
                     pendingName = null;
+                    pendingHeaders = new JSONObject();
                     continue;
                 }
                 JSONObject group = byName.optJSONObject(g);
@@ -7103,15 +7553,124 @@ public class ApiServer {
                     byName.put(g, group);
                     order.add(g);
                 }
-                group.getJSONArray("channels").put(new JSONObject()
+                JSONObject ch = new JSONObject()
                         .put("name", channelName == null ? "" : channelName)
-                        .put("urls", new JSONArray().put(channelUrl)));
+                        .put("urls", new JSONArray().put(channelUrl));
+                if (pendingLogo != null && !pendingLogo.isEmpty()) ch.put("logo", pendingLogo);
+                if (pendingEpgId != null && !pendingEpgId.isEmpty()) ch.put("epgId", pendingEpgId);
+                if (pendingCatchup != null && !pendingCatchup.isEmpty()) ch.put("catchup", pendingCatchup);
+                if (pendingCatchupSource != null && !pendingCatchupSource.isEmpty()) {
+                    ch.put("catchupSource", pendingCatchupSource);
+                }
+                if (pendingCatchupDays != null && !pendingCatchupDays.isEmpty()) {
+                    try {
+                        ch.put("catchupDays", Integer.parseInt(pendingCatchupDays.trim()));
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (pendingHeaders.length() > 0) {
+                    ch.put("headers", new JSONArray().put(pendingHeaders));
+                }
+                group.getJSONArray("channels").put(ch);
                 pendingName = null;
+                pendingLogo = null;
+                pendingEpgId = null;
+                pendingCatchup = null;
+                pendingCatchupSource = null;
+                pendingCatchupDays = null;
+                pendingHeaders = new JSONObject();
             }
             for (String g : order) groups.put(byName.getJSONObject(g));
         } catch (Exception ignored) {
         }
         return groups;
+    }
+
+    /**
+     * 播放列表顶层元数据（目前取 EPG 地址）。
+     *
+     * <p>M3U 标准写法是 `#EXTM3U x-tvg-url="..."`，CatVod/Fongmi 生态常见
+     * `url-tvg="..."`，也见过逗号分隔多个地址。只取第一个 http(s)，避免把
+     * 整串塞进前端每次请求。
+     */
+    private static JSONObject parsePlaylistMeta(String text) throws Exception {
+        JSONObject out = new JSONObject();
+        if (text == null) return out;
+        String[] lines = text.replace(String.valueOf((char) 0xFEFF), "").split("\\r?\\n");
+        for (int i = 0; i < lines.length && i < 12; i++) {
+            String line = lines[i].trim();
+            if (!line.startsWith("#EXTM3U")) continue;
+            String v = attrOfAny(line, "x-tvg-url", "url-tvg", "tvg-url");
+            if (v == null || v.isEmpty()) continue;
+            for (String part : v.split(",")) {
+                String u = part.trim();
+                if (u.startsWith("http://") || u.startsWith("https://")) {
+                    out.put("epg", u);
+                    return out;
+                }
+            }
+        }
+        return out;
+    }
+
+    private static String attrOfAny(String line, String... keys) {
+        if (line == null || keys == null) return null;
+        for (String k : keys) {
+            String v = attrOf(line, k);
+            if (v != null && !v.isEmpty()) return v;
+        }
+        return null;
+    }
+
+    private static void addHeaderIfPresent(JSONObject headers, String key, String value) throws Exception {
+        if (headers == null || value == null) return;
+        String v = value.trim();
+        if (v.isEmpty() || v.indexOf('\r') >= 0 || v.indexOf('\n') >= 0) return;
+        String canonical = canonicalLiveHeaderName(key);
+        if (canonical.isEmpty()) return;
+        if (headers.length() >= 24) return;
+        headers.put(canonical, v);
+    }
+
+    private static String canonicalLiveHeaderName(String raw) {
+        String k = raw == null ? "" : raw.trim();
+        if (k.isEmpty()) return "";
+        String l = k.toLowerCase();
+        if (l.equals("user-agent") || l.equals("http-user-agent")) return "User-Agent";
+        if (l.equals("referer") || l.equals("referrer") || l.equals("http-referrer")
+                || l.equals("http-referer")) return "Referer";
+        if (l.equals("origin") || l.equals("http-origin")) return "Origin";
+        if (l.equals("cookie") || l.equals("http-cookie")) return "Cookie";
+        if (l.equals("accept")) return "Accept";
+        if (l.equals("authorization")) return "Authorization";
+        if (k.length() > 64 || k.indexOf(':') >= 0) return "";
+        return k;
+    }
+
+    private static void applyVlcOptHeader(JSONObject headers, String opt) throws Exception {
+        if (headers == null || opt == null || opt.isEmpty()) return;
+        int eq = opt.indexOf('=');
+        if (eq <= 0) return;
+        String key = opt.substring(0, eq).trim();
+        String val = opt.substring(eq + 1).trim();
+        String l = key.toLowerCase();
+        if (l.equals("http-user-agent")) addHeaderIfPresent(headers, "User-Agent", val);
+        else if (l.equals("http-referrer") || l.equals("http-referer")) addHeaderIfPresent(headers, "Referer", val);
+        else if (l.equals("http-origin")) addHeaderIfPresent(headers, "Origin", val);
+        else if (l.equals("http-cookie")) addHeaderIfPresent(headers, "Cookie", val);
+        else if (l.equals("http-header")) applyHeaderPairs(headers, val);
+    }
+
+    /** 解析 `Key: Value` 或 `Key: Value|Key2: Value2` 形式的自定义头。 */
+    private static void applyHeaderPairs(JSONObject headers, String raw) throws Exception {
+        if (headers == null || raw == null || raw.isEmpty()) return;
+        for (String pair : raw.split("\\|")) {
+            int colon = pair.indexOf(':');
+            if (colon <= 0) continue;
+            String key = pair.substring(0, colon).trim();
+            String val = pair.substring(colon + 1).trim();
+            addHeaderIfPresent(headers, key, val);
+        }
     }
 
     /**
@@ -25270,3 +25829,4 @@ public class ApiServer {
         ex.close();
     }
 }
+

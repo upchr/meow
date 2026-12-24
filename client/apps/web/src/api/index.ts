@@ -1197,6 +1197,16 @@ export interface LiveChannel {
    * 单源解析出来没有这个字段 —— 面板会用"线路 2/5"作为兜底显示。
    */
   srcs?: string[]
+  /** 与 urls 一一对应的逐线路请求头（`http-user-agent` / Referer 等，可能缺项） */
+  headers?: Array<Record<string, string> | null | undefined>
+  /** 台标（M3U tvg-logo） */
+  logo?: string
+  /** EPG 频道 id（M3U tvg-id） */
+  epgId?: string
+  /** 回看能力：catchup / catchup-source / catchup-days */
+  catchup?: string
+  catchupSource?: string
+  catchupDays?: number
 }
 export interface LiveGroup {
   site: string
@@ -1230,19 +1240,31 @@ export interface LivePlaylistResult {
   /** 本次实际命中的镜像/加速候选（与请求 URL 不同时为 true） */
   fallback?: boolean
   sourceUrl?: string
+  /** 播放列表自带的 EPG 地址（x-tvg-url / url-tvg） */
+  epg?: string
+  /** 同目录 live-status.json 的验活摘要（仅 status:true 时请求） */
+  sourceHealth?: {
+    updated?: string
+    total?: number
+    alive?: number
+    totalLines?: number
+    aliveLines?: number
+    nodes?: string[]
+  }
   ms?: number
 }
 
 /** 解析一条 IPTV 播放列表（m3u 的 group-title / txt 的 #genre# 都支持） */
 export async function fetchLivePlaylist(
   url: string,
-  opts?: { ua?: string; timeout?: number; force?: boolean },
+  opts?: { ua?: string; timeout?: number; force?: boolean; status?: boolean },
 ): Promise<LivePlaylistResult> {
   try {
     const body: Record<string, unknown> = { url, proxies: configProxies() }
     if (opts?.ua) body.ua = opts.ua
     if (opts?.timeout) body.timeout = opts.timeout
     if (opts?.force) body.force = true
+    if (opts?.status) body.status = true
     return await request<LivePlaylistResult>('/api/live/playlist', {
       method: 'POST',
       body,
@@ -1250,6 +1272,96 @@ export async function fetchLivePlaylist(
     })
   } catch (e: any) {
     return { ok: false, msg: e?.message || '播放列表获取失败' }
+  }
+}
+
+export interface LiveEpgProgram {
+  start: number
+  stop: number
+  title: string
+  desc?: string
+}
+export interface LiveEpgChannel {
+  id: string
+  names: string[]
+  programs: LiveEpgProgram[]
+}
+export interface LiveEpgResult {
+  ok?: boolean
+  channels?: Record<string, LiveEpgChannel>
+  channelCount?: number
+  programmeCount?: number
+  cached?: boolean
+  msg?: string
+}
+
+/** 拉取并解析 XMLTV 节目单（后端解析，统一返回 epoch ms） */
+export async function fetchLiveEpg(
+  url: string,
+  opts?: { force?: boolean; timeout?: number; ua?: string },
+): Promise<LiveEpgResult> {
+  try {
+    const body: Record<string, unknown> = { url }
+    if (opts?.force) body.force = true
+    if (opts?.timeout) body.timeout = opts.timeout
+    if (opts?.ua) body.ua = opts.ua
+    return await request<LiveEpgResult>('/api/live/epg', {
+      method: 'POST',
+      body,
+      timeout: 40_000,
+    })
+  } catch (e: any) {
+    return { ok: false, msg: e?.message || 'EPG 获取失败' }
+  }
+}
+
+export interface LiveImportSource extends LiveSource {
+  supported?: boolean
+  reason?: string
+}
+export interface LiveTvboxPreviewResult {
+  ok?: boolean
+  multi?: boolean
+  repos?: Array<{ name: string; url: string }>
+  sources?: LiveImportSource[]
+  count?: number
+  msg?: string
+}
+
+/** 读取 TVBox JSON / 源包配置里的 lives[] 供勾选（不改本地配置） */
+export async function previewTvboxLives(input: {
+  url?: string
+  json?: string
+}): Promise<LiveTvboxPreviewResult> {
+  try {
+    return await request<LiveTvboxPreviewResult>('/api/live/tvbox-lives', {
+      method: 'POST',
+      body: { ...input, proxies: configProxies() },
+      timeout: 30_000,
+    })
+  } catch (e: any) {
+    return { ok: false, msg: e?.message || '读取直播源失败' }
+  }
+}
+
+/** 把勾选的直播源合并进本地 lives（不碰 sites） */
+export async function importLives(items: Array<Partial<LiveSource>>): Promise<{
+  ok?: boolean
+  added?: number
+  updated?: number
+  skipped?: number
+  lives?: LiveSource[]
+  builtin?: string[]
+  msg?: string
+}> {
+  try {
+    return await request('/api/lives/import', {
+      method: 'POST',
+      body: { items },
+      timeout: 30_000,
+    })
+  } catch (e: any) {
+    return { ok: false, msg: e?.message || '导入直播源失败' }
   }
 }
 

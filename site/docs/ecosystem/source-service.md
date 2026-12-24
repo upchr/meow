@@ -208,6 +208,29 @@ python3 deploy/source-pack/validate.py --dir default-sources \
 - 不想起 drpy：用外部脚本 / 定时任务生成 `live.m3u`，写进挂载目录，然后重启容器。
 - 源服务本体只负责静态托管。
 
+### 直播验活（每日 / 多出口）
+
+`deploy/source-pack/check_lives.py` 是纯标准库验活脚本，不依赖源服务进程；可放在任意一台机器上定时跑：
+
+```bash
+# 单个检测节点：输出过滤后的 live.m3u + 状态
+python3 deploy/source-pack/check_lives.py \
+  --input live.m3u --out /vol2/1000/meow-sources/live.m3u \
+  --status node-a.json --node 北京
+
+# 多个出口各自检测，再合并（任一出出口判活即保留）
+python3 deploy/source-pack/check_lives.py \
+  --input live.m3u --status node-b.json --node 东京
+python3 deploy/source-pack/check_lives.py \
+  --merge node-a.json node-b.json \
+  --out /vol2/1000/meow-sources/live.m3u \
+  --status /vol2/1000/meow-sources/live-status.json
+```
+
+- 检测 HLS 清单 → 最高码率变体 → 媒体清单 → 首个分片；过滤 VOD/ENDLIST 和 `--freeze-sec` 下分片序号不推进的冻结流；支持 FLV/TS/网页频道，并使用 M3U 逐线路 UA/Referer。
+- 生成的 `live-status.json` 与 `live.m3u` 同目录，客户端请求 `/api/live/playlist` 带 `status:true` 时自动读取同目录 `live-status.json` 展示「可播 x/y」。
+- 定时任务建议写临时文件并校验通过后再覆盖正式 `live.m3u`；`/live-dynamic` 仍可继续由 drpy 生成，静态 `live-status.json` 只对应静态 `/live`。
+
 ## 验证与排错
 
 | 现象 | 先查什么 |

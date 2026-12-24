@@ -35,7 +35,20 @@ let pendingGroupsClear = false
 /** m3u 解析结果缓存（按 url）：切换/重进播放列表时不再重复拉 100KB。
  *  形状与 fetchLivePlaylist 的 groups 一致（组装成 LiveGroup 在 openPlaylist 里做） */
 type ParsedGroups = Array<{ group: string; channels: LiveChannel[] }>
-const parsedCache = new Map<string, { groups: ParsedGroups; at: number; updated?: string }>()
+type LiveSourceHealth = {
+  updated?: string
+  total?: number
+  alive?: number
+  totalLines?: number
+  aliveLines?: number
+  nodes?: string[]
+}
+const parsedCache = new Map<
+  string,
+  { groups: ParsedGroups; at: number; updated?: string; epg?: string; health?: LiveSourceHealth }
+>()
+/** EPG 会话缓存：按 EPG URL 复用已解析节目单，退出再进直播页不重复拉 */
+const epgSessionCache = new Map<string, { at: number; result: Record<string, unknown> }>()
 /** m3u 每天更新，10 分钟内直接复用解析结果 */
 const PARSE_TTL = 10 * 60_000
 
@@ -102,10 +115,13 @@ import Hls from 'hls.js'
 import {
   addLiveSource,
   fetchLive,
+  fetchLiveEpg,
   fetchLivePlaylist,
   fetchLives,
   proxyStream,
   type LiveChannel,
+  type LiveEpgChannel,
+  type LiveEpgResult,
   type LiveGroup,
   type LiveSource,
 } from '@/api'
@@ -136,6 +152,21 @@ import {
   sortLiveLines,
 } from '@/stores/liveHealth'
 import { describeSources, liveSourceKey, mergeSources, sourceCountOf, type ParsedSource } from '@/api/liveMerge'
+import {
+  buildCatchupUrl,
+  epgNowText,
+  findEpgChannel,
+  hasEpgData,
+  nextProgram,
+  programAt,
+  programClock,
+} from '@/api/liveEpg'
+import {
+  channelNumberTarget,
+  filterGuideChannels,
+  parseFavorites,
+  toggleFavoriteList,
+} from '@/api/liveUx'
 
 const groups = ref<LiveGroup[]>([])
 /** config.lives 的直连播放列表（含 Fongmi 可选元数据）；点开才解析 */
@@ -174,13 +205,25 @@ let prevConsumeBack: (() => boolean) | null = null
 /** 当前选中的频道（含多线路） */
 const current = ref<{
   name: string
-  urls: Array<{ url: string; label: string; src?: string }>
+  urls: Array<{
+    url: string
+    label: string
+    src?: string
+    headers?: Record<string, string>
+  }>
   /** 在 channels 里的下标。**不能用名字定位**：IPTV 列表里同一频道
    *  会有很多条同名（CCTV1 × 200），按名字 findIndex 永远命中第一条，
    *  换台就变成"换到自己"（实测踩过）。 */
   idx: number
+  logo?: string
+  epgId?: string
+  catchup?: string
+  catchupSource?: string
+  catchupDays?: number
 } | null>(null)
 const activeUrl = ref('')
+/** 回看等临时地址的请求头（不是 current.urls 里的线路时用） */
+const activeUrlHeaders = ref<Record<string, string> | undefined>(undefined)
 
 const router = useRouter()
 
@@ -860,6 +903,7 @@ interface SourceGoodEntry {
   name: string
   groups: ParsedGroups
   updated?: string
+  epg?: string
 }
 type SourceGoodMap = Record<string, SourceGoodEntry>
 
@@ -879,10 +923,10 @@ function readSourceGood(): SourceGoodMap {
   }
 }
 
-function saveSourceGood(url: string, name: string, groups: ParsedGroups, updated?: string) {
+function saveSourceGood(url: string, name: string, groups: ParsedGroups, updated?: string, epg?: string) {
   try {
     const map = readSourceGood()
-    map[url] = { at: Date.now(), name, groups, updated }
+    map[url] = { at: Date.now(), name, groups, updated, epg }
     const keys = Object.keys(map)
     if (keys.length > SOURCE_GOOD_MAX) {
       keys
@@ -913,6 +957,7 @@ interface SourceStatus {
   updated?: string
   channels?: number
   at?: number
+  health?: LiveSourceHealth
 }
 const sourceStatus = ref<Record<string, SourceStatus>>({})
 
@@ -935,7 +980,12 @@ function sourceStatusText(url: string): string {
         if (days >= 1) return `更新于${days}天前`
       }
     }
-    return s.channels ? `${s.channels}台` : '已加载'
+    const h = s.health
+    const healthTxt =
+      h && typeof h.total === 'number' && h.total > 0
+        ? ` · 可播${h.alive ?? 0}/${h.total}`
+        : ''
+    return (s.channels ? `${s.channels}台` : '已加载') + healthTxt
   }
   if (s.state === 'stale') return '缓存'
   if (s.state === 'error') return '失败'
@@ -955,6 +1005,77 @@ function sourceStatusTitle(url: string): string {
   const s = sourceStatusOf(url)
   return s.msg || (s.state === 'error' ? '加载失败' : '')
 }
+
+/** 源聚合约定：/live 或 /live.m3u 同目录可能带 live-status.json */
+function wantsSourceHealth(url: string): boolean {
+  return /\/live(?:\.m3u8?)?(?:\?|$)/i.test(String(url || ''))
+}
+
+// ---------------------------------------------------------------- EPG 节目单
+
+/** 已加载并合并的 EPG 频道表（按 tvg-id 索引，另带 names 做台名兜底匹配） */
+const epgChannels = ref<Record<string, LiveEpgChannel>>({})
+const epgLoaded = new Set<string>()
+const epgInflight = new Set<string>()
+const epgBusy = ref(false)
+const epgMsg = ref('')
+const nowTick = ref(Date.now())
+let clockTimer: number | undefined
+/** 当前频道的节目单面板开关 */
+const showEpg = ref(false)
+
+/**
+ * 懒加载一条 EPG。失败只记提示，不影响直播播放；同一 URL 不会重复拉。
+ * 播放列表头部自带 x-tvg-url，或源配置里的 epg 字段都能触发。
+ */
+async function ensureEpg(url?: string, ua?: string) {
+  const u = String(url || '').trim()
+  if (!/^https?:\/\//i.test(u)) return
+  if (epgLoaded.has(u) || epgInflight.has(u)) return
+  const cached = epgSessionCache.get(u)
+  if (cached && Date.now() - cached.at < 30 * 60_000) {
+    const result = cached.result as LiveEpgResult
+    if (hasEpgData(result)) {
+      epgChannels.value = { ...epgChannels.value, ...(result.channels || {}) }
+      epgLoaded.add(u)
+      return
+    }
+  }
+  epgInflight.add(u)
+  epgBusy.value = true
+  try {
+    const r = await fetchLiveEpg(u, { ua })
+    if (r.ok && hasEpgData(r)) {
+      epgSessionCache.set(u, { at: Date.now(), result: r as unknown as Record<string, unknown> })
+      epgChannels.value = { ...epgChannels.value, ...(r.channels || {}) }
+      epgLoaded.add(u)
+      epgMsg.value = ''
+    } else {
+      epgMsg.value = r.msg || '节目单为空'
+    }
+  } catch (e: any) {
+    epgMsg.value = e?.message || '节目单加载失败'
+  } finally {
+    epgInflight.delete(u)
+    epgBusy.value = epgInflight.size > 0
+  }
+}
+
+function epgNowOf(ch: { name?: string; epgId?: string }): string {
+  return epgNowText([epgChannels.value], ch.epgId, ch.name, nowTick.value)
+}
+
+const currentEpgChannel = computed<LiveEpgChannel | null>(() => {
+  const c = current.value
+  return c ? findEpgChannel([epgChannels.value], c.epgId, c.name) : null
+})
+
+const currentEpgText = computed(() => {
+  const c = current.value
+  return c ? epgNowText([epgChannels.value], c.epgId, c.name, nowTick.value) : ''
+})
+
+const currentEpgPrograms = computed(() => currentEpgChannel.value?.programs || [])
 
 function lastSourceUrl(): string {
   try {
@@ -1035,10 +1156,36 @@ function sourceMeta(name?: string): LiveSource | undefined {
   return playlists.value.length === 1 ? playlists.value[0] : undefined
 }
 
-/** 当前线路应带上的 UA（供 /api/proxy/stream 透传到上游） */
+/** 合并线路级请求头 + 源级 UA（线路显式 UA 优先；保留常见大小写） */
+function mergeLineHeaders(
+  lineHeaders?: Record<string, string>,
+  sourceUa?: string,
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+  if (lineHeaders) {
+    for (const [k, v] of Object.entries(lineHeaders)) {
+      if (!k || typeof v !== 'string' || !v) continue
+      out[k] = v
+    }
+  }
+  const ua = String(sourceUa || '').trim()
+  if (ua) {
+    const hasUa = Object.keys(out).some((k) => k.toLowerCase() === 'user-agent')
+    if (!hasUa) out['User-Agent'] = ua
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** 当前线路应带上的请求头（供 /api/proxy/stream 透传到上游） */
 function lineHeaderOf(url: string): Record<string, string> | undefined {
   const line = current.value?.urls.find((u) => u.url === url)
-  const ua = sourceMeta(line?.src || currentLineSrc())?.ua
+  const src = line?.src || currentLineSrc()
+  const lineHeaders =
+    line?.headers || (url === activeUrl.value ? activeUrlHeaders.value : undefined)
+  const h = mergeLineHeaders(lineHeaders, sourceMeta(src)?.ua)
+  if (h) return h
+  // 旧缓存/单源回退：至少带上源级 UA
+  const ua = sourceMeta(src)?.ua
   return ua ? { 'User-Agent': ua } : undefined
 }
 
@@ -1121,6 +1268,7 @@ async function refreshMerged(force = false) {
         channels: countParsedChannels(hit.groups),
         at: hit.at,
       })
+      void ensureEpg(hit.epg || p.epg, p.ua)
       continue
     }
     const good = goodMap[p.url]
@@ -1133,6 +1281,7 @@ async function refreshMerged(force = false) {
         at: good.at,
         msg: '显示上次成功结果，正在后台刷新',
       })
+      void ensureEpg(good.epg || p.epg, p.ua)
     }
   }
   if (got.size) applyMerged(lives, got)
@@ -1153,11 +1302,23 @@ async function refreshMerged(force = false) {
         msg: prev.state === 'stale' ? '正在刷新（保留上次成功结果）' : undefined,
       })
       try {
-        const r = await fetchLivePlaylist(p.url, { ua: p.ua, timeout: p.timeout, force })
+        const r = await fetchLivePlaylist(p.url, {
+          ua: p.ua,
+          timeout: p.timeout,
+          force,
+          status: wantsSourceHealth(p.url),
+        })
         if (r.ok && r.groups?.length) {
           const at = Date.now()
-          parsedCache.set(p.url, { groups: r.groups, at, updated: r.updated })
-          saveSourceGood(p.url, p.name, r.groups, r.updated)
+          parsedCache.set(p.url, {
+            groups: r.groups,
+            at,
+            updated: r.updated,
+            epg: r.epg || p.epg,
+            health: r.sourceHealth,
+          })
+          saveSourceGood(p.url, p.name, r.groups, r.updated, r.epg || p.epg)
+          void ensureEpg(r.epg || p.epg, p.ua)
           got.set(p.url, { name: p.name, url: p.url, groups: r.groups })
           applyMerged(lives, got)
           setSourceStatus(p.url, {
@@ -1165,6 +1326,7 @@ async function refreshMerged(force = false) {
             updated: r.updated,
             channels: countParsedChannels(r.groups),
             at,
+            health: r.sourceHealth,
             msg: r.stale ? r.msg || '源站暂时不可达，显示上次成功缓存' : undefined,
           })
         } else {
@@ -1230,7 +1392,7 @@ function applyMerged(
     site: 'playlist',
     site_name: siteName,
     group: g.group,
-    channels: g.channels.map((c) => ({ name: c.name, urls: c.urls, srcs: c.srcs })),
+    channels: g.channels.map((c) => ({ ...c })),
   }))
   if (!groups.value.some((g) => keyOf(g) === activeKey.value)) {
     activeKey.value = groups.value.length ? keyOf(groups.value[0]) : ''
@@ -1252,7 +1414,7 @@ function syncCurrentUrls() {
   if (!cur) return
   const hit = channels.value.find((c) => c.name === cur.name)
   if (!hit) return
-  const parsed = parseUrls(hit.urls, hit.srcs)
+  const parsed = parseUrls(hit.urls, hit.srcs, hit.headers)
   const playing = activeUrl.value
   if (playing && !parsed.some((u) => u.url === playing)) {
     // 正在播的线路不在新列表里（源被删/改）：保留它并插到最前 ——
@@ -1261,6 +1423,11 @@ function syncCurrentUrls() {
     if (old) parsed.unshift(old)
   }
   cur.urls = parsed
+  cur.logo = cur.logo || hit.logo
+  cur.epgId = cur.epgId || hit.epgId
+  cur.catchup = cur.catchup || hit.catchup
+  cur.catchupSource = cur.catchupSource || hit.catchupSource
+  cur.catchupDays = cur.catchupDays ?? hit.catchupDays
 }
 
 const activeGroup = computed(() => groups.value.find((g) => keyOf(g) === activeKey.value))
@@ -1272,7 +1439,8 @@ const activeGroup = computed(() => groups.value.find((g) => keyOf(g) === activeK
 function parseUrls(
   raw: string[] | undefined,
   srcs?: string[],
-): Array<{ url: string; label: string; src?: string }> {
+  headers?: Array<Record<string, string> | null | undefined>,
+): Array<{ url: string; label: string; src?: string; headers?: Record<string, string> }> {
   return (raw || [])
     .map((x, i) => {
       const s = String(x || '').trim()
@@ -1280,17 +1448,31 @@ function parseUrls(
       // 多源合并时把来源带上：换线路的提示会显示"线路 3/5 · Guovin"
       const src = (srcs?.[i] || '').trim()
       const tail = src ? ` · ${src}` : ''
+      const lineHeaders = headers?.[i] || undefined
       const at = s.lastIndexOf('$')
       if (at > 0 && at < s.length - 1 && !s.slice(at + 1).includes('/')) {
         return {
           url: s.slice(0, at),
           label: (s.slice(at + 1) || `线路${i + 1}`) + tail,
           src: src || undefined,
+          headers: lineHeaders,
         }
       }
-      return { url: s, label: `线路${i + 1}${tail}`, src: src || undefined }
+      return {
+        url: s,
+        label: `线路${i + 1}${tail}`,
+        src: src || undefined,
+        headers: lineHeaders,
+      }
     })
-    .filter((x): x is { url: string; label: string; src: string | undefined } => !!x)
+    .filter(
+      (x): x is {
+        url: string
+        label: string
+        src: string | undefined
+        headers: Record<string, string> | undefined
+      } => !!x,
+    )
 }
 
 /**
@@ -1442,15 +1624,11 @@ function enterFullscreenIfPlaying() {
   })
 }
 
-async function playChannel(
-  ch: { name?: string; urls?: string[]; srcs?: string[] },
-  opts?: { auto?: boolean },
-) {
-  // 换了台 → 台内试线计数归零（新台从头开始试；resetChannelTrial 会一并清其他状态）
+async function playChannel(ch: ChannelItem, opts?: { auto?: boolean }) {
   lineTryCount = 0
   const name = ch.name || '未命名频道'
   // 上次成功过的线优先，有失败记录的线排后（首次播/手动换台都生效）
-  const urls = sortLiveLines(name, parseUrls(ch.urls, ch.srcs))
+  const urls = sortLiveLines(name, parseUrls(ch.urls, ch.srcs, ch.headers))
   if (!urls.length) {
     error.value = '该频道没有可播放地址'
     return
@@ -1461,7 +1639,17 @@ async function playChannel(
   // 下标优先从当前分组里反查（点网格时能拿到准确位置）；
   // 找不到就是 -1，换台会从头开始扫，不会卡住。
   const idx = channels.value.findIndex((c) => c === ch)
-  current.value = { name, urls, idx }
+  showEpg.value = false
+  current.value = {
+    name,
+    urls,
+    idx,
+    logo: ch.logo,
+    epgId: ch.epgId,
+    catchup: ch.catchup,
+    catchupSource: ch.catchupSource,
+    catchupDays: ch.catchupDays,
+  }
   // <video> 是 v-if="current" 渲染的：不等这一拍，video.value 还是 null，
   // switchUrl 会静默什么都不做（表现为"点了没反应"）。
   await nextTick()
@@ -1499,19 +1687,34 @@ async function openPlaylist(p: LiveSource, force = false) {
         updated: hit!.updated,
         channels: countParsedChannels(parsed),
         at: hit!.at,
+        health: hit!.health ?? sourceStatusOf(p.url).health,
       })
+      void ensureEpg(hit!.epg || p.epg, p.ua)
     } else {
-      const r = await fetchLivePlaylist(p.url, { ua: p.ua, timeout: p.timeout, force })
+      const r = await fetchLivePlaylist(p.url, {
+        ua: p.ua,
+        timeout: p.timeout,
+        force,
+        status: wantsSourceHealth(p.url),
+      })
       if (r.ok && r.groups?.length) {
         parsed = r.groups
         const at = Date.now()
-        parsedCache.set(p.url, { groups: parsed, at, updated: r.updated })
-        saveSourceGood(p.url, p.name, parsed, r.updated)
+        parsedCache.set(p.url, {
+          groups: parsed,
+          at,
+          updated: r.updated,
+          epg: r.epg || p.epg,
+          health: r.sourceHealth,
+        })
+        saveSourceGood(p.url, p.name, parsed, r.updated, r.epg || p.epg)
+        void ensureEpg(r.epg || p.epg, p.ua)
         setSourceStatus(p.url, {
           state: r.stale ? 'stale' : 'ok',
           updated: r.updated,
           channels: countParsedChannels(parsed),
           at,
+          health: r.sourceHealth,
           msg: r.stale ? r.msg || '源站暂时不可达，显示上次成功缓存' : undefined,
         })
       } else {
@@ -1520,12 +1723,14 @@ async function openPlaylist(p: LiveSource, force = false) {
         const good = goodForSource(p.url)
         if (good?.groups?.length) {
           parsed = good.groups
-          parsedCache.set(p.url, { groups: parsed, at: good.at, updated: good.updated })
+          parsedCache.set(p.url, { groups: parsed, at: good.at, updated: good.updated, epg: good.epg })
+          void ensureEpg(good.epg || p.epg, p.ua)
           setSourceStatus(p.url, {
             state: 'stale',
             updated: good.updated,
             channels: countParsedChannels(parsed),
             at: good.at,
+            health: sourceStatusOf(p.url).health,
             msg,
           })
         } else {
@@ -1678,6 +1883,14 @@ interface ChannelItem {
   urls: string[]
   /** 与 urls 一一对应的来源名（多源合并时才有） */
   srcs?: string[]
+  /** 与 urls 一一对应的逐线路请求头 */
+  headers?: Array<Record<string, string> | null | undefined>
+  /** 台标 / EPG / 回看元数据 */
+  logo?: string
+  epgId?: string
+  catchup?: string
+  catchupSource?: string
+  catchupDays?: number
   /**
    * 不同源的个数（预计算：模板里别对每行 new Set，491 行 × 每次渲染
    * 都会重算；这里算一次随 item 走）。
@@ -1693,19 +1906,36 @@ function uniqueOf(g?: LiveGroup): ChannelItem[] {
     const name = (ch.name || '').trim() || '未命名频道'
     const urls = ch.urls || []
     const srcs = ch.srcs
+    const headers = ch.headers
     const hit = byName.get(name)
     if (hit) {
       for (let i = 0; i < urls.length; i++) {
         const u = urls[i]
         if (hit.urls.includes(u)) continue
         hit.urls.push(u)
-        // srcs 与 urls 必须同长度，否则"线路 3/5 · 源名"会错位
+        // srcs / headers 与 urls 必须同长度，否则"线路 3/5 · 源名"会错位
         if (hit.srcs && srcs) hit.srcs.push(srcs[i] || '')
+        if (!hit.headers) hit.headers = new Array(hit.urls.length - 1).fill(null)
+        hit.headers.push(headers?.[i] || null)
       }
       if (hit.srcs) hit.srcCount = new Set(hit.srcs).size
+      if (!hit.logo && ch.logo) hit.logo = ch.logo
+      if (!hit.epgId && ch.epgId) hit.epgId = ch.epgId
+      if (!hit.catchup && ch.catchup) hit.catchup = ch.catchup
+      if (!hit.catchupSource && ch.catchupSource) hit.catchupSource = ch.catchupSource
+      if (hit.catchupDays == null && ch.catchupDays != null) hit.catchupDays = ch.catchupDays
       continue
     }
-    const item: ChannelItem = { name, urls: urls.slice() }
+    const item: ChannelItem = {
+      name,
+      urls: urls.slice(),
+      headers: urls.map((_, i) => headers?.[i] || null),
+      logo: ch.logo,
+      epgId: ch.epgId,
+      catchup: ch.catchup,
+      catchupSource: ch.catchupSource,
+      catchupDays: ch.catchupDays,
+    }
     if (srcs) {
       item.srcs = srcs.slice()
       item.srcCount = new Set(srcs).size
@@ -1747,6 +1977,46 @@ const channels = computed<ChannelItem[]>(() => {
   return sortLiveByHealth(uniqueOf(activeGroup.value))
 })
 
+const FAV_KEY = 'meow.live.favorites.v1'
+const HIDE_BAD_KEY = 'meow.live.hideBad.v1'
+function readFavorites(): string[] {
+  try {
+    return parseFavorites(localStorage.getItem(FAV_KEY))
+  } catch {
+    return []
+  }
+}
+const favorites = ref<string[]>(readFavorites())
+const guideSearch = ref('')
+const onlyFavorites = ref(false)
+const hideBadChannels = ref(false)
+try {
+  hideBadChannels.value = localStorage.getItem(HIDE_BAD_KEY) === '1'
+} catch {
+  /* 隐私模式忽略 */
+}
+function isFavorite(name: string): boolean {
+  return favorites.value.includes(String(name || '').trim())
+}
+function toggleFavorite(name: string) {
+  const next = toggleFavoriteList(favorites.value, name)
+  favorites.value = next
+  try {
+    localStorage.setItem(FAV_KEY, JSON.stringify(next))
+  } catch {
+    /* 存不了只影响下次启动 */
+  }
+}
+function setHideBad(on: boolean) {
+  hideBadChannels.value = on
+  try {
+    if (on) localStorage.setItem(HIDE_BAD_KEY, '1')
+    else localStorage.removeItem(HIDE_BAD_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
  * **面板右列**的台列表：跟着面板左列光标（guideGroup）走，不是跟 activeKey。
  *
@@ -1758,7 +2028,16 @@ const channels = computed<ChannelItem[]>(() => {
  */
 const guideChannels = computed<ChannelItem[]>(() => {
   void healthRev.value
-  return sortLiveByHealth(uniqueOf(groups.value[guideGroup.value]))
+  const sorted = sortLiveByHealth(uniqueOf(groups.value[guideGroup.value]))
+  return filterGuideChannels(sorted, {
+    query: guideSearch.value,
+    favorites: favorites.value,
+    onlyFavorites: onlyFavorites.value,
+    hideBad: hideBadChannels.value,
+    isBad: isLiveBad,
+    currentName: current.value?.name,
+    epgOf: (name) => epgNowOf({ name }),
+  })
 })
 
 /**
@@ -1782,6 +2061,10 @@ function onGuideScroll(e: Event) {
   if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) guideLimit.value += GUIDE_STEP
 }
 watch(guideGroup, () => {
+  guideLimit.value = GUIDE_STEP
+})
+watch([guideSearch, onlyFavorites, hideBadChannels], () => {
+  guideChannel.value = 0
   guideLimit.value = GUIDE_STEP
 })
 // 当前选中台必须在已渲染段里（恢复上次位置/跨组定位时不要被切掉）
@@ -1827,6 +2110,40 @@ const channelIndex = computed(() => {
 })
 
 /** 当前用的线路下标（同一个频道有多条地址时） */
+function startChannelNumber(digit: string) {
+  channelNumBuf = (channelNumBuf + digit).slice(-4)
+  clearTimeout(channelNumTimer)
+  flashZap(`频道号 ${channelNumBuf}…`)
+  const total = channels.value.length
+  // 已经不可能对应任何台时直接结算，别让用户等计时器
+  const possible = channelNumBuf.length < 3 && channelNumberTarget(channelNumBuf, total) >= 0
+  if (!possible) {
+    void jumpChannelNumber()
+    return
+  }
+  channelNumTimer = window.setTimeout(() => void jumpChannelNumber(), 750)
+}
+
+async function jumpChannelNumber() {
+  const buf = channelNumBuf
+  channelNumBuf = ''
+  clearTimeout(channelNumTimer)
+  channelNumTimer = undefined
+  const idx = channelNumberTarget(buf, channels.value.length)
+  if (idx < 0) {
+    flashZap(`没有频道号 ${buf}`)
+    return
+  }
+  const ch = channels.value[idx]
+  if (!ch) return
+  autoSkipCount = 0
+  await playChannel(ch)
+  flashZap(`频道 ${buf} · ${ch.name}`)
+}
+
+let channelNumBuf = ''
+let channelNumTimer: number | undefined
+
 const currentUrlIndex = computed(() => {
   const urls = current.value?.urls || []
   const i = urls.findIndex((u) => u.url === activeUrl.value)
@@ -1889,6 +2206,45 @@ function cycleLine(dir: 1 | -1) {
   resetChannelTrial()
   switchUrl(urls[next].url)
   flashZap(`线路 ${urls[next].label}`)
+}
+
+// ---------------------------------------------------------------- 节目单 / 回看
+
+function programCatchupUrl(p: { start: number; stop: number }): string {
+  const cur = current.value
+  if (!cur?.catchupSource) return ''
+  return buildCatchupUrl(cur.catchupSource, p.start, p.stop)
+}
+
+function programIsNow(p: { start: number; stop: number }): boolean {
+  return p.start <= nowTick.value && p.stop > nowTick.value
+}
+
+function programIsPast(p: { start: number; stop: number }): boolean {
+  return p.stop <= nowTick.value
+}
+
+/** 点节目单里的某一档：已结束且有 catchup 模板时切到回看地址。 */
+function playProgram(p: { start: number; stop: number; title: string }) {
+  if (programIsPast(p)) {
+    const url = programCatchupUrl(p)
+    if (!url) {
+      flashZap('该节目不支持回看')
+      return
+    }
+    const headers = lineHeaderOf(activeUrl.value)
+    showEpg.value = false
+    resetChannelTrial()
+    switchUrl(url, { headers })
+    flashZap(`回看 · ${p.title}`)
+    return
+  }
+  if (programIsNow(p)) {
+    showEpg.value = false
+    flashZap(`正在直播 · ${p.title}`)
+    return
+  }
+  flashZap('节目还没开始')
 }
 
 // ---------------------------------------------------------------- 频道指南（分类-台）
@@ -2841,6 +3197,15 @@ function onKeydown(e: KeyboardEvent) {
   const t = e.target as HTMLElement | null
   if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return
 
+  if (showEpg.value) {
+    if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'Enter') {
+      e.preventDefault()
+      showEpg.value = false
+      wake()
+    }
+    return
+  }
+
   /*
    * 空态/错误态（没有台在播）：方向键归 tv-nav。
    *
@@ -2940,6 +3305,13 @@ function onKeydown(e: KeyboardEvent) {
         return
       }
     }
+    return
+  }
+
+  // 遥控器数字键跳台：输入 1-3 位频道号，停 750ms 自动跳转
+  if (/^[0-9]$/.test(e.key)) {
+    e.preventDefault()
+    startChannelNumber(e.key)
     return
   }
 
@@ -3159,8 +3531,9 @@ async function openWebChannel(url: string, activeRaw = url) {
     : '该频道是网页直播，已用网页播放器打开'
 }
 
-function switchUrl(url: string) {
+function switchUrl(url: string, opts?: { headers?: Record<string, string> }) {
   activeUrl.value = url
+  activeUrlHeaders.value = opts?.headers
   error.value = ''
   recoveryAction.value = ''
   webPageUrl.value = ''
@@ -3537,6 +3910,9 @@ onMounted(() => {
   //   底栏和左上角返回键都常驻在画面上。
   wake()
   bufWatchdogTimer = window.setInterval(checkBufferWatchdog, 2000)
+  clockTimer = window.setInterval(() => {
+    nowTick.value = Date.now()
+  }, 30_000)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('meow:lives-changed', onLivesChanged)
   document.addEventListener('fullscreenchange', onFsChange)
@@ -3579,6 +3955,7 @@ onBeforeUnmount(() => {
   setIosVolumeHud(false)
   // 先停媒体再拆 hls（见 stopMedia 的说明）
   if (bufWatchdogTimer) { clearInterval(bufWatchdogTimer); bufWatchdogTimer = undefined }
+  if (clockTimer) { clearInterval(clockTimer); clockTimer = undefined }
   stopMedia()
   destroyHls()
   // 磁盘缓存是防抖写的：退出时补一笔，否则刚合并完就离开会丢掉这次结果
@@ -3629,6 +4006,7 @@ onBeforeUnmount(() => {
   clearTimeout(zapTimer)
   clearTimeout(hideTimer)
   clearTimeout(badTimer)
+  clearTimeout(channelNumTimer)
   clearInterval(loadTimer)
 })
 </script>
@@ -3971,9 +4349,25 @@ onBeforeUnmount(() => {
             class="meow-ctrl-mask-top pointer-events-none absolute inset-x-0 top-0 z-20 pb-8 pr-3 transition-opacity duration-200"
             :class="[showCtrl ? 'opacity-100' : 'opacity-0', liveHeaderPad, liveHeaderTop]"
           >
-            <p class="truncate text-sm font-medium text-white/90 sm:text-[length:var(--fs-lg)]">{{ current.name }}</p>
-            <p v-if="current.urls.length > 1" class="mt-0.5 truncate text-[11px] text-white/60 sm:text-xs">
-              线路 {{ currentUrlIndex + 1 }}/{{ current.urls.length }}<template v-if="current.urls[currentUrlIndex]?.label"> · {{ current.urls[currentUrlIndex].label }}</template>
+            <div class="flex items-center gap-2">
+              <img
+                v-if="current.logo"
+                :src="current.logo"
+                alt=""
+                loading="lazy"
+                referrerpolicy="no-referrer"
+                class="h-7 w-7 shrink-0 rounded object-contain"
+                @error="($event.target as HTMLImageElement).style.display = 'none'"
+              />
+              <div class="min-w-0">
+                <p class="truncate text-sm font-medium text-white/90 sm:text-[length:var(--fs-lg)]">{{ current.name }}</p>
+                <p v-if="current.urls.length > 1" class="mt-0.5 truncate text-[11px] text-white/60 sm:text-xs">
+                  线路 {{ currentUrlIndex + 1 }}/{{ current.urls.length }}<template v-if="current.urls[currentUrlIndex]?.label"> · {{ current.urls[currentUrlIndex].label }}</template>
+                </p>
+              </div>
+            </div>
+            <p v-if="currentEpgText" class="mt-1 truncate text-[11px] text-white/65 sm:text-xs" data-live-epg-now>
+              {{ currentEpgText }}
             </p>
           </div>
 
@@ -4126,6 +4520,18 @@ onBeforeUnmount(() => {
               </button>
 
               <div class="min-w-0 flex-1" />
+
+              <!-- 节目单（当前台有 EPG 时才出现） -->
+              <button
+                v-if="currentEpgPrograms.length"
+                class="flex shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1.5 text-xs text-ink transition hover:bg-white/20 backdrop-blur"
+                title="节目单"
+                data-live-epg-btn
+                @click.stop="showEpg = true"
+              >
+                <span class="hidden sm:inline">节目单</span>
+                <span class="sm:hidden">单</span>
+              </button>
 
               <!-- 频道列表（分类-台）：遥控器 OK 的效果 -->
               <button
@@ -4373,6 +4779,38 @@ onBeforeUnmount(() => {
             <div class="flex shrink-0 items-baseline gap-2 px-2.5 pb-1 pt-2">
               <span class="truncate text-xs text-white/85">{{ groups[guideGroup]?.group }}</span>
               <span class="shrink-0 text-[11px] text-white/45">{{ guideChannels.length }} 台</span>
+              <span v-if="epgBusy" class="shrink-0 text-[10px] text-white/40">节目单加载中…</span>
+            </div>
+            <!-- 搜索 / 收藏 / 隐藏坏台：触屏/桌面显示；TV 保持原有纯 div 面板，避免 tv-nav 抢键 -->
+            <div v-if="!isTvEnv()" class="shrink-0 space-y-1.5 border-b border-white/10 px-3 pb-2">
+              <div
+                contenteditable="true"
+                role="textbox"
+                aria-label="搜索频道或节目"
+                data-placeholder="搜索频道 / 节目"
+                class="guide-search w-full rounded border border-white/10 bg-white/5 px-2 py-1 text-xs text-white outline-none focus:border-accent/60"
+                @input="guideSearch = (($event.target as HTMLElement).innerText || '').trim()"
+                @keydown.stop
+                @click.stop
+              ></div>
+              <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                <div
+                  role="button"
+                  class="cursor-pointer rounded px-1.5 py-0.5 transition"
+                  :class="onlyFavorites ? 'bg-accent text-on-accent' : 'bg-white/10 text-white/65 hover:bg-white/15'"
+                  @click.stop="onlyFavorites = !onlyFavorites"
+                >
+                  ★ 收藏 {{ favorites.length || '' }}
+                </div>
+                <div
+                  role="button"
+                  class="cursor-pointer rounded px-1.5 py-0.5 transition"
+                  :class="hideBadChannels ? 'bg-accent text-on-accent' : 'bg-white/10 text-white/65 hover:bg-white/15'"
+                  @click.stop="setHideBad(!hideBadChannels)"
+                >
+                  隐藏不可播
+                </div>
+              </div>
             </div>
             <div class="guide-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4" @scroll.passive="onGuideScroll">
               <div
@@ -4390,8 +4828,29 @@ onBeforeUnmount(() => {
                 :title="isLiveBad(ch.name) ? '上次播放失败（24 小时内连续 2 次）' : ch.name"
                 @click="pickGuideChannel(i)"
               >
-                <span class="w-9 shrink-0 text-[10px] opacity-60">{{ i + 1 }}</span>
-                <span class="truncate" :title="ch.name">{{ ch.name }}</span>
+                <span class="w-7 shrink-0 text-right text-[10px] opacity-60">{{ i + 1 }}</span>
+                <img
+                  v-if="ch.logo"
+                  :src="ch.logo"
+                  alt=""
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                  class="h-5 w-5 shrink-0 rounded object-contain"
+                  @error="($event.target as HTMLImageElement).style.display = 'none'"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="truncate" :title="ch.name">{{ ch.name }}</div>
+                  <div v-if="epgNowOf(ch)" class="truncate text-[10px] opacity-60" :title="epgNowOf(ch)">
+                    {{ epgNowOf(ch) }}
+                  </div>
+                </div>
+                <span
+                  role="button"
+                  class="shrink-0 cursor-pointer px-1 text-[13px] leading-none"
+                  :class="isFavorite(ch.name) ? 'text-amber-300' : 'text-white/30 hover:text-white/70'"
+                  :title="isFavorite(ch.name) ? '取消收藏' : '收藏'"
+                  @click.stop="toggleFavorite(ch.name)"
+                >{{ isFavorite(ch.name) ? '★' : '☆' }}</span>
                 <!-- #1：运行时判过的坏台落盘到 liveHealth，列表直接呈现 -->
                 <span
                   v-if="isLiveBad(ch.name)"
@@ -4410,6 +4869,9 @@ onBeforeUnmount(() => {
                 >
                   {{ ch.urls.length }} 线
                 </span>
+              </div>
+              <div v-if="!guideChannels.length" class="py-8 text-center text-[11px] text-white/45">
+                {{ onlyFavorites ? '这个分类还没有收藏频道' : '没有匹配的频道' }}
               </div>
               <div v-if="guideLeft" class="mb-4 mt-2 py-2 text-center text-[10px] text-white/45">
                 继续滚动加载（还有 {{ guideLeft }} 个）
@@ -4443,6 +4905,66 @@ onBeforeUnmount(() => {
             （2026-11-12 用户要求竖屏设备不显示这条提示栏）。源统计仍然保留。
           -->
           <span v-if="!isTouch">←→ 换列 · ↑↓ 本列移动 · 分类首行再↑选信号源 · OK 选择 · BACK 关闭</span>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 节目单面板（EPG）：当前台有节目数据时由底栏「节目单」打开 -->
+    <Teleport :to="guideOverlayHost">
+      <div
+        v-if="showEpg && current"
+        class="fixed inset-0 z-[998]"
+        role="dialog"
+        data-live-epg-panel
+        @click="showEpg = false"
+      >
+        <div
+          class="absolute right-3 top-3 bottom-3 flex w-[22rem] max-w-[88vw] flex-col overflow-hidden rounded-xl border border-white/10 bg-black/85 shadow-2xl backdrop-blur-md"
+          @click.stop
+        >
+          <div class="flex shrink-0 items-center justify-between border-b border-white/10 px-3 py-2">
+            <div class="min-w-0">
+              <div class="truncate text-sm font-medium text-white">{{ current.name }}</div>
+              <div class="text-[10px] text-white/45">节目单 · {{ currentEpgChannel?.programs?.length || 0 }} 档</div>
+            </div>
+            <div
+              role="button"
+              class="cursor-pointer rounded px-2 py-1 text-xs text-white/65 hover:bg-white/10"
+              @click.stop="showEpg = false"
+            >
+              关闭
+            </div>
+          </div>
+          <div class="min-h-0 flex-1 overflow-y-auto p-2">
+            <div
+              v-for="p in currentEpgPrograms"
+              :key="p.start"
+              role="button"
+              class="mb-1 rounded-md px-2 py-1.5 text-left transition"
+              :class="[
+                programIsNow(p) ? 'bg-accent/20 text-white' : 'text-white/80 hover:bg-white/10',
+                programIsPast(p) && !programCatchupUrl(p) ? 'opacity-45' : 'cursor-pointer',
+              ]"
+              :title="p.desc || p.title"
+              @click="playProgram(p)"
+            >
+              <div class="flex items-center gap-2 text-[11px]">
+                <span class="shrink-0 font-mono text-white/55">
+                  {{ programClock(p.start) }}–{{ programClock(p.stop) }}
+                </span>
+                <span class="min-w-0 flex-1 truncate text-xs">{{ p.title }}</span>
+                <span v-if="programIsNow(p)" class="shrink-0 rounded bg-accent px-1 text-[9px] text-on-accent">直播中</span>
+                <span v-else-if="programIsPast(p) && programCatchupUrl(p)" class="shrink-0 rounded bg-white/15 px-1 text-[9px] text-white/75">回看</span>
+                <span v-else-if="programIsPast(p)" class="shrink-0 text-[9px] text-white/35">已结束</span>
+              </div>
+              <div v-if="p.desc" class="mt-0.5 line-clamp-2 pl-[5.4rem] text-[10px] leading-snug text-white/45">
+                {{ p.desc }}
+              </div>
+            </div>
+            <div v-if="!currentEpgPrograms.length" class="py-8 text-center text-xs text-white/45">
+              这个台暂时没有节目单数据
+            </div>
+          </div>
         </div>
       </div>
     </Teleport>
@@ -4503,6 +5025,12 @@ onBeforeUnmount(() => {
     0 0 12px 2px var(--color-accent, #03dac5);
 }
 
+.guide-search:empty::before {
+  content: attr(data-placeholder);
+  color: rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+
 /*
  * 「分类-台」面板的拖拽条（2026-11-12）。
  *
@@ -4556,3 +5084,4 @@ onBeforeUnmount(() => {
   scroll-padding-block: 16px;
 }
 </style>
+
