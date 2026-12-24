@@ -97,6 +97,8 @@ import {
   fetchPendingSites,
   getLastConfigImport,
   importConfig,
+  importLives,
+  previewTvboxLives,
   probeConfigDepot,
   refreshSource,
   removeConfigSite,
@@ -117,6 +119,7 @@ import {
   type EgressTarget,
   type ImportConflict,
   type ImportMode,
+  type LiveImportSource,
   type LiveSource,
   type PendingSite,
   type SourceUpdateResult,
@@ -3826,6 +3829,106 @@ const liveMsg = ref('')
 const liveName = ref('')
 const liveUrlInput = ref('')
 
+/** TVBox JSON / 源包配置里的 lives[] 导入 */
+const liveImportUrl = ref('')
+const liveImportBusy = ref(false)
+const liveImportMsg = ref('')
+const liveImportRepos = ref<Array<{ name: string; url: string }>>([])
+const liveImportSources = ref<LiveImportSource[]>([])
+const liveImportSelected = ref<string[]>([])
+
+async function readLiveImport(urlOverride?: string) {
+  const url = (urlOverride ?? liveImportUrl.value).trim()
+  if (!/^https?:\/\//i.test(url)) {
+    liveImportMsg.value = '请填 http(s) 开头的 TVBox 配置或源包配置地址'
+    return
+  }
+  liveImportUrl.value = url
+  liveImportBusy.value = true
+  liveImportMsg.value = ''
+  liveImportRepos.value = []
+  liveImportSources.value = []
+  liveImportSelected.value = []
+  try {
+    const r = await previewTvboxLives({ url })
+    if (!r.ok) {
+      liveImportMsg.value = r.msg || '读取直播源失败'
+      return
+    }
+    if (r.multi && r.repos?.length) {
+      liveImportRepos.value = r.repos
+      liveImportMsg.value = `这是多仓索引，共 ${r.repos.length} 个仓，先选一个仓读取直播源`
+      return
+    }
+    const list = (r.sources || []).filter((s) => !!s.url)
+    liveImportSources.value = list
+    liveImportSelected.value = list.filter((s) => s.supported !== false).map((s) => s.url)
+    liveImportMsg.value = list.length
+      ? `读取到 ${list.length} 条直播源，勾选后导入（不覆盖已有直播源）`
+      : '配置里没有可导入的直播源'
+  } catch (e: any) {
+    liveImportMsg.value = e?.message || '读取直播源失败'
+  } finally {
+    liveImportBusy.value = false
+  }
+}
+
+function toggleAllLiveImport() {
+  const supported = liveImportSources.value.filter((s) => s.supported !== false).map((s) => s.url)
+  liveImportSelected.value =
+    liveImportSelected.value.length === supported.length ? [] : supported
+}
+
+async function confirmLiveImport() {
+  const picked = liveImportSources.value.filter((s) => liveImportSelected.value.includes(s.url))
+  if (!picked.length) {
+    liveImportMsg.value = '先勾选要导入的直播源'
+    return
+  }
+  liveImportBusy.value = true
+  liveImportMsg.value = ''
+  try {
+    const r = await importLives(
+      picked.map((s) => ({
+        name: s.name,
+        url: s.url,
+        type: s.type,
+        ua: s.ua,
+        timeout: s.timeout,
+        playerType: s.playerType,
+        epg: s.epg,
+      })),
+    )
+    if (!r.ok) {
+      liveImportMsg.value = r.msg || '导入失败'
+      return
+    }
+    await refreshLives()
+    notifyLivesChanged()
+    liveImportMsg.value = `已导入：新增 ${r.added || 0} 条，更新 ${r.updated || 0} 条`
+      + (r.skipped ? `，跳过 ${r.skipped} 条` : '')
+    liveImportSources.value = []
+    liveImportSelected.value = []
+  } catch (e: any) {
+    liveImportMsg.value = e?.message || '导入失败'
+  } finally {
+    liveImportBusy.value = false
+  }
+}
+
+/** 从「读取配置」预览卡跳转到直播源导入：把当前源包配置地址带过去并读取 */
+async function importLivesFromConfigPreview() {
+  const target =
+    (cfgPreview.value?.packUrl || '').trim() ||
+    (cfgPreview.value?.url || '').trim() ||
+    cfgUrl.value.trim()
+  if (!target) return
+  liveImportUrl.value = target
+  await nextTick()
+  document.querySelector('[data-sec="live"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  await readLiveImport(target)
+}
+
 /** 正在编辑的源 url（空 = 没有在编辑） */
 const liveEditing = ref('')
 const liveEditName = ref('')
@@ -5011,7 +5114,7 @@ async function saveEditLive(oldUrl: string) {
 async function testLive(url: string) {
   liveTestBusy.value = url
   try {
-    const r = await fetchLivePlaylist(url)
+    const r = await fetchLivePlaylist(url, { status: /\/live(?:\.m3u8?)?(?:\?|$)/i.test(url) })
     if (r.ok) {
       let days: number | null = null
       if (r.updated) {
@@ -5019,10 +5122,17 @@ async function testLive(url: string) {
         if (Number.isFinite(t)) days = Math.floor((Date.now() - t) / 86400_000)
       }
       const stale = days != null && days >= 7
+      const h = r.sourceHealth
+      const healthTxt =
+        h && typeof h.total === 'number' && h.total > 0
+          ? ` · 验活 ${h.alive ?? 0}/${h.total} 台可播` +
+            (h.nodes?.length ? `（${h.nodes.join(' + ')}）` : '')
+          : ''
       liveTestMsg.value = {
         ...liveTestMsg.value,
         [url]:
           `可用 · ${r.channels || 0} 个台` +
+          healthTxt +
           (days != null ? ` · ${days <= 0 ? '今天更新' : days + ' 天前更新'}` : '') +
           (stale ? '（已停更，考虑换源）' : ''),
       }
@@ -9771,6 +9881,17 @@ onBeforeUnmount(() => {
           来自仓：<span class="text-ink-2">{{ pendingRepoName }}</span>
           <span class="ml-1 opacity-70">（索引里的一个仓；索引地址不变，随时可切回）</span>
         </p>
+        <div
+          v-if="cfgPreview.packLives || cfgPreview.packUrl"
+          class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]"
+        >
+          <span class="text-ink-3">
+            该源包带 {{ cfgPreview.packLives || 0 }} 条直播源（本地列表为空时会自动补；已有源不覆盖）
+          </span>
+          <button class="set-btn set-btn--ghost" @click="importLivesFromConfigPreview">
+            查看/导入直播源
+          </button>
+        </div>
         <!-- 站点实现包（jar）/ 站点构成：并入是否安全、还缺什么运行时，先摊开说 -->
         <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
           <template v-if="cfgPreview.importedSpider">
@@ -10773,6 +10894,78 @@ onBeforeUnmount(() => {
         >
           {{ liveBusy === 'add' ? '校验中…' : '添加' }}
         </button>
+      </div>
+      <!-- TVBox JSON / 源包配置里的 lives[]：读取 → 勾选 → 合并进本地直播源 -->
+      <div class="mt-3 rounded-md border border-line bg-field/60 p-2.5" data-live-import>
+        <div class="text-xs font-medium text-ink-2">从 TVBox / 源包导入直播源</div>
+        <p class="mt-0.5 text-[11px] leading-relaxed text-ink-3">
+          粘贴 tvbox.json 或源包配置地址，读取里面的 lives 列表；勾选后合并进已有直播源，不覆盖站点配置。
+        </p>
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            v-model="liveImportUrl"
+            placeholder="https://example.com/tvbox.json 或 源包 config.all.json 地址"
+            class="min-w-[16rem] flex-1 rounded-md border border-line bg-card px-2.5 py-1.5 font-mono text-xs text-ink outline-none transition focus:border-accent"
+            @keyup.enter="readLiveImport()"
+          />
+          <button
+            class="set-btn shrink-0"
+            :disabled="liveImportBusy"
+            @click="readLiveImport()"
+          >
+            {{ liveImportBusy ? '读取中…' : '读取直播源' }}
+          </button>
+        </div>
+        <p v-if="liveImportMsg" class="mt-1.5 text-[11px] leading-relaxed text-ink-3">{{ liveImportMsg }}</p>
+        <div v-if="liveImportRepos.length" class="mt-2 flex flex-wrap gap-1.5">
+          <button
+            v-for="repo in liveImportRepos"
+            :key="repo.url"
+            class="set-chip"
+            :disabled="liveImportBusy"
+            :title="repo.url"
+            @click="readLiveImport(repo.url)"
+          >
+            {{ repo.name }}
+          </button>
+        </div>
+        <div v-if="liveImportSources.length" class="mt-2 space-y-1">
+          <div
+            v-for="s in liveImportSources"
+            :key="s.url"
+            class="flex items-start gap-2 rounded bg-card px-2 py-1.5 text-[11px]"
+            :class="s.supported === false ? 'opacity-55' : ''"
+          >
+            <input
+              v-model="liveImportSelected"
+              type="checkbox"
+              class="mt-0.5 shrink-0 accent-accent"
+              :value="s.url"
+              :disabled="s.supported === false"
+            />
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="truncate text-ink-2">{{ s.name || s.url }}</span>
+                <span v-if="s.ua" class="rounded bg-field px-1 text-[10px] text-ink-3">UA</span>
+                <span v-if="s.epg" class="rounded bg-field px-1 text-[10px] text-ink-3">EPG</span>
+                <span v-if="s.supported === false" class="rounded bg-warn/15 px-1 text-[10px] text-warn">
+                  {{ s.reason || '暂不支持' }}
+                </span>
+              </div>
+              <div class="truncate font-mono text-[10px] text-ink-3">{{ s.url }}</div>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <button class="set-btn set-btn--ghost" @click="toggleAllLiveImport">全选/取消</button>
+            <button
+              class="set-btn set-btn--primary"
+              :disabled="liveImportBusy || !liveImportSelected.length"
+              @click="confirmLiveImport"
+            >
+              {{ liveImportBusy ? '导入中…' : `导入所选（${liveImportSelected.length}）` }}
+            </button>
+          </div>
+        </div>
       </div>
       <!-- iptv-org 国家快捷添加：国家码不好记（英国是 uk 不是 gb），点一下就加 -->
       <!--
