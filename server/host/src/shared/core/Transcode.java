@@ -1183,6 +1183,9 @@ public final class Transcode {
         String colorTransfer = "";
         /** 音频声道数（2 / 6 / 8…）。 */
         int channels;
+        /** 源里是否真的有视频轨 / 音频轨（区分"源没音轨"和"音轨解不了"）。 */
+        boolean hasVideo;
+        boolean hasAudio;
         /** 源码率（bps，format 级）。探不到 = 0（HLS 常见），修复码率改按高度给。 */
         long bitRate;
         String detail = "";
@@ -1474,6 +1477,8 @@ public final class Transcode {
                 .put("bitDepth", cached.bitDepth)
                 .put("colorTransfer", cached.colorTransfer == null ? "" : cached.colorTransfer)
                 .put("channels", cached.channels)
+                .put("hasVideo", cached.hasVideo)
+                .put("hasAudio", cached.hasAudio)
                 .put("width", cached.width)
                 .put("height", cached.height)
                 .put("duration", (long) Math.round(cached.duration));
@@ -1562,6 +1567,8 @@ public final class Transcode {
             p.vcodec = vcodec;
             p.pixFmt = pixFmt;
             p.acodec = acodec;
+            p.hasVideo = vcodec != null && !vcodec.isEmpty() && w > 0 && h > 0;
+            p.hasAudio = acodec != null && !acodec.isEmpty();
             p.bitRate = srcBitRate;
             /*
              * copy 只对 8-bit 4:2:0 成立（2026-11-23 片库 10-bit 实报）：

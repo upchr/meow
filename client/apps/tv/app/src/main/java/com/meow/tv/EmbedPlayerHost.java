@@ -15,6 +15,7 @@ import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.dash.DashMediaSource;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
@@ -255,7 +256,7 @@ public class EmbedPlayerHost extends FrameLayout {
                 .build();
     }
 
-    /** 按扩展名选 MediaSource：m3u8 走 HLS，其余渐进式（mp4 等）。 */
+    /** 按地址选 MediaSource：mpd 走 DASH，m3u8 走 HLS，其余渐进式（mp4 等）。 */
     private MediaSource buildSource(String url, Map<String, String> headers) {
         Map<String, String> req = new HashMap<>(headers);
         req.remove("User-Agent");
@@ -269,8 +270,15 @@ public class EmbedPlayerHost extends FrameLayout {
                 .setDefaultRequestProperties(req);
         DefaultDataSource.Factory factory = new DefaultDataSource.Factory(getContext(), httpFactory);
         String lower = url.toLowerCase();
+        boolean isHls = lower.contains(".m3u8") || lower.startsWith("hls");
+        boolean isDash = lower.contains(".mpd") || lower.contains("%2empd")
+                || lower.contains("type=mpd") || lower.contains("dash+xml")
+                || lower.contains("dash%2bxml");
         MediaItem item = MediaItem.fromUri(url);
-        return lower.contains(".m3u8")
+        if (isDash) {
+            return new DashMediaSource.Factory(factory).createMediaSource(item);
+        }
+        return isHls
                 ? new HlsMediaSource.Factory(factory).createMediaSource(item)
                 : new ProgressiveMediaSource.Factory(factory).createMediaSource(item);
     }

@@ -165,6 +165,7 @@ dependencies {
     // 免得离线环境拉不到（镜像见根 build.gradle 的 pluginManagement）。
     implementation 'androidx.media3:media3-exoplayer:1.4.1'
     implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
     implementation 'androidx.media3:media3-ui:1.4.1'
     implementation 'androidx.media3:media3-datasource-okhttp:1.4.1'
     // 播放地址与弹幕要带 Referer/UA，用 OkHttp 做 data source 才能自定义请求头。

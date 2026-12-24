@@ -285,19 +285,27 @@ const props = withDefaults(defineProps<{
    */
   dmBlockWords?: string
   /**
-   * 直连源允许做「音频零解码」检测并在命中时 emit no-audio。
+   * 原生渐进源允许做「音频零解码」检测并在命中时 emit no-audio。
    *
-   * <p>只给片库直连开：点播走 hls.js（MSE），音频是 AAC；片库 mkv 在
-   * Android 上先直连，AC3/DTS 音轨会"有画面没声音"（2026-11-21 实报）。
-   * 父组件收到 no-audio 后落转码兜底（见 PlayView.onNoAudio）。
+   * <p>HLS/DASH 走 MSE，音频由后端/站点产出 AAC，内部会直接跳过；直连源
+   * （片库或在线渐进 MP4/MKV）遇到 AC3/DTS 会"有画面没声音"，父组件收到
+   * no-audio 后按端走转码/换线兜底（见 PlayView.onNoAudio）。
    */
   noAudioFallback?: boolean
   /**
-   * 直连源允许做「有音无画」检测并 emit no-video。
+   * 是否允许为无声检测给媒体加 crossorigin=anonymous（走 WebAudio 采样需要）。
+   *
+   * <p>片库流、同源地址和后端代理响应带 ACAO，可以安全加；第三方跨源直链
+   * 多数没有 CORS 头，贸然加会让本来能播的直链直接加载失败。跨源直链仍可
+   * 依赖 `webkitAudioDecodedByteCount`，没有该计数器的内核则安全跳过检测。
+   */
+  noAudioCors?: boolean
+  /**
+   * 原生渐进源允许做「有音无画」检测并 emit no-video。
    *
    * <p>Android WebView 老内核（如投影仪 Chrome 66）不支持 HEVC 视频轨时，
    * `<video>` 会把 AAC 音轨正常播出来、但 videoWidth/Height 恒 0，画面全黑
-   * 且不报 MediaError。父组件据此给出原生播放出口。
+   * 且不报 MediaError。HLS/DASH 内部跳过；父组件按端给原生/转码/换线出口。
    */
   noVideoFallback?: boolean
   /**
@@ -312,7 +320,7 @@ const props = withDefaults(defineProps<{
 }>(),
   // ★ autoPlay 必须显式给 true：Boolean prop 的类型默认值是 false，
   //   不写这一行的话 `props.autoPlay !== false` 永远不成立（实测踩过）。
-  { autoPlay: true, mutedFallback: false },
+  { autoPlay: true, mutedFallback: false, noAudioCors: true },
 )
 
 const emit = defineEmits<{
@@ -1745,7 +1753,9 @@ function clearNoAudioWatch() {
 function applyNoAudioCrossOrigin() {
   const v = video.value
   if (!v) return
-  if (props.noAudioFallback && !hls.value && !dash.value) {
+  const raw = String(props.src || '')
+  const adaptiveUrl = /\.m3u8(?:[?#]|$)|\.mpd(?:[?#]|$)|[?&]type=(?:mpd|m3u8)(?:&|$)|dash\+xml/i.test(raw)
+  if (props.noAudioFallback && props.noAudioCors !== false && !adaptiveUrl && !hls.value && !dash.value) {
     if (v.crossOrigin !== 'anonymous') v.crossOrigin = 'anonymous'
   } else if (v.crossOrigin) {
     v.crossOrigin = null
@@ -1887,8 +1897,14 @@ function armNoAudioWatch() {
     if (!v || !props.noAudioFallback || noAudioFired) return
     const audio = (v as unknown as { webkitAudioDecodedByteCount?: number })
       .webkitAudioDecodedByteCount
-    // 计数器缺席（部分 Android WebView）→ 换 WebAudio 通道（判据②）
+    // 计数器缺席（部分 Android WebView）→ 换 WebAudio 通道（判据②）。
+    // 第三方跨源直链没有 ACAO 时不能加 crossorigin，也不能用 WebAudio 采样
+    // （跨源污染会让 analyser 恒为 0，误判成“无声”）；安全退化不判。
     if (typeof audio !== 'number') {
+      if (props.noAudioCors === false) {
+        noAudioFired = true
+        return
+      }
       armWebAudioProbe()
       return
     }

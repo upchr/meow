@@ -24,6 +24,7 @@ import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.dash.DashMediaSource;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
@@ -503,7 +504,7 @@ public class NativePlayerActivity extends Activity {
                 .build();
     }
 
-    /** 按扩展名选 MediaSource：m3u8 走 HLS，其余按渐进式（mp4 等）。 */
+    /** 按地址选 MediaSource：mpd 走 DASH，m3u8 走 HLS，其余按渐进式（mp4 等）。 */
     private MediaSource buildSource(String url, Map<String, String> headers) {
         // 自定义头一次性传：OkHttpDataSource.Factory 只接受 Map，
         // 没有逐个 set 的接口（1.4.1 的 API，试过 setDefaultRequestProperty 会编译失败）
@@ -519,7 +520,13 @@ public class NativePlayerActivity extends Activity {
         DefaultDataSource.Factory factory = new DefaultDataSource.Factory(this, httpFactory);
         String lower = url.toLowerCase();
         boolean isHls = lower.contains(".m3u8") || lower.startsWith("hls");
+        boolean isDash = lower.contains(".mpd") || lower.contains("%2empd")
+                || lower.contains("type=mpd") || lower.contains("dash+xml")
+                || lower.contains("dash%2bxml");
         MediaItem item = MediaItem.fromUri(url);
+        if (isDash) {
+            return new DashMediaSource.Factory(factory).createMediaSource(item);
+        }
         return isHls
                 ? new HlsMediaSource.Factory(factory).createMediaSource(item)
                 : new ProgressiveMediaSource.Factory(factory).createMediaSource(item);
