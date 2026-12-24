@@ -270,8 +270,10 @@ const props = withDefaults(defineProps<{
    * 从毫秒换算好）。手动画的标记优先于它，它又优先于设置页的全局默认值。
    */
   spiderIntro?: number
+  /** 片头开始秒数（B 站 PGC 官方 op 有冷开场，如 start=49）；0/缺省 = 从头 */
+  spiderIntroStart?: number
   spiderOutroAt?: number
-  /** 源站外挂字幕；浏览器只吃 WebVTT，SRT 由组件里转换一次 */
+    /** 源站外挂字幕；浏览器只吃 WebVTT，SRT 由组件里转换一次 */
   subs?: SubTrack[]
   /** 源站给的中插广告区间（秒）；仅在 prefs.skipMiddle 打开时才生效 */
   middles?: MiddleSegment[]
@@ -347,7 +349,7 @@ const emit = defineEmits<{
   (e: 'nativePlay'): void
   /** 切集：传目标集的下标 */
   (e: 'switch', index: number): void
-  /** 真正开始出画面（含 MSE/DASH 初始化完成后）：父组件用它兜底续播位置 */
+    /** 真正开始出画面（含 MSE/DASH 初始化完成后）：父组件用它兜底续播位置 */
   (e: 'media-playing', pos: number): void
   /**
    * 播放进度。`final` 表示这是关键节点（暂停/切集/卸载），
@@ -1448,6 +1450,11 @@ watch(() => [props.site, props.vodId] as const, reloadMarks, { immediate: true }
 const skipIntro = computed(
   () => marks.value.intro || props.spiderIntro || prefs.value.skipIntro || 0,
 )
+/** 片头开始秒数：手动标记/全局默认从 0 开始，只有源站 skips 带 start（B 站 PGC） */
+const skipIntroStart = computed(() => {
+  if (marks.value.intro || prefs.value.skipIntro) return 0
+  return props.spiderIntro ? Math.max(0, Number(props.spiderIntroStart) || 0) : 0
+})
 const outroAt = computed(() => {
   if (marks.value.outro > 0 && duration.value > 0) return duration.value - marks.value.outro
   if ((props.spiderOutroAt || 0) > 0) return props.spiderOutroAt as number
@@ -1457,7 +1464,11 @@ const outroAt = computed(() => {
 
 /** 在片头区间内 */
 const inIntro = computed(
-  () => posReady.value && skipIntro.value > 0 && currentTime.value < skipIntro.value,
+  () =>
+    posReady.value &&
+    skipIntro.value > 0 &&
+    currentTime.value >= skipIntroStart.value &&
+    currentTime.value < skipIntro.value,
 )
 /** 进入片尾区间 */
 const inOutro = computed(() => outroAt.value > 0 && currentTime.value >= outroAt.value)
@@ -1790,6 +1801,7 @@ watch(playing, (p) => {
     if (inOutro.value && !outroDismissed.value) startSkipCountdown('outro')
   }
 })
+
 
 function skipIntroNow() {
   /*
@@ -7584,6 +7596,12 @@ function toggleBiliDmPref(key: 'biliDmSubtitleGuard' | 'biliDmHideColored' | 'bi
     applyDmList(dmRawList, dmTotal.value, { keepActive: true })
   }
 }
+function setBiliDmMinWeight(lv: number) {
+  const n = Math.max(0, Math.min(10, Math.round(Number(lv) || 0)))
+  if (Number(prefs.value.biliDmMinWeight) === n) return
+  patchDmOptions({ biliDmMinWeight: n })
+  if (dmRawList.length) applyDmList(dmRawList, dmTotal.value, { keepActive: true })
+}
 
 async function runDmSearch() {
   // 按钮不再 disabled（禁用会让焦点环被 tv-nav 搬走），这里防重入
@@ -8899,10 +8917,12 @@ function filterDmTypes(list: Danmu[]): Danmu[] {
 function filterBiliDmExtras(list: Danmu[]): Danmu[] {
   if (!props.biliPlay) return list
   const p = prefs.value
-  if (!p.biliDmHideColored && !p.biliDmHideLong) return list
+  const minW = Math.max(0, Math.min(10, Number(p.biliDmMinWeight) || 0))
+  if (!p.biliDmHideColored && !p.biliDmHideLong && minW <= 0) return list
   return list.filter((x) => {
     if (p.biliDmHideColored && String(x.color || '').toLowerCase() !== '#ffffff') return false
     if (p.biliDmHideLong && String(x.text || '').length > 30) return false
+    if (minW > 0 && Number(x.weight || 0) < minW) return false
     return true
   })
 }
@@ -11924,7 +11944,7 @@ defineExpose({
       :class="showCtrl ? 'opacity-100' : 'pointer-events-none invisible opacity-0'"
       data-ctrl-root
     >
-      <!-- 进度条：悬停显示时间，按下拖动只改视觉，松手才 seek -->
+            <!-- 进度条：悬停显示时间，按下拖动只改视觉，松手才 seek -->
       <div
         class="group/bar relative mb-1.5 cursor-pointer pb-2 pt-5"
         @pointerdown="onBarDown"
@@ -12991,6 +13011,30 @@ defineExpose({
             <span class="min-w-0 flex-1">屏蔽长弹幕 <span class="text-[10px] text-ink-3">超过 30 字</span></span>
             <span>{{ prefs.biliDmHideLong ? '开' : '关' }}</span>
           </button>
+          <div class="px-1 pt-1">
+            <div class="mb-1 flex items-center justify-between text-[10px] text-ink-3">
+              <span>屏蔽等级 <span class="text-ink-3">B 站弹幕权重</span></span>
+              <span>{{ prefs.biliDmMinWeight > 0 ? `≥ ${prefs.biliDmMinWeight}` : '全部' }}</span>
+            </div>
+            <div class="grid grid-cols-5 gap-1">
+              <button
+                v-for="lv in [0, 3, 5, 7, 9]"
+                :key="lv"
+                type="button"
+                data-bili-dm-weight
+                class="rounded-md py-1.5 text-[11px] transition"
+                :class="
+                  Number(prefs.biliDmMinWeight) === lv
+                    ? 'bg-player/25 font-medium text-player'
+                    : 'bg-white/8 text-ink-2 hover:bg-white/14'
+                "
+                :aria-pressed="Number(prefs.biliDmMinWeight) === lv"
+                @click="setBiliDmMinWeight(lv)"
+              >
+                {{ lv === 0 ? '全部' : `≥${lv}` }}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

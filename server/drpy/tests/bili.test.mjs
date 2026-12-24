@@ -354,6 +354,8 @@ test('字幕：B 站 JSON 转 WebVTT，play 返回 /api/bili/subtitle 字幕轨'
             { type: 2, from: 0, to: 5, content: '章节' },
             { type: 1, from: 10, to: 25, content: '高能看点' },
             { type: 1, from: 30, to: 30, content: '无效' },
+            { type: 3, from: 0, to: 90, content: '片头' },
+            { type: 3, from: 1300, to: 1400, content: '片尾' },
           ],
         } } }
       }
@@ -370,6 +372,10 @@ test('字幕：B 站 JSON 转 WebVTT，play 返回 /api/bili/subtitle 字幕轨'
   assert.equal(pl.subs[0].format, 'vtt')
   // 官方高能看点：只保留 type=1 且 from<to 的区间
   assert.deepEqual(pl.highlights, [{ from: 10, to: 25, content: '高能看点' }])
+  assert.deepEqual(pl.skips, [
+    { type: 'opening', start: 0, end: 90000 },
+    { type: 'ending', start: 1300000, end: 1400000 },
+  ])
   assert.deepEqual(pl.energy, { stepSec: 2, values: [0, 100, 50] })
   assert.equal(pl.codec, 'auto')
   assert.deepEqual(pl.qualities[0].codecs, ['avc'])
@@ -404,6 +410,54 @@ test('PGC 详情追加预告/PV 线路（$$$ 分段）', () => {
   const d = client.detail('ss9')
   assert.equal(d.list[0].vod_play_from, 'B站番剧$$$PV＆其他')
   assert.equal(d.list[0].vod_play_url, '1 第一话$bili:pgc:101:201:BV1ep$$$PV$bili:pgc:102:202:BV1pv')
+})
+
+test('PGC 官方片头片尾（season skip）与相关推荐（同系列 seasons）', () => {
+  let seasonCalls = 0
+  const client = apiMod.createClient({
+    readCookie: () => '',
+    readConfig: () => ({ quality: 'auto', commentsSort: 1 }),
+    request: (url) => {
+      if (url.includes('/x/web-interface/nav')) {
+        return { status: 200, json: { code: 0, data: { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png' } } } }
+      }
+      if (url.includes('/pgc/view/web/season')) {
+        seasonCalls++
+        return {
+          status: 200,
+          json: {
+            code: 0,
+            result: {
+              season_id: 9, title: '番剧', cover: 'https://i0.hdslb.com/c.jpg', type: 1,
+              episodes: [{
+                ep_id: 101, cid: 201, bvid: 'BV1ep', title: '1', long_title: '第一话', aid: 301,
+                skip: { op: { start: 49, end: 138 }, ed: { start: 1255, end: 1284 } },
+              }],
+              seasons: [
+                { season_id: 9, season_title: '本季', cover: 'https://i0.hdslb.com/a.jpg' },
+                { season_id: 10, season_title: '第二季', cover: 'https://i0.hdslb.com/b.jpg', new_ep: { index_show: '全12话' } },
+              ],
+            },
+          },
+        }
+      }
+      if (url.includes('/pgc/player/web/v2/playurl')) {
+        return { status: 200, json: { code: 0, result: { video_info: { dash: DASH, duration: 1400 } } } }
+      }
+      if (url.includes('/x/player/wbi/v2')) return { status: 200, json: { code: 0, data: { view_points: [] } } }
+      return { status: 200, json: { code: -404 } }
+    },
+  })
+  const pl = client.play('bili:pgc:101:201:BV1ep')
+  assert.deepEqual(pl.skips, [
+    { type: 'opening', start: 49000, end: 138000 },
+    { type: 'ending', start: 1255000, end: 1284000 },
+  ])
+  assert.ok(seasonCalls >= 1)
+  const rel = client.related('ss9')
+  assert.equal(rel.list.length, 1)
+  assert.equal(rel.list[0].vod_id, 'ss10')
+  assert.equal(rel.list[0].vod_name, '第二季')
 })
 
 test('登录态历史/动态/稍后再看分类可解析并映射为视频条目', () => {

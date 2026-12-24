@@ -135,6 +135,10 @@ export interface Prefs {
   biliDmHideColored: boolean
   /** B 站弹幕增强：屏蔽超过 30 字的长弹幕 */
   biliDmHideLong: boolean
+  /** B 站弹幕增强：按 B 站权重（XML p 第 9 项，0-10）过滤；0=不过滤 */
+  biliDmMinWeight: number
+  /** B 站官方片头片尾：是否接收 B 站返回的 skips（PGC season skip / view_points） */
+  biliOfficialSkip: boolean
   /**
    * 时间轴弹幕密度带：
    *  - bar：进度条上方独立峰谷图（B 站高能条同款，默认）
@@ -446,6 +450,8 @@ export const DEFAULTS: Prefs = {
   biliDmSubtitleGuard: false,
   biliDmHideColored: false,
   biliDmHideLong: false,
+  biliDmMinWeight: 0,
+  biliOfficialSkip: true,
   danmakuHeat: 'bar',
   videoFit: 'contain',
   autoNextMode: 'countdown',
@@ -677,6 +683,10 @@ export function getPrefs(): Prefs {
   const migratedSearchThreads = migrateSearchThreadsDefault(out)
   if (migratedSearchThreads) searchThreadsDefaultMigrated = true
   if (!['bar', 'inline', 'off'].includes(out.danmakuHeat)) out.danmakuHeat = 'bar'
+  {
+    const w = Number(out.biliDmMinWeight)
+    out.biliDmMinWeight = Number.isFinite(w) ? Math.max(0, Math.min(10, Math.round(w))) : 0
+  }
   {
     const rawTypes = raw.danmakuTypes === undefined ? 'scroll,top,bottom' : String(raw.danmakuTypes || '')
     const valid = rawTypes

@@ -463,6 +463,7 @@ function createClient(overrides) {
   const SUBTITLE_CACHE_TTL = 30 * 60 * 1000
   const SUBTITLE_CACHE_MAX = 24
   const playerInfoCache = new Map()
+const pgcSkipCache = new Map()
 const pbpCache = new Map()
 
   function hasLoginCookie() {
@@ -1686,6 +1687,54 @@ const pbpCache = new Map()
     return { list: [vod] }
   }
 
+  /** 官方 PGC 单集片头片尾：season episodes[].skip.op/ed（秒）→ skips（毫秒）。 */
+  function pgcEpisodeSkips(ep) {
+    const s = ep && ep.skip
+    if (!s || typeof s !== 'object') return []
+    const out = []
+    const op = s.op || null
+    const ed = s.ed || null
+    if (op) {
+      const a = Number(op.start)
+      const b = Number(op.end)
+      if (Number.isFinite(a) && Number.isFinite(b) && a >= 0 && b > a) {
+        out.push({ type: 'opening', start: Math.round(a * 1000), end: Math.round(b * 1000) })
+      }
+    }
+    if (ed) {
+      const a = Number(ed.start)
+      const b = Number(ed.end)
+      if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > a) {
+        out.push({ type: 'ending', start: Math.round(a * 1000), end: Math.round(b * 1000) })
+      }
+    }
+    return out
+  }
+  function cachePgcSeasonSkips(x) {
+    const eps = Array.isArray(x && x.episodes) ? x.episodes : []
+    const now = Date.now()
+    for (const ep of eps) {
+      if (!ep || !ep.ep_id) continue
+      pgcSkipCache.set(String(ep.ep_id), { at: now, list: pgcEpisodeSkips(ep) })
+    }
+  }
+  function fetchPgcSkips(ep) {
+    const key = String(ep || '').replace(/[^\d]/g, '')
+    if (!key) return []
+    const hit = pgcSkipCache.get(key)
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) {
+      return hit.list.map((s) => Object.assign({}, s))
+    }
+    try {
+      const j = requestApi('/pgc/view/web/season', { ep_id: key }, { timeout: 2800 })
+      cachePgcSeasonSkips(j.result || j.data || {})
+    } catch (_) {
+      /* 拿不到官方片头片尾不影响播放 */
+    }
+    const fresh = pgcSkipCache.get(key)
+    return fresh ? fresh.list.map((s) => Object.assign({}, s)) : []
+  }
+
   function pgcDetail(id) {
     const s = String(id || '').trim()
     const params = {}
@@ -1697,6 +1746,7 @@ const pbpCache = new Map()
     const x = j.result || j.data || {}
     if (!x.season_id) throw new BiliError(-404, 'B 站番剧/影视不存在或已失效')
     const episodes = Array.isArray(x.episodes) ? x.episodes : []
+    cachePgcSeasonSkips(x)
     const firstAidEp = episodes.find((e) => e && e.aid)
     if (firstAidEp) pgcAidCache.set(String(x.season_id), String(firstAidEp.aid))
     const rows = []
@@ -1772,9 +1822,34 @@ const pbpCache = new Map()
     return ugcDetail(raw)
   }
 
-  /** 相关推荐（UGC 视频）：详情页评论区下方展示，最多 12 条。 */
+  /** 相关推荐：UGC 走 archive/related；PGC（ss/ep）返回官方 season.seasons 同系列其他季。 */
   function related(id) {
     const raw = String(id || '').trim()
+    if (/^(?:ss|ep)\d+$/i.test(raw)) {
+      const params = {}
+      if (/^ep/i.test(raw)) params.ep_id = raw.replace(/^ep/i, '')
+      else params.season_id = raw.replace(/^ss/i, '')
+      const j = requestApi('/pgc/view/web/season', params, { timeout: 4500 })
+      const x = j.result || j.data || {}
+      const cur = Number(x.season_id) || 0
+      const seasons = Array.isArray(x.seasons) ? x.seasons : []
+      const list = []
+      for (const s of seasons) {
+        if (!s || typeof s !== 'object') continue
+        const sid = Number(s.season_id) || 0
+        if (!sid || sid === cur) continue
+        const v = normalizeVod({
+          vod_id: 'ss' + sid,
+          vod_name: cleanText(String(s.season_title || s.title || '').trim()) || ('ss' + sid),
+          vod_pic: s.cover || '',
+          vod_remarks: (s.new_ep && s.new_ep.index_show) || s.badge || '',
+          vod_score: s.rating && s.rating.score ? String(s.rating.score) : '',
+        })
+        list.push(v)
+        if (list.length >= 12) break
+      }
+      return { list }
+    }
     if (!/^(?:BV[0-9A-Za-z]+|av\d+|\d+)$/i.test(raw)) return { list: [] }
     const p = resolveUgcParams(raw)
     const j = requestApi('/x/web-interface/archive/related', p, { timeout: 4500 })
@@ -2142,6 +2217,16 @@ const pbpCache = new Map()
     const playInfo = fetchPlayerInfo(p.kind, ep)
     const subs = playInfo.subs
     const pbpEnergy = fetchPbpEnergy(ep)
+    // 官方片头片尾：PGC 走 season episodes[].skip（更全），再补 player view_points type=3
+    let skips = (playInfo.skips || []).map((s) => Object.assign({}, s))
+    if ((ep.kind || p.kind) === 'pgc' && ep.ep) {
+      for (const s of fetchPgcSkips(ep.ep)) {
+        if (!skips.some((x) => x.type === s.type && x.start === s.start && x.end === s.end)) {
+          skips.push(s)
+        }
+      }
+    }
+    const skipField = skips.length ? { skips } : {}
     if (entry.dash) {
       const vids = []
       const seen = new Set()
@@ -2184,7 +2269,7 @@ const pbpCache = new Map()
         qualities,
         danmaku: danmakuPath(ep),
         ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
-      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {})
+      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {}, skipField)
     }
     if (entry.durl && (entry.durl.url || entry.durl.backup_url)) {
       const target = entry.durl.url || (Array.isArray(entry.durl.backup_url) ? entry.durl.backup_url[0] : '')
@@ -2199,7 +2284,7 @@ const pbpCache = new Map()
         qualities: [{ name: '默认画质', url }],
         danmaku: danmakuPath(ep),
         ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
-      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {})
+      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {}, skipField)
     }
     throw new Error('B 站 playurl 没有返回可播放流（可能是大会员/地区/风控限制）')
   }
@@ -2211,11 +2296,15 @@ const pbpCache = new Map()
    * 高能看点只用于 B 站播放页进度条，避免再为进度条单独打一次接口。
    */
   function fetchPlayerInfo(kind, p) {
-    if (!p || !p.cid) return { subs: [], highlights: [] }
+    if (!p || !p.cid) return { subs: [], highlights: [], skips: [] }
     const key = [kind, p.bvid || '', p.cid || '', p.ep || '', p.aid || ''].join('|')
     const hit = playerInfoCache.get(key)
     if (hit && Date.now() - hit.at < 5 * 60 * 1000) {
-      return { subs: hit.subs.slice(), highlights: hit.highlights.map((x) => Object.assign({}, x)) }
+      return {
+        subs: hit.subs.slice(),
+        highlights: hit.highlights.map((x) => Object.assign({}, x)),
+        skips: (hit.skips || []).map((x) => Object.assign({}, x)),
+      }
     }
     const params = { cid: p.cid }
     if (p.bvid) params.bvid = p.bvid
@@ -2223,6 +2312,7 @@ const pbpCache = new Map()
     if (kind === 'pgc' && p.ep) params.ep_id = p.ep
     let list = []
     let highlights = []
+    let skips = []
     try {
       const j = requestApi('/x/player/wbi/v2', params, { wbi: true, timeout: 2800 })
       const data = j.data || {}
@@ -2256,13 +2346,47 @@ const pbpCache = new Map()
       }
       highlights.sort((a, b) => a.from - b.from)
       highlights = highlights.slice(0, 60)
+      // view_points type=3：官方片头片尾（from/to 秒）；字幕/高能同一接口顺带拿
+      const rawP3 = []
+      for (const x of vp) {
+        if (!x || Number(x.type) !== 3) continue
+        const from = Number(x.from)
+        const to = Number(x.to)
+        if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) continue
+        const a = Math.max(0, from)
+        const b = Math.max(0, to)
+        if (b <= a) continue
+        rawP3.push({ from: a, to: b, content: String(x.content || '') })
+      }
+      rawP3.sort((a, b) => a.from - b.from)
+      const seenSkip = new Set()
+      for (let i = 0; i < rawP3.length; i++) {
+        const x = rawP3[i]
+        const text = x.content
+        let type = ''
+        if (/片尾|结尾|尾曲|ending|outro|\bed\b/i.test(text)) type = 'ending'
+        else if (/片头|开头|片头曲|opening|intro|\bop\b/i.test(text)) type = 'opening'
+        else type = i === 0 || rawP3.length === 1 ? 'opening' : 'ending'
+        if (type === 'ending' && x.from <= 0) continue
+        const sig = type + ':' + x.from + ':' + x.to
+        if (seenSkip.has(sig)) continue
+        seenSkip.add(sig)
+        skips.push({ type, start: Math.round(x.from * 1000), end: Math.round(x.to * 1000) })
+      }
+      skips = skips.slice(0, 4)
     } catch (_) {
       list = []
       highlights = []
+      skips = []
     }
-    playerInfoCache.set(key, { at: Date.now(), subs: list.slice(), highlights: highlights.map((x) => Object.assign({}, x)) })
+    playerInfoCache.set(key, {
+      at: Date.now(),
+      subs: list.slice(),
+      highlights: highlights.map((x) => Object.assign({}, x)),
+      skips: skips.map((x) => Object.assign({}, x)),
+    })
     if (playerInfoCache.size > 48) playerInfoCache.delete(playerInfoCache.keys().next().value)
-    return { subs: list.slice(), highlights }
+    return { subs: list.slice(), highlights, skips }
   }
 
   function fetchSubtitles(kind, p) {

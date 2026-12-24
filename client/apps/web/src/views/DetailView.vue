@@ -293,7 +293,7 @@ let relatedLoadedFor = ''
 async function maybeLoadBiliRelated(v: VodItem | null): Promise<void> {
   if (!v || !isBiliSite.value) return
   const vid = String(v.vod_id || '')
-  if (!/^(?:BV[0-9A-Za-z]+|av\d+)$/i.test(vid)) {
+  if (!/^(?:BV[0-9A-Za-z]+|av\d+|ss\d+|ep\d+)$/i.test(vid)) {
     relatedRef.value = []
     relatedLoading.value = false
     relatedError.value = ''

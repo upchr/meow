@@ -34,6 +34,8 @@ export interface Quality {
 }
 
 export interface SkipWindow {
+  /** 片头开始的绝对秒数（B 站 PGC 官方 op 常从冷开场后开始，如 49 秒）；0 表示从头 */
+  openingStart: number
   /** 片头结束的绝对秒数；0 表示没有可用片头段 */
   openingEnd: number
   /** 片尾开始的绝对秒数；0 表示没有可用片尾段 */
@@ -57,8 +59,8 @@ function num(v: unknown): number {
  * 把 `skips` 折成两个绝对秒数。
  *
  * 合法性照抄 Fongmi 的 `SkipSegment.isValid()`：
- * - opening 必须 start>=0 且有 end>start（`start===0` 才是"片头"，
- *   否则那段其实是从中间开始的，跳过它会丢正片内容）；
+ * - opening 必须 start>=0 且有 end>start（B 站 PGC 官方 op 的 start 可能是
+ *   冷开场后的秒数，如 49，所以要保留开始位置，不能一律从 0 跳过）；
  * - ending 允许只给 start（表示直到结尾），start 必须 >0。
  * - middle 是插播广告，默认不跳（跳过中段会打断剧情），
  *   要用户显式打开「跳过中插」才用；这里照样解析出来，开关在播放器侧。
@@ -66,7 +68,7 @@ function num(v: unknown): number {
  * 同类型出现多段时取"最保守"的边界：片头取最晚结束，片尾取最早开始。
  */
 export function skipWindowFrom(skips: SkipSegment[] | undefined | null): SkipWindow {
-  const out: SkipWindow = { openingEnd: 0, endingStart: 0, middles: [] }
+  const out: SkipWindow = { openingStart: 0, openingEnd: 0, endingStart: 0, middles: [] }
   if (!Array.isArray(skips)) return out
   for (const s of skips) {
     if (!s || typeof s !== 'object') continue
@@ -74,9 +76,17 @@ export function skipWindowFrom(skips: SkipSegment[] | undefined | null): SkipWin
     const start = num(s.start)
     const end = s.end === null || s.end === undefined ? NaN : num(s.end)
     if (type === 'opening') {
-      if (!Number.isFinite(start) || start !== 0) continue
+      if (!Number.isFinite(start) || start < 0) continue
       if (!Number.isFinite(end) || end <= start) continue
-      out.openingEnd = Math.max(out.openingEnd, end / 1000)
+      const a = start / 1000
+      const b = end / 1000
+      if (out.openingEnd > 0) {
+        out.openingStart = Math.min(out.openingStart, a)
+        out.openingEnd = Math.max(out.openingEnd, b)
+      } else {
+        out.openingStart = a
+        out.openingEnd = b
+      }
     } else if (type === 'ending') {
       if (!Number.isFinite(start) || start <= 0) continue
       // end 缺省 = 到结尾，合法；给了就必须晚于 start

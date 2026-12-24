@@ -11,6 +11,7 @@ import {
 describe('skipWindowFrom：源站 skips → 片头/片尾绝对秒数', () => {
   it('标准 opening 段（start=0 且有 end）换算成秒', () => {
     expect(skipWindowFrom([{ type: 'opening', start: 0, end: 90000 }])).toEqual({
+      openingStart: 0,
       openingEnd: 90,
       endingStart: 0,
       middles: [],
@@ -19,6 +20,7 @@ describe('skipWindowFrom：源站 skips → 片头/片尾绝对秒数', () => {
 
   it('ending 只给 start 表示"直到结尾"，合法', () => {
     expect(skipWindowFrom([{ type: 'ending', start: 1350000 }])).toEqual({
+      openingStart: 0,
       openingEnd: 0,
       endingStart: 1350,
       middles: [],
@@ -29,8 +31,10 @@ describe('skipWindowFrom：源站 skips → 片头/片尾绝对秒数', () => {
     expect(skipWindowFrom([{ type: 'ending', start: 1300000, end: 1400000 }]).endingStart).toBe(1300)
   })
 
-  it('opening 的 start 不是 0 时忽略——那段从中间开始，跳过会丢正片', () => {
-    expect(skipWindowFrom([{ type: 'opening', start: 5000, end: 90000 }]).openingEnd).toBe(0)
+  it('opening 的 start 非 0（B 站 PGC 冷开场后）也保留起点，不再从 0 误跳', () => {
+    const w = skipWindowFrom([{ type: 'opening', start: 5000, end: 90000 }])
+    expect(w.openingStart).toBe(5)
+    expect(w.openingEnd).toBe(90)
   })
 
   it('end 不晚于 start 的段判为非法', () => {
@@ -88,7 +92,7 @@ describe('skipWindowFrom：源站 skips → 片头/片尾绝对秒数', () => {
 
   it('非法输入一律返回 0，不抛', () => {
     for (const bad of [undefined, null, [], [null], [{}], [{ type: 'opening' }], 'x' as any]) {
-      expect(skipWindowFrom(bad as any)).toEqual({ openingEnd: 0, endingStart: 0, middles: [] })
+      expect(skipWindowFrom(bad as any)).toEqual({ openingStart: 0, openingEnd: 0, endingStart: 0, middles: [] })
     }
   })
 })

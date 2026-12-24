@@ -125,7 +125,8 @@ function scanDanmakuXml(xml: string): { list: Danmu[]; seen: number } {
       size,
       color: '#' + rgb.toString(16).padStart(6, '0'),
       gradient: parseGradientAttr(attrs),
-      weight: parseWeightAttr(attrs),
+      // Bili XML 把权重放在 p 第 9 项（0-10）；w 属性优先，兼容已有格式
+      weight: parseWeightAttr(attrs) ?? parseWeightValue(parts[8] || ''),
       /*
        * 解两层，和 DOMParser 路径保持一致：
        * DOM 的 textContent 先解一层（&amp; → &），后面的 decodeEntities
@@ -172,7 +173,7 @@ function parseDanmakuXmlByDom(xml: string): Danmu[] {
       size,
       color: '#' + rgb.toString(16).padStart(6, '0'),
       gradient: parseGradientValue(el.getAttribute('g') || ''),
-      weight: parseWeightValue(el.getAttribute('w') || ''),
+      weight: parseWeightValue(el.getAttribute('w') || '') ?? parseWeightValue(parts[8] || ''),
       text: decodeEntities(raw),
     })
   }

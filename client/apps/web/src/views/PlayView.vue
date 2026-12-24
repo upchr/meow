@@ -524,6 +524,8 @@ function applySuggestion() {
   }
 }
 const prefs = getPrefs()
+/** B 站官方片头片尾开关（B 弹框内可关；持久化在 prefs.biliOfficialSkip） */
+const biliOfficialSkip = ref(prefs.biliOfficialSkip !== false)
 const player = ref<InstanceType<typeof VideoPlayer>>()
 /** 播放器上报的手选弹幕源/平台偏好（投屏、原生播放器交接要跟手选走） */
 const castDmState = ref<{ overrideUrl: string; prefer: string }>({ overrideUrl: '', prefer: '' })
@@ -744,6 +746,9 @@ const parseFrom = ref('')
 
 /** 续播提示 */
 const resumeTip = ref<{ at: number; label?: string } | null>(null)
+let resumeTipTimer: number | undefined
+/** B 站续播 seek 真正落点后才展示提示（见 maybeGuardBiliResume） */
+let pendingResumeTip: { at: number; label?: string } | null = null
 let resumeApplied = false
 /** applyResume 算出的目标秒数：起播失败自动降档换源后还要跳回这里 */
 let lastResumeTarget = 0
@@ -1049,7 +1054,7 @@ const needsParser = computed(() => {
  * 单位换算集中在 `api/playExtras`，这里只负责取出来——两处各算一次
  * 是这类字段最容易出错的地方（毫秒/秒混用，错一个数量级）。
  */
-const spiderSkip = computed(() => skipWindowFrom(play.value?.skips))
+const rawSpiderSkip = computed(() => skipWindowFrom(play.value?.skips))
 const spiderStartAt = computed(() => startAtFrom(play.value?.position))
 const playSubs = computed(() =>
   subTracksFrom(
@@ -1722,6 +1727,26 @@ const isBiliPlay = computed(() => {
   const api = String(s?.api || '')
   return api.startsWith('bili:') || api === 'builtin:bili'
 })
+/** 当前这一集是否带 B 站官方片头片尾标记 */
+const hasBiliOfficialSkip = computed(
+  () =>
+    isBiliPlay.value &&
+    (rawSpiderSkip.value.openingEnd > 0 || rawSpiderSkip.value.endingStart > 0),
+)
+/**
+ * 源站片头片尾窗口：B 站可在 B 弹框关闭「接收 B 站片头片尾」，关闭时
+ * 不把 raw skips 交给播放器；其他源 / 手动画的标记不受影响。
+ */
+const spiderSkip = computed(() => {
+  if (isBiliPlay.value && !biliOfficialSkip.value) {
+    return { openingStart: 0, openingEnd: 0, endingStart: 0, middles: [] }
+  }
+  return rawSpiderSkip.value
+})
+function toggleBiliOfficialSkip(): void {
+  biliOfficialSkip.value = !biliOfficialSkip.value
+  setPref('biliOfficialSkip', biliOfficialSkip.value)
+}
 const curBiliUgc = computed(() => {
   if (!isBiliPlay.value) return null
   const raw = String(playlist.value[currentIndex.value]?.url || rawId.value || '')
@@ -1741,6 +1766,16 @@ const biliHighlights = computed(() =>
 /** B 站官方 pbp 高能曲线（events.default）：B 站播放时进度条优先用它 */
 const biliEnergy = computed(() =>
   isBiliPlay.value && play.value?.energy?.values?.length ? play.value.energy : null,
+)
+/** PGC 播放 id（bili:pgc:ep:cid:bvid）里的 ep 号，用于相关推荐 */
+const curBiliPgcEp = computed(() => {
+  if (!isBiliPlay.value) return ''
+  const raw = String(playlist.value[currentIndex.value]?.url || rawId.value || '')
+  const m = /^bili:pgc:(\d+):/.exec(raw)
+  return m ? m[1] : ''
+})
+const biliRelatedTarget = computed(() =>
+  curBiliUgc.value?.bvid || (curBiliPgcEp.value ? `ep${curBiliPgcEp.value}` : ''),
 )
 
 /** 播放画面内轻提示（长按三连/自动降档等，用户正在看的地方给反馈） */
@@ -2139,7 +2174,7 @@ function goBiliSpaceFromInfo(): void {
   void router.push({ name: 'bili-space', params: { mid } })
 }
 async function loadBiliRelated(bvidArg?: string): Promise<void> {
-  const bvid = String(bvidArg || curBiliUgc.value?.bvid || '').trim()
+  const bvid = String(bvidArg || biliRelatedTarget.value || '').trim()
   if (!bvid) return
   const seq = ++biliRelatedSeq
   biliRelatedLoading.value = true
@@ -2173,7 +2208,7 @@ function openBiliRelated(): void {
   if (biliRelated.value.length) focusTvSelector('[data-bili-related-panel] button[data-tv-first]', 140)
 }
 function onPlayerDownAgain(): void {
-  if (!isBiliPlay.value || !curBiliUgc.value) return
+  if (!isBiliPlay.value || !biliRelatedTarget.value) return
   openBiliRelated()
 }
 function closeBiliRelated(): void {
@@ -2184,6 +2219,12 @@ function closeBiliRelated(): void {
 function playBiliRelated(v: VodItem): void {
   const id = String(v.vod_id || '').trim()
   if (!id) return
+  // PGC 相关推荐是其他季（ss...）：进详情页选集，不直接当 UGC 播放
+  if (/^(?:ss|ep)\d+$/i.test(id)) {
+    biliRelatedOpen.value = false
+    void router.push({ name: 'detail', params: { site, id } })
+    return
+  }
   const href = router.resolve({
     name: 'play',
     params: { site },
@@ -6514,6 +6555,7 @@ let biliResumeGuard: { target: number; until: number; tries: number } | null = n
 function cancelBiliResumeGuard() {
   biliResumeSeekSeq++
   biliResumeGuard = null
+  pendingResumeTip = null
 }
 /**
  * B 站 DASH（dash.js）冷启动/缓冲时，loadedmetadata 那一刻的 currentTime 写入
@@ -6526,27 +6568,58 @@ function scheduleBiliResumeSeek(target: number) {
   biliResumeGuard = { target, until: Date.now() + 30000, tries: 0 }
   player.value?.seekTo(target)
 }
+function showResumeTip(at: number, label?: string): void {
+  resumeTip.value = { at, label }
+  window.clearTimeout(resumeTipTimer)
+  resumeTipTimer = window.setTimeout(() => {
+    resumeTip.value = null
+  }, 8000)
+  // TV：把焦点落到提示条上，否则遥控器够不到「从头开始」。
+  // 提示条是 bottom-28 的悬浮层，不在底栏区域内，tv-nav 的几何选焦
+  // 不会主动走过去；这里直接给类名 + focus，与 tv-nav 用的是同一套标记。
+  if (isTvEnv()) {
+    window.setTimeout(() => {
+      if (!resumeTip.value) return
+      const btn = document.querySelector('[data-resume-bar] button')
+      if (!btn) return
+      document.querySelectorAll('.meow-tv-focus').forEach((e) => e.classList.remove('meow-tv-focus'))
+      btn.classList.add('meow-tv-focus')
+      try {
+        ;(btn as HTMLElement).focus({ preventScroll: true })
+      } catch {
+        /* 老内核忽略 */
+      }
+    }, 120)
+  }
+}
 function maybeGuardBiliResume(p: { pos: number; final: boolean }) {
   if (!isBiliPlay.value || !biliResumeGuard) return
   const g = biliResumeGuard
   if (Date.now() > g.until) {
     biliResumeGuard = null
+    pendingResumeTip = null
     return
   }
   if (p.final) return
-  const low = Math.min(15, g.target - 10)
-  if (low > 1 && p.pos > 0.2 && p.pos < low) {
+  // 「真正落点」判据：距目标 10 秒内（目标很短时按 20% 收窄）。
+  // 落点前每次 progress 都补 seek（最多 4 次），落点后才弹续播提示条；
+  // 无论首跳成功还是补跳成功，统一走下面的落点分支。
+  const tol = Math.min(10, Math.max(1, g.target * 0.2))
+  const landAt = g.target - tol
+  if (p.pos > 0.2 && p.pos < landAt) {
     if (g.tries < 4) {
       g.tries++
       g.until = Date.now() + 30000
       player.value?.seekTo(g.target)
-      resumeTip.value = { at: g.target, label: '继续播放' }
-      window.setTimeout(() => (resumeTip.value = null), 5000)
     } else {
       biliResumeGuard = null
+      pendingResumeTip = null
     }
-  } else if (p.pos >= g.target - 10) {
+  } else if (p.pos >= landAt) {
     biliResumeGuard = null
+    const tip = pendingResumeTip
+    pendingResumeTip = null
+    if (tip) showResumeTip(tip.at, tip.label)
   }
 }
 
@@ -6635,23 +6708,11 @@ function applyResume(ev?: { duration?: number }) {
   if (target <= 0) return
   if (isBiliPlay.value) scheduleBiliResumeSeek(target)
   else player.value?.seekTo(target)
-  resumeTip.value = { at: target, label }
-  window.setTimeout(() => (resumeTip.value = null), 8000)
-  // TV：把焦点落到提示条上，否则遥控器够不到「从头开始」。
-  // 提示条是 bottom-28 的悬浮层，不在底栏区域内，tv-nav 的几何选焦
-  // 不会主动走过去；这里直接给类名 + focus，与 tv-nav 用的是同一套标记。
-  if (isTvEnv()) {
-    window.setTimeout(() => {
-      const btn = document.querySelector('[data-resume-bar] button')
-      if (!btn) return
-      document.querySelectorAll('.meow-tv-focus').forEach((e) => e.classList.remove('meow-tv-focus'))
-      btn.classList.add('meow-tv-focus')
-      try {
-        ;(btn as HTMLElement).focus({ preventScroll: true })
-      } catch {
-        /* 老内核忽略 */
-      }
-    }, 120)
+  if (isBiliPlay.value) {
+    // B 站 DASH 起播可能把 seek 覆盖回 0：等 guard 确认真正落点后再弹提示
+    pendingResumeTip = { at: target, label }
+  } else {
+    showResumeTip(target, label)
   }
 }
 
@@ -6659,6 +6720,7 @@ function restartFromTop() {
   cancelBiliResumeGuard()
   player.value?.restart()
   resumeTip.value = null
+  window.clearTimeout(resumeTipTimer)
   // 同时清掉已存的进度，否则退出再进来还会"续播"
   if (vodId) clearProgress({ site, vod_id: vodId })
   /*
@@ -6905,6 +6967,7 @@ watch(
     if (l) playlist.value = parsePlaylist(l)
     resumeApplied = false
     resumeTip.value = null
+    window.clearTimeout(resumeTipTimer)
     lastResumeTarget = 0
     // 新片的进度回调要等它 loaded 之后才算数（见 progressArmed）
     progressArmed = false
@@ -7284,6 +7347,7 @@ onBeforeUnmount(() => {
       :media-info="mediaInfo"
       :seek-at="refreshSeekAt"
       :spider-intro="spiderSkip.openingEnd"
+      :spider-intro-start="spiderSkip.openingStart"
       :spider-outro-at="spiderSkip.endingStart"
       :middles="spiderSkip.middles"
       :subs="playSubs"
@@ -7291,7 +7355,7 @@ onBeforeUnmount(() => {
       :down-again-opens-related="isBiliPlay && !!curBiliUgc"
       :bili-play="isBiliPlay"
       @media-playing="onBiliMediaPlaying"
-      :bili-energy="biliEnergy"
+            :bili-energy="biliEnergy"
       :bili-highlights="biliHighlights"
       :dm-block-words="dmBlockWords"
       :no-audio-fallback="true"
@@ -7336,7 +7400,7 @@ onBeforeUnmount(() => {
       <template #bar-extra>
         <!-- B 站专属底栏入口：仅在 bili 源播放时出现在「弹」左侧；点开是 B 站下拉菜单 -->
         <button
-          v-if="isBiliPlay && (curBiliUgc || qualityList.length > 1)"
+          v-if="isBiliPlay && (curBiliUgc || qualityList.length > 1 || hasBiliOfficialSkip)"
           type="button"
           data-bili-menu-toggle
           class="hit-44 grid h-7 w-7 shrink-0 place-items-center rounded-md text-[13px] font-black leading-none transition"
@@ -7544,7 +7608,7 @@ onBeforeUnmount(() => {
 
         <!-- B 站底栏 B 图标的下拉菜单：仅 bili 源播放时出现，其他来源不渲染 -->
         <div
-          v-if="biliMenuOpen && isBiliPlay && (curBiliUgc || qualityList.length > 1)"
+          v-if="biliMenuOpen && isBiliPlay && (curBiliUgc || qualityList.length > 1 || hasBiliOfficialSkip)"
           data-tv-scope
           data-tv-keep-open
           data-bili-menu-panel
@@ -7642,7 +7706,7 @@ onBeforeUnmount(() => {
             <span class="text-[11px] text-ink-3">简介 / 评论</span>
           </button>
           <button
-            v-if="curBiliUgc"
+            v-if="biliRelatedTarget"
             type="button"
             data-bili-menu-related
             class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition hover:bg-white/10"
@@ -7662,6 +7726,20 @@ onBeforeUnmount(() => {
             <span class="flex-1 font-medium">自动连播</span>
             <span class="text-[11px]" :class="biliAutoNext ? 'text-accent' : 'text-ink-3'">
               {{ biliAutoNext ? '开' : '关' }}
+            </span>
+          </button>
+          <button
+            v-if="hasBiliOfficialSkip"
+            type="button"
+            data-bili-menu-skip
+            class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition hover:bg-white/10"
+            :aria-pressed="biliOfficialSkip"
+            title="是否接收 B 站返回的片头片尾标记"
+            @click="toggleBiliOfficialSkip"
+          >
+            <span class="flex-1 font-medium">B站片头片尾</span>
+            <span class="text-[11px]" :class="biliOfficialSkip ? 'text-accent' : 'text-ink-3'">
+              {{ biliOfficialSkip ? '接收' : '不接收' }}
             </span>
           </button>
           <button
