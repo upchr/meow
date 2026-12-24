@@ -93,6 +93,11 @@ public final class Scrape {
         return s;
     }
 
+    /** 匹配候选时用的更宽归一化：标点差异不应该让「色，戒」和「色戒」失配。 */
+    private static String matchKey(String title) {
+        return normalize(title).replaceAll("[^\\p{L}\\p{N}]+", "");
+    }
+
     /**
      * 缓存 key：`[lib|]归一化片名|年份`。
      *
@@ -302,20 +307,27 @@ public final class Scrape {
         // 逐级降级：实名搜不到就用中文片段再试。
         // 实测「白夜追凶 Day and Night」搜不到（豆瓣对中英混排不友好），
         // 而「白夜追凶」能命中——文件名解析出来的标题常带英文副标题。
-        JSONArray found = searchDouban(title);
-        JSONObject best = pick(found, title, year);
+        boolean anyUpstreamOk = false;
+        SearchResult first = searchDoubanResult(title, 6_000, 8_000);
+        if (!first.upstreamError) anyUpstreamOk = true;
+        JSONObject best = pick(first.items, title, year);
         if (best == null) {
             String chinese = chinesePart(title);
             if (!chinese.isEmpty() && !chinese.equals(title)) {
-                best = pick(searchDouban(chinese), chinese, year);
+                SearchResult sr = searchDoubanResult(chinese, 6_000, 8_000);
+                if (!sr.upstreamError) anyUpstreamOk = true;
+                best = pick(sr.items, chinese, year);
             }
         }
         if (best == null) {
-            String first = firstToken(title);
-            if (!first.isEmpty() && !first.equals(title)) {
-                best = pick(searchDouban(first), first, year);
+            String firstToken = firstToken(title);
+            if (!firstToken.isEmpty() && !firstToken.equals(title)) {
+                SearchResult sr = searchDoubanResult(firstToken, 6_000, 8_000);
+                if (!sr.upstreamError) anyUpstreamOk = true;
+                best = pick(sr.items, firstToken, year);
             }
         }
+        boolean upstreamError = !anyUpstreamOk;
         if (best == null) {
             // ★ 刮不到也要记住"查过了"，否则每次列目录都重打一遍外网。
             //   **但绝不能覆盖已有的成功记录**：数据无价，一次抖动不该抹掉
@@ -335,6 +347,15 @@ public final class Scrape {
                 } catch (Exception ignored) {
                 }
                 return prev;
+            }
+            if (upstreamError) {
+                // 上游真的不可用（非 200/网络异常）：不要把这次失败写进 10 分钟
+                // 未命中缓存，否则豆瓣恢复后这些片名仍会十分钟没有海报。
+                try {
+                    out.put("upstreamError", true);
+                } catch (Exception ignored) {
+                }
+                return out;
             }
             try {
                 out.put("at", System.currentTimeMillis());
@@ -358,21 +379,54 @@ public final class Scrape {
         return best;
     }
 
-    /** 从候选里挑最像的：年份相同优先，其次片名完全相等，最后取第一个。 */
+    /**
+     * 从候选里挑最像的。
+     *
+     * <p><b>绝不能拿"一条都不匹配"时的第一条建议兜底</b>：subject_suggest
+     * 对任意关键词都可能返回一条热门条目，旧逻辑直接 fallback 第一条 ——
+     * 实测教程文件名 `001第一章 基础知识01` 被匹配成《鬼灭之刃》，整排
+     * 课程视频挂着动画海报。现在只接受标题沾亲（相等/包含）的候选：
+     * 标题完全相等 > 标题包含 + 年份匹配 > 标题包含；都不沾亲就返回 null，
+     * 让页面保持灰块（灰块比错图诚实）。
+     */
     private static JSONObject pick(JSONArray found, String title, int year) {
         if (found == null || found.length() == 0) return null;
-        JSONObject fallback = null;
-        String want = normalize(title);
+        String want = matchKey(title);
+        if (want.isEmpty()) return null;
+        JSONObject exactSameYear = null;
+        JSONObject exactAnyYear = null;
+        JSONObject relatedSameYear = null;
+        JSONObject relatedAnyYear = null;
         for (int i = 0; i < found.length(); i++) {
             JSONObject o = found.optJSONObject(i);
             if (o == null) continue;
-            if (fallback == null) fallback = o;
-            String t = normalize(o.optString("title", ""));
+            String t = matchKey(o.optString("title", ""));
+            if (t.isEmpty()) continue;
             int y = o.optInt("year", 0);
-            if (t.equals(want) && (year <= 0 || y == year)) return o;
-            if (year > 0 && y == year && t.contains(want)) return o;
+            boolean exact = t.equals(want);
+            boolean related = exact || relatedTitle(want, t);
+            if (!related) continue;
+            if (exact && (year <= 0 || y == year)) {
+                exactSameYear = o;
+                break;
+            }
+            if (exact && exactAnyYear == null) exactAnyYear = o;
+            if (year > 0 && y == year && relatedSameYear == null) relatedSameYear = o;
+            if (relatedAnyYear == null) relatedAnyYear = o;
         }
-        return fallback;
+        if (exactSameYear != null) return exactSameYear;
+        if (exactAnyYear != null) return exactAnyYear;
+        if (relatedSameYear != null) return relatedSameYear;
+        return relatedAnyYear;
+    }
+
+    /** 标题沾亲：完全相等、前缀匹配，或较长标题包含较短标题（至少 4 个有效字符）。 */
+    private static boolean relatedTitle(String want, String got) {
+        if (want.equals(got)) return true;
+        int shorter = Math.min(want.length(), got.length());
+        if (shorter < 2) return false;
+        if (want.startsWith(got) || got.startsWith(want)) return true;
+        return shorter >= 4 && (want.contains(got) || got.contains(want));
     }
 
     /**
@@ -409,11 +463,23 @@ public final class Scrape {
         return searchDouban(title, 800, 900);
     }
 
-    private static JSONArray searchDouban(String title) {
-        return searchDouban(title, 6_000, 8_000);
+    /** 兼容旧调用/测试的 JSONArray 封装；需要区分上游失败时用 searchDoubanResult。 */
+    private static JSONArray searchDouban(String title, int connectMs, int readMs) {
+        return searchDoubanResult(title, connectMs, readMs).items;
     }
 
-    private static JSONArray searchDouban(String title, int connectMs, int readMs) {
+    /** 一次豆瓣 suggest 的结果：区分「正常返回但没有匹配」与「上游请求失败」。 */
+    private static final class SearchResult {
+        final JSONArray items;
+        final boolean upstreamError;
+
+        SearchResult(JSONArray items, boolean upstreamError) {
+            this.items = items;
+            this.upstreamError = upstreamError;
+        }
+    }
+
+    private static SearchResult searchDoubanResult(String title, int connectMs, int readMs) {
         JSONArray out = new JSONArray();
         HttpURLConnection c = null;
         try {
@@ -427,7 +493,10 @@ public final class Scrape {
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                             + "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
             c.setRequestProperty("Referer", "https://movie.douban.com/");
-            if (c.getResponseCode() != 200) return out;
+            int code = c.getResponseCode();
+            // 非 200（403/418/429/5xx）才是上游失败/限流；200 [] 只是没搜到，
+            // 绝不能算限流，否则教程/冷门片会让整批被误标成限流。
+            if (code != 200) return new SearchResult(out, true);
             String text;
             try (InputStream in = c.getInputStream()) {
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -458,12 +527,13 @@ public final class Scrape {
                 if (ep > 0) item.put("episodes", ep);
                 out.put(item);
             }
+            return new SearchResult(out, false);
         } catch (Throwable t) {
-            // 刮削失败必须静默退化：内网/离线是常态
+            // 刮削失败必须静默退化：内网/离线是常态；这里标记上游失败供限流判定
+            return new SearchResult(out, true);
         } finally {
             if (c != null) c.disconnect();
         }
-        return out;
     }
 
     /** 抽出一段连续中文（片名里最常见的那部分）。 */
@@ -549,15 +619,20 @@ public final class Scrape {
                 }
                 if (!meta.optString("id", "").isEmpty()) merged.put("doubanId", meta.optString("id", ""));
                 boolean ok = meta.optBoolean("ok", false);
+                boolean upstreamError = meta.optBoolean("upstreamError", false);
                 merged.put("scraped", ok);
                 // 命中的豆瓣条目标题：`pick()` 匹配不上时会退回第一条建议，
                 // 前端拿它复核"这条到底沾不沾亲"（季名刮削用，见 LibraryView.doScrapeDirs）。
                 // 只在命中时回传，刮不到时 title 就是请求名，回传反而会误导。
                 if (ok) merged.put("matchedTitle", meta.optString("title", ""));
+                // 只有上游请求真的失败（非 200/网络异常）才累计限流；
+                // 豆瓣正常返回但没匹配（冷门片/教程/命名怪异）不是限流，
+                // 旧逻辑连续 4 条未命中就标限流，实测把整排教程误判成限流。
                 if (ok) streak = 0;
-                else streak++;
+                else if (upstreamError) streak++;
+                else streak = 0;
                 out.put(merged);
-                // 连续失败太多次：判定限流，剩下的原样返回并打标记，
+                // 连续上游失败太多次：判定限流，剩下的原样返回并打标记，
                 // **不要**写进缓存（lookup 里未命中的写入发生在它自己内部，
                 // 这里只能阻止继续发生）。
                 if (streak >= LIMIT_STREAK) {

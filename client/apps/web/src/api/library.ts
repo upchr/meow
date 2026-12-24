@@ -442,13 +442,28 @@ export function parseVideoName(fileName: string): ParsedName {
         out.episode = Number(m[1])
         s = s.replace(m[0], ' ')
       } else {
+        // 课程/教程常见命名：`001第一章 基础知识01.mp4`
+        // 编号后面直接贴章节名，没有空格/点号分隔（实测 78 集汇编教程因为
+        // 这里识别不到，整目录刷出 78 张单片卡、每张都被拿去豆瓣乱刮）。
+        // 只在「编号 + 第N章/课/讲/节/回/集」这种明确课程结构时认成集号，
+        // 避免把 `9号秘事.mp4` 这类片名开头的数字误当集号。
+        const chapter = s.match(
+          /^(\d{1,4})(?=(?:第\s*[0-9一二三四五六七八九十百零两]+\s*(?:章|课|讲|节|回|集|话|話))|实验)/,
+        )
+        if (chapter) {
+          const n = Number(chapter[1])
+          if (n > 0 && !YEAR_LIKE.test(chapter[1])) {
+            out.episode = n
+            s = s.replace(/^\d{1,4}\s*/, ' ')
+          }
+        }
         // `01 _ 标题` / `02 - 标题` / `03.标题`：数字在最前，紧跟分隔符
-        const hm = s.match(/^(\d{1,4})[._\-\s]+/)
+        const hm = out.episode === 0 ? s.match(/^(\d{1,4})[._\-\s]+/) : null
         const num = hm ? Number(hm[1]) : 0
         if (hm && num > 0 && !YEAR_LIKE.test(hm[1])) {
           out.episode = num
           s = s.replace(/^\d{1,4}[._\-\s]+/, ' ')
-        } else {
+        } else if (out.episode === 0) {
           // `01.mp4`：剥掉扩展名后整个名字就是 `01`，没有分隔符可跟。
           // 实测踩过——毛骗S01/01.mp4 这种季目录不认就刷出 20 张"影片"卡。
           // 4 位只放行非年份：`1917.mp4` / `2012.mkv` 仍是片名（YEAR_LIKE）。
@@ -659,8 +674,10 @@ export function groupByTitle(files: LibraryEntry[], folderName = '', parentName 
   }
   for (const g of map.values()) {
     g.files.sort((a, b) => {
-      const x = a.episode || a.part
-      const y = b.episode || b.part
+      // 没有集号/部号的加料文件（如教程里的「王爽-…问题解析」）排到正片之后，
+      // 否则 0 会排在最前面，选集第一条看起来像乱入的未知文件。
+      const x = a.episode || a.part || Number.MAX_SAFE_INTEGER
+      const y = b.episode || b.part || Number.MAX_SAFE_INTEGER
       if (x !== y) return x - y
       return a.name.localeCompare(b.name)
     })

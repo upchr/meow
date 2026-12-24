@@ -88,6 +88,17 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(panRoutes).toContain('new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie"')
   })
 
+  it('刮削只接受标题沾亲的候选，未命中不当限流', () => {
+    const scrape = repo('server/host/src/shared/core/Scrape.java')
+    expect(scrape).toContain('relatedTitle(want, t)')
+    expect(scrape).not.toContain('if (fallback == null) fallback = o;')
+    expect(scrape).toContain('private static final class SearchResult')
+    expect(scrape).toContain('if (code != 200) return new SearchResult(out, true)')
+    expect(scrape).toContain('else if (upstreamError) streak++')
+    expect(scrape).toContain('else streak = 0')
+    expect(scrape).toContain('if (upstreamError) {')
+  })
+
   it('后端每个 Provider 都有实现和目录/直链端点', () => {
     for (const p of PROVIDERS) {
       expect(pan).toContain(`"${p}"`)

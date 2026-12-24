@@ -217,12 +217,14 @@ WebDAV 靠"只接受相对路径"防穿越；本地目录天生是绝对路径�
 - **命中永久保留，未命中只记 10 分钟**（`Scrape.java:49`、`:59`）。踩过的坑：把"没查到"
   也按长 TTL 缓存，一次豆瓣抖动会让一批片名永远没有海报；且失败**不许覆盖已有成功记录**，
   只更新 `missAt`（`Scrape.java:325-333`）。
-- 逐级降级：全名搜不到 → 中文片段 → 第一个词（`Scrape.java:299-315`），
-  解决「白夜追凶 Day and Night」这类中英混排。
+- 逐级降级：全名搜不到 → 中文片段 → 第一个词（`Scrape.java` 的 `lookup`），
+  解决「白夜追凶 Day and Night」这类中英混排；`pick` 只接受标题沾亲（相等/前缀/包含）
+  的候选，绝不能拿“一条都不匹配”时的第一条建议兜底（否则教程文件名会被匹配成热门动画）。
 - 批量走 `POST /api/scrape`（body `{groups, lib}`），后端串行 + 间隔
-  （`LIMIT_STREAK=4`、`GAP_MS=900`，`Scrape.java:486-488`）。连续失败 4 条判定限流，
-  剩余条目原样返回并在末尾附哨兵 `{"__meta":{"rateLimited":true}}`（`Scrape.java:530-562`），
-  前端负责过滤（`library.ts:585-613`）。
+  （`LIMIT_STREAK=4`、`GAP_MS=900`，见 `Scrape.java`）。只有上游真的失败
+  （非 200 / 网络异常）才计入连续失败；豆瓣正常返回 `200 []` 只是没匹配，不算限流。
+  连续失败 4 条判定限流，剩余条目原样返回并在末尾附哨兵 `{"__meta":{"rateLimited":true}}`，
+  前端负责过滤。
 - 解除绑定用 `DELETE /api/scrape?title&year&lib`（`Scrape.unbind`，`Scrape.java:678-693`），
   会连带清掉旧的全局条目（`ApiServer.java:10878-10886`）。海报必须经 `/api/proxy/image`
   带豆瓣 Referer 取（`library.ts:626-631`），且该端点会**先查本地海报缓存**再发网络
