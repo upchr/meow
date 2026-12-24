@@ -1,7 +1,7 @@
 # 直播
 
 直播页是**聚合视图**，不是逐站浏览。输入有两类：spider 的 `liveContent`（`/api/live`）与
-IPTV 播放列表（`config.sites.json` 的 `lives` + 两条内置源）。后端只返回站点分组和播放列表
+IPTV 播放列表（`config.sites.json` 的 `lives` + 三条内置源）。后端只返回站点分组和播放列表
 清单，不解析 m3u；播放列表由前端逐条交给 `/api/live/playlist` 解析，再由 `liveMerge.ts` 合并。
 现有 jar 里没有类实现 `liveContent`，播放列表是实际来源。
 
@@ -10,7 +10,7 @@ IPTV 播放列表（`config.sites.json` 的 `lives` + 两条内置源）。后�
 | 来源 | 从哪来 | 谁解析 | 现状 |
 |---|---|---|---|
 | 站点直播表 | spider 的 `liveContent` | 后端 `/api/live` 直接给 `groups` | jar 里 72 个类 0 个实现（`ApiServer.java:11926-11927`），通常为空 |
-| IPTV 播放列表 | `config.sites.json` 的 `lives` + 内置两条 | 前端逐条调 `/api/live/playlist` | 事实上的唯一来源 |
+| IPTV 播放列表 | `config.sites.json` 的 `lives` + 内置三条 | 前端逐条调 `/api/live/playlist` | 事实上的唯一来源 |
 
 - 用户源**存在后端**（`/api/lives` → `saveLives` → `config.sites.json`），不是前端本地；
   设置页「直播源」只动 `lives` 表，不碰 `sites`（`ApiServer.java:2885-3075`）。
@@ -107,7 +107,7 @@ zho 独有 78 个（港澳台、CCTV-4 各洲版、CGTN 等）。一条顶替 cn
 - **线路池是全局的**：同一个台在任意分类里点，都能切它全部线路——跨源提可播率正是
   合并的目的。规范名取首次出现的写法，清掉 `[Geo-blocked]` 这类噪音（`liveMerge.ts:199-204`）；
   分类归属由源顺序决定；`LiveView.vue` 的 `orderedLives()` 会按源健康得分重排：有成功记录时
-  得分高的在前，没有记录时「上次用的 → 内置每日更新 → 其余」；默认空表时 Guovin 才在列表首位。
+  得分高的在前，没有记录时「上次用的 → 内置每日更新 → 其余」；默认空表时 vbskycn 社区源（内置 `BUILTIN_LIVES` 首条）在列表首位。
 
 归一化刻意不做两件事（`liveMerge.ts:53-59`）：不去 `4k` / `8k`——`CCTV-4K` 是独立频道；
 不做中英互译——`Anhui TV` 与 `安徽卫视` 无法可靠关联，宁可并列两行。英文分组名按 `GROUP_ZH`

@@ -27,7 +27,7 @@ const features = [
   {
     tag: '扩展',
     title: '直播与片库',
-    desc: '站点聚合与 IPTV m3u；WebDAV / SMB / 本地片库，Range 直连与按需转 HLS，单集整季离线缓存。',
+    desc: '站点聚合、IPTV / 网页直播与节目单回看；WebDAV / SMB / 网盘片库，Range 直连与按需转 HLS，单集整季离线缓存。',
     icon: 'M4 18a14 14 0 0 1 0-12 M8 16a9 9 0 0 1 0-8 M12 14a4 4 0 0 1 0-4',
   },
   {

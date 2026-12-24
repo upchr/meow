@@ -134,8 +134,9 @@ TV/Fongmi 在站点没有 `jar` 时会回退到顶层 `spider`；JVM 则优先 `
 ```
 
 - `type: 0`：纯 M3U / TXT
-- `type: 3`：走 spider（jar 里要有 `Live` 类）
-- `epg` 可选；客户端当前不解析节目单，写不写都不影响播放（见 [点播与直播](/guide/vod-live#节目单-epg)）
+- `type: 3`：走 spider（jar 里要有 `Live` 类）；猫窝当前不支持这类 spider 直播，设置页导入预览会标明不支持
+- `epg` 可选；客户端会读取节目单地址（或 M3U 头的 `x-tvg-url` / `url-tvg`）并按频道显示当前 / 下一档，带 `catchup-source` 的节目可在节目单回看；没有也不影响播放（见 [点播与直播](/guide/vod-live#节目单-epg)）
+- `lives[]` 可在 设置 →「直播源」→「从 TVBox / 源包导入直播源」读取预览并勾选导入；只导入 `http(s)` 直播列表，不改动现有站点配置
 
 ## `rules`：HLS 分片广告过滤
 
