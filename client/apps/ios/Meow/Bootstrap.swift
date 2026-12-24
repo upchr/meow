@@ -343,6 +343,11 @@ final class Bootstrap: ObservableObject {
         js.append("window.meowIos.openNativeVlc=function(o){try{"
                   + "window.webkit.messageHandlers.meowIos.postMessage(Object.assign({op:'nativeVlc'},o||{}))"
                   + "}catch(e){return false}return true}")
+        /* 网页频道（直播订阅里的 HTML 源）→ 端内 Safari 视图；老壳没有此字段走浏览器兜底 */
+        js.append("window.meowIos.liveWeb=true")
+        js.append("window.meowIos.openLiveWeb=function(o){try{"
+                  + "window.webkit.messageHandlers.meowIos.postMessage(Object.assign({op:'liveWeb'},o||{}))"
+                  + "}catch(e){return false}return true}")
         /*
          * 转屏桥：播放页全屏要横屏。WKWebView 里没有 Screen Orientation API 的
          * lock（非全屏上下文一律拒绝），只能让原生转；前端 shellSetOrientation

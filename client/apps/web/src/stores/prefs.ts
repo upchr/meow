@@ -205,6 +205,12 @@ export interface Prefs {
    */
   liveMerge: boolean
 
+  /**
+   * TV 横屏网页直播页（LiveWebActivity）的虚拟鼠标步伐，单位 dp。
+   * 仅 TV 横屏设置页展示；设置后同步给 TV 原生壳的 SharedPreferences。
+   */
+  liveWebCursorStep: number
+
   // ---------------- 外观 ----------------
 
   /** 主题风格（九套，每套有浅/深两档，见 stores/theme.ts） */
@@ -418,6 +424,7 @@ export const DEFAULTS: Prefs = {
   muted: false,
   rate: 1,
   liveMerge: true,
+  liveWebCursorStep: 24,
   themeStyle: 'meow',
   themeMode: 'dark',
   // 默认无背景：背景图是可选装饰，首屏应该是干净的深色。
@@ -569,6 +576,10 @@ export function getPrefs(): Prefs {
   // 缓冲策略：老数据没有这个字段 → auto（默认行为不变，慢源才动态加）
   if (!['auto', 'low', 'aggressive'].includes(out.bufferMode)) out.bufferMode = 'auto'
   if (!['immediate', 'countdown', 'off'].includes(out.autoNextMode)) out.autoNextMode = 'countdown'
+  // TV 网页直播虚拟鼠标步伐：只接受设置页给出的四档，非法值回落默认 24dp
+  if (![12, 24, 36, 48].includes(out.liveWebCursorStep)) {
+    out.liveWebCursorStep = DEFAULTS.liveWebCursorStep
+  }
   // 主题风格：非法值回落默认（老数据没有这个字段时也走这里）
   //
   // ★ miuix → claude 是一次显式迁移（2026-11-09 移除该风格）：

@@ -112,6 +112,15 @@
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode"
             android:theme="@style/Theme.MeowTv" />
 
+        <!-- 网页频道播放（直播订阅里的 HTML 页面源）：只由壳内 JS 通过 meowTv.openLiveWeb 拉起，
+             不导出，不新增外部入口。 -->
+        <activity
+            android:name=".LiveWebActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode"
+            android:theme="@style/Theme.MeowTv" />
+
         <!-- 页面嗅探：不可见 WebView 拦请求找媒体地址（纯 JS 计算地址的唯一解法）。
              同样不导出：只由壳内 JS 通过 meowTv.sniffPage 拉起。 -->
         <activity

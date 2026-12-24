@@ -14,6 +14,8 @@ import { THEME_MODES, THEME_STYLES, resolveMode } from '@/stores/theme'
 // iOS 壳：后端是 App 进程内的 JVM 网关，地址由壳写死 —— 设置页要能认出它，
 // 把「后端地址」那行换成只读展示（改了就等于把 App 指向别人的后端）。
 import { currentShell, isIosShell, iosShellInfo } from '@/compat/shell'
+import { isLandscapeViewport } from '@/compat/deviceForm'
+import { hasLiveWebOpener, openLiveWebPage, setTvLiveWebCursorStep } from '@/api/nativeBridge'
 import { uaText } from '@/compat/ua'
 import { fetchServerLogs, logEvent } from '@/api/logs'
 import { fetchPanStatus, type PanSiteStatus } from '@/api/pan'
@@ -2083,12 +2085,18 @@ const CHANGELOG_URL = 'https://upchr.github.io/meow/reference/changelog.html'
  *   `desktop_open_url` 交给系统默认浏览器（issue #22 实测）。
  *
  * 所以按平台分流：
- *   · TV      → 复制链接 + 在按钮上提示（想让别人看就用手机）
+ *   · TV 横屏 → 复用端内网页播放器（LiveWebActivity）打开，带虚拟鼠标指针，
+ *               页面里点链接/读文档不用离开应用；竖屏或老壳兜底复制链接
+ *   · TV 竖屏 → 复制链接 + 在按钮上提示（想让别人看就用手机）
  *   · 桌面端  → 壳命令开系统浏览器；失败兜底复制
  *   · Web     → 正常新标签打开
  */
 async function openExternal(url: string, what: string) {
   if (tvMode) {
+    if (isLandscapeViewport() && hasLiveWebOpener()) {
+      const mode = await openLiveWebPage(url, what, '设置')
+      if (mode === 'tv') return
+    }
     void copyText(url).then((ok) => {
       backupMsg.value = ok ? `已复制${what}，可在手机上打开：${url}` : `${what}：${url}`
     })
@@ -3753,6 +3761,21 @@ function setLiveMerge(v: boolean) {
   liveMerge.value = v
   savePrefs({ liveMerge: v })
 }
+
+/** TV 横屏网页直播页的虚拟鼠标步伐（dp），四档；设置后同步给原生壳 */
+const liveCursorStepOptions = [
+  { value: 12, label: '小', hint: '每次约 12dp，适合点小按钮' },
+  { value: 24, label: '标准', hint: '默认，每次约 24dp' },
+  { value: 36, label: '大', hint: '每次约 36dp，跨屏更快' },
+  { value: 48, label: '特大', hint: '每次约 48dp，适合大屏/4K' },
+]
+const liveCursorStep = ref(getPrefs().liveWebCursorStep)
+function setLiveCursorStep(v: number) {
+  const step = liveCursorStepOptions.some((o) => o.value === v) ? v : 24
+  liveCursorStep.value = step
+  savePrefs({ liveWebCursorStep: step })
+  setTvLiveWebCursorStep(step)
+}
 const liveBusy = ref('')
 const liveMsg = ref('')
 const liveName = ref('')
@@ -5342,6 +5365,11 @@ function formatMs(ms: number): string {
 /** TV 壳内（有原生桥）才有「本机执行」分区 */
 // 身份统一：任何 TV 壳（老壳只有 platform 也算），不用 platform() 的返回值。
 const tvMode = isTvShell()
+/** 「网页直播鼠标」配置只在 TV 横屏显示：TV 竖屏/其它端看不到，也不影响 Web 端 */
+const tvWebCursorSettingOn = ref(tvMode && isLandscapeViewport())
+function syncTvWebCursorSettingOn() {
+  tvWebCursorSettingOn.value = tvMode && isLandscapeViewport()
+}
 // 运行时模块/弹幕载荷是能力（moduleCheck）：老壳没有时不显示对应分区。
 const tvModule = hasTvModule()
 const desktop = isDesktop()
@@ -8208,6 +8236,9 @@ onMounted(() => {
   window.addEventListener('meow:tv-focus', onTvFocus)
   window.addEventListener('meow:prefs', onPrefsChanged)
   document.addEventListener('keydown', onSitesKey)
+  window.addEventListener('resize', syncTvWebCursorSettingOn)
+  syncTvWebCursorSettingOn()
+  if (tvMode) setTvLiveWebCursorStep(liveCursorStep.value)
   nextTick(() => onScrollSpy())
 })
 
@@ -8240,6 +8271,7 @@ onBeforeUnmount(() => {
     runtimeResumeTimer = null
   }
   document.removeEventListener('keydown', onSitesKey)
+  window.removeEventListener('resize', syncTvWebCursorSettingOn)
   offSync?.()
   if (pluginTimer) window.clearInterval(pluginTimer)
   // 用 clearFlash 而不是只清定时器：离开页面时若正停在 ON 帧，
@@ -10566,6 +10598,21 @@ onBeforeUnmount(() => {
         />
         多源合并显示（同一个台的线路合在一起，不重复占列表）
       </label>
+      <!-- TV 横屏专属：网页直播页的遥控器虚拟鼠标步伐（与「网盘登录」一样按端显隐） -->
+      <template v-if="tvWebCursorSettingOn">
+        <div class="set-sub mt-3 border-t border-line pt-3">
+          <span class="font-medium text-ink-2">网页直播鼠标</span>
+          <span>TV 横屏用方向键操作网页频道时，虚拟鼠标每次移动的步伐大小</span>
+        </div>
+        <div class="set-grid">
+          <TileSelect
+            :model-value="liveCursorStep"
+            label="鼠标步伐"
+            :options="liveCursorStepOptions"
+            @update:model-value="(v) => setLiveCursorStep(Number(v))"
+          />
+        </div>
+      </template>
       <div class="mt-2 space-y-1">
         <template v-for="l in liveSources" :key="l.url">
           <!-- 编辑态：改名 / 换地址（换地址时会先真拉一遍再保存） -->

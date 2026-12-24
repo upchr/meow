@@ -145,6 +145,36 @@ zho 独有 78 个（港澳台、CCTV-4 各洲版、CGTN 等）。一条顶替 cn
 - TTL 24h：直播源时好时坏，不许永久判死
 - 只按**频道名**记（URL 每天变）；同组排序用稳定排序，其余保持 m3u 原顺序
 
+## 四点五、网页频道（HTML 页面源）
+
+直播订阅里会出现整页网页而不是媒体流：例如 `Newbox_webview.txt` 里的地方台/官网链接，以及
+央视频、广东台这类网页播放器。`LiveView` 的处理顺序（`switchUrl` → `openWebChannel`）：
+
+1. 带 `webview://` 前缀（Newbox 网页源约定，如 `webview://https://www.yangshipin.cn/tv/home?pid=...`）→ 剥掉前缀直接走网页频道，保留原始 URL 用于线路匹配；
+2. 剥掉前缀后的扩展名能看出是 `.html/.htm/.xhtml` → 直接走网页频道，不进 `<video>` 与坏台看门狗；
+2. `.m3u8` / `.flv` → 原有 HLS / mpegts.js 路径；
+3. 其余地址经同源代理嗅探 Content-Type：
+   - `text/flv` → mpegts.js；
+   - `mpegurl` → hls.js；
+   - `text/html` / `application/xhtml+xml` → 网页频道（嗅探阶段不启坏台看门狗）；
+   - 其余 → 原生 `<video>`。
+
+网页频道的出口按端能力自动选，不新增导航入口：
+
+| 端 | 打开方式 | 实现 |
+|---|---|---|
+| Android TV | 端内全屏 WebView 页 | `meowTv.openLiveWebThemed` → `LiveWebActivity`（桌面 UA、媒体自动播放、返回键回直播页；方向键驱动主题色「围巾小熊」虚拟鼠标（概念稿三态贴纸：正常坐姿小熊 / 悬浮举爪跳跃小熊 / 点击趴地眯眼小熊；素材青色围巾/耳内在运行时替换为当前强调色，发送原生 hover + mouseover/mousemove 事件，OK 键在指针位置注入原生触摸点击，CH+/CH- 或 PageUp/PageDown 翻页；强调色取页面 `--color-accent`，返回文案由调用方传入；步伐 12/24/36/48dp 由设置页「直播源 → 网页直播鼠标」在 TV 横屏显示并同步到 `LiveWebActivity` 的 SharedPreferences） |
+| iOS | 端内 Safari 视图 | `meowIos.openLiveWeb` → `SFSafariViewController` |
+| Windows / macOS 桌面 | 系统默认浏览器 | 复用现有 `desktop_open_url` Tauri 命令 |
+| 纯浏览器 | 当前错误浮层的 `target=_blank` 打开链接 | 无原生桥时的兜底 |
+
+设置页各配置区的「看《…》说明」在 TV 横屏复用同一端内网页（`openLiveWebPage(url, what, '设置')`），
+带虚拟鼠标与主题色；TV 竖屏或老壳仍走复制链接兜底。
+
+注意：`Newbox_webview.txt` 中大多数 `live.ottiptv.cc` 链接实测会 302 到斗鱼/虎牙/YY 的 FLV，
+现有“代理跟随跳转 + Content-Type 嗅探 + mpegts.js”链路即可播放；只有最终响应为 HTML 的
+地址才进入网页频道分支。网页频道的登录/会员/DRM 由页面自己处理，不做绕过。
+
 ## 五、缓存
 
 - **模块级会话缓存**必须写在普通 `<script>` 而不是 `<script setup>`：后者每个组件实例一份，

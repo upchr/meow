@@ -6987,6 +6987,21 @@ public class ApiServer {
         }
     }
 
+    /**
+     * 直播频道地址是否是可用条目。
+     *
+     * <p>除了传统 http(s) 流地址，Newbox_webview.txt 这类网页直播源用
+     * `webview://https://...` 明确标记网页频道；这里必须保留，否则整组网页台会在
+     * 解析阶段被静默丢掉（现象：源显示 2548 台，但点进分组只剩普通 m3u8）。
+     * 前缀由前端剥掉后交给各端网页播放出口。
+     */
+    private static boolean isPlayableLiveUrl(String url) {
+        if (url == null) return false;
+        String u = url.trim();
+        return u.startsWith("http://") || u.startsWith("https://")
+                || u.startsWith("webview://http://") || u.startsWith("webview://https://");
+    }
+
     private static JSONArray parsePlaylist(String text) {
         JSONArray groups = new JSONArray();
         JSONObject byName = new JSONObject(); // group -> JSONObject（保存插入顺序靠数组）
@@ -7027,7 +7042,7 @@ public class ApiServer {
                         channelName = "频道 " + (order.size() + 1);
                     }
                 }
-                if (!channelUrl.startsWith("http")) continue;
+                if (!isPlayableLiveUrl(channelUrl)) continue;
                 String g = pendingGroup == null || pendingGroup.isEmpty() ? "未分组" : pendingGroup;
                 /*
                  * 跳过源的元数据分组。
