@@ -37,7 +37,7 @@
 - ⚙️ **One feature set**: playback, danmaku, live TV, library cache and the AI assistant ship across every client together, with no forks.
 - 🔌 **One source stack**: the same spider jar and config semantics, and the same source pack loads on every client.
 
-> This project ships no content sources; media, site configs and danmaku are imported by you.
+> This project ships no third-party scraper sources; it only includes a few zero-config public entry points (Douban metadata, Hongguo short dramas, Bilibili). Bilibili playback requires your own account; other site configs, spider jars and danmaku are imported and updated by you.
 
 <p align="center">
   <img src="docs/screenshots/readme-home.jpg" width="32%" alt="Home · Continue watching and categories" />
@@ -50,20 +50,21 @@
 ## What it does
 
 1. 🔍 **Find: search every source at once** — Home recommendations, paginated categories and detail pages; aggregated search with result cache and automatic dead-source skipping; search history, favorites and follow-up updates are kept.
-2. ▶️ **Play: click and play, auto-switch when stuck** — HLS / DASH and resolved sources; resume, 0.5–3x speed, intro/outro and mid-roll skip, episode autoplay, subtitles (SRT / ASS / embedded), picture-in-picture and DLNA casting.
-3. 💬 **Danmaku: multi-source fallback, tuned your way** — Aggregated danmaku falls back automatically and can be searched manually; blocking words, density, opacity, size and speed are adjustable and cached locally.
-4. 📺 **Live TV: skip dead channels, switch lines left/right** — Aggregated live sites + IPTV m3u/txt; channel switching, dead-channel skipping and left/right line switching.
-5. 🗂️ **Library & offline: your media, even offline** — WebDAV / local / SMB library with poster scraping and on-demand transcoding; per-episode or whole-season cache with resumable downloads and offline-first playback.
-6. 🔄 **Same state everywhere: start on phone, finish on TV** — Favorites, progress, history, watch stats and preferences sync across devices; WebDAV snapshot backup and restore.
-7. 🤖 **AI assistant: finds media and diagnoses problems** — Queries search, source health, playback URLs, logs and cache to give actionable answers; works locally without a model and scales up when you add one.
-8. 🧩 **Every client: one frontend, same experience** — Web (five Docker containers), Windows / macOS desktop (plugins + built-in MCP + in-app updates), iPhone / iPad, Android TV / projector (on-device gateway + remote navigation + QR config; the same APK also installs on phones / tablets), fnOS.
+2. 🅱️ **Built-in Bilibili: zero-config access** — Recommendations, popular, zones, anime, movies, live, dynamics, follows, favorites, history and watch-later; after login you can send danmaku, reply to/like comments and triple-action (including long-press OK on TV remotes). Playback supports quality/codec switching, multi-language subtitles, high-energy progress curve, official intro/outro markers (toggleable in the B menu), danmaku weight filtering and offline cache.
+3. ▶️ **Play: click and play, auto-switch when stuck** — HLS / DASH and resolved sources; resume, 0.5–3x speed, intro/outro and mid-roll skip, episode autoplay, subtitles (SRT / ASS / embedded), picture-in-picture and DLNA casting.
+4. 💬 **Danmaku: multi-source fallback, tuned your way** — Aggregated danmaku falls back automatically and can be searched manually; blocking words, density, opacity, size and speed are adjustable and cached locally.
+5. 📺 **Live TV: skip dead channels, switch lines left/right** — Aggregated live sites + IPTV m3u/txt; channel switching, dead-channel skipping and left/right line switching.
+6. 🗂️ **Library & offline: your media, even offline** — WebDAV / local / SMB library with poster scraping and on-demand transcoding; per-episode or whole-season cache with resumable downloads and offline-first playback.
+7. 🔄 **Same state everywhere: start on phone, finish on TV** — Favorites, progress, history, watch stats and preferences sync across devices; WebDAV snapshot backup and restore.
+8. 🤖 **AI assistant: finds media and diagnoses problems** — Queries search, source health, playback URLs, logs and cache to give actionable answers; works locally without a model and scales up when you add one.
+9. 🧩 **Every client: one frontend, same experience** — Web (five Docker containers), Windows / macOS desktop (plugins + built-in MCP + in-app updates), iPhone / iPad, Android TV / projector (on-device gateway + remote navigation + QR config; the same APK also installs on phones / tablets), fnOS.
 
 Known limitations:
 
 - **Source freshness**: many playback URLs are bound to client IP and expire within minutes.
 - **Line liveness**: upstream sources often die entirely; manual line switching is required.
 - **type 0 sources**: need browser-side resolution; the backend has no WebView, so unsupported on Web.
-- **Multiple qualities**: only a "try another quality" option on the playback-failure page; no persistent selector.
+- **Multiple qualities**: most third-party sources only offer a "try another quality" option on the playback-failure page, with no persistent selector; the **built-in Bilibili source** does support quality/codec switching in the player's B menu.
 - **Some projectors**: aggregated search may crash on Android 9 / armeabi-v7a devices; not fixed yet.
 
 ---
@@ -83,7 +84,7 @@ All installers are on [GitHub Releases · latest](https://github.com/upchr/meow/
 
 Not sure which one? See [Quick start · choose a route](https://upchr.github.io/meow/guide/quick-start.html). Full asset list and checksums: [Downloads & versions](https://upchr.github.io/meow/reference/downloads.html).
 
-> After startup, import your own source config in Settings; the project ships no sources.
+> After startup, built-in Douban, Hongguo and Bilibili entries are ready to use; other common sites still need your own source config imported in Settings.
 
 For build, source-pack and deployment details, see the [docs site](https://upchr.github.io/meow/).
 
@@ -91,10 +92,11 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 
 ## Source ecosystem & packs
 
-Meow ships no content sources; site configs, spider jars and tokens are prepared, imported and updated by you. Supported source ecosystems and upstream formats:
+Meow ships no third-party scraper sources or pirated source packs; apart from a few zero-config public entry points (Douban metadata, Hongguo short dramas and the built-in Bilibili source), site configs, spider jars and tokens are prepared, imported and updated by you. Supported source ecosystems and upstream formats:
 
 | Ecosystem | Site form / config | Support | Upstream |
 |---|---|---|---|
+| 🅱️ Built-in zero-config entries | Douban metadata, Hongguo short dramas, `bili:` (Bilibili) | Ready without config; Hongguo and Bilibili need the Node runtime; Bilibili supports account login, recommendations/popular/zones/anime/live/history and more, quality/codec switching, subtitles, danmaku, comments, triple-action, official intro/outro markers and cache | — |
 | 🔌 CatVod / TVBox / Fongmi spiders | `csp_XXX`; `config.json` / `config.all.json` + `spider` jar | dex / class, per-site extension jars, hardened Guard shells and optional `spiderJvm` field | [Fongmi/TV](https://github.com/Fongmi/TV), [FongMi/CatVodSpider](https://github.com/FongMi/CatVodSpider) |
 | 🧩 drpy rule sources | `api` ending in `.js` / `.mjs` or prefixed `js:` / `node:` | Executed by the drpy Node runtime (in-app on TV / iOS, or PC / Docker plugin) | [hjdhnx/dr_py](https://github.com/hjdhnx/dr_py) |
 | 🐍 Python script sources | `api` ending in `.py` or prefixed `py:` | Executed by pyrt (CPython); TV installs the Python runtime module, iOS bundles it, PC / Docker / fnOS bundle pyrt | — |
@@ -214,7 +216,7 @@ This project is open source under [GNU General Public License v3.0](LICENSE) (GP
 - Free to use, modify and distribute, including commercial use.
 - When distributing, you must provide the corresponding source code, retain copyright and license notices, and license derivative works under the same license.
 - The "猫窝 / Meow" name and icons are not covered by the GPL; modified versions must use a different name and icon.
-- This project ships no content sources; you are responsible for the compliance of what you import.
+- This project ships no third-party scraper sources; it only includes a few zero-config public entry points, and you are responsible for the compliance of what you import and how you use your accounts.
 
 ---
 

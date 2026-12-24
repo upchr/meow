@@ -707,7 +707,7 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
 ### 13.2 首页分类与自定义动作
 
 首页胶囊（开源应用式菜单索引）：**配置**（伪胶囊 `type_id=__bili_account__`，首页/分类页选中
-逻辑会跳过它，点击打开账号弹层）、推荐、热门、分区、动态、番剧、影视、直播、追番、收藏、历史、稍后再看。
+逻辑会跳过它，点击打开账号弹层）、推荐、热门、每周必看、入站必刷、排行榜、分区、动态、番剧、影视、直播、追番、收藏、历史、稍后再看。
 `filters` 给 `分区`（`rid`）、`追番`（`type=1..6`）、`番剧`（`season_type=1/4`）、`影视`（`season_type=2/3/5/7`）使用；
 `收藏` 的筛选组在前端切到该胶囊时通过 `fav_folders` 动态拉取收藏夹列表（横向胶囊）。筛选统一放在分类胶囊下方，
 **横向胶囊行**（不是左侧竖栏），TV 方向键聚焦时自动把当前项滚到该行可视区中间。
@@ -726,7 +726,7 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
 | `account` | `op=status / qr_generate / qr_poll / set_cookie / logout / set_config`；扫码走 passport web qrcode，Cookie 落 `BILI_DATA_DIR/cookie.txt` 并同步 `pan-cookies.json` 的 `bili` 项；不写日志 |
 | `comments` | UGC 用视频 aid、PGC 用第一集 aid 作为 `oid`，WBI `/x/v2/reply/wbi/main` 游标分页（游客也能拿 20 条），旧版 `/x/v2/reply` 兜底 |
 | `replies` | `/x/v2/reply/reply` 楼中楼展开，按 `root`（主评论 rpid）+ `page` 分 20 条翻页 |
-| `related` | UGC `/x/web-interface/archive/related` 相关推荐（最多 12 条，详情页评论下方展示） |
+| `related` | UGC 走 `/x/web-interface/archive/related`；PGC（`ss<season_id>` / `ep<ep_id>`）走 `/pgc/view/web/season` 的 `seasons[]` 取同系列其他季（排除当前季，最多 12 条）；详情页与播放页相关推荐共用 |
 | `fav_folders` | 当前账号收藏夹列表（`/x/v3/fav/folder/created/list-all`），供首页收藏筛选胶囊使用 |
 | `space` | UP 主投稿列表（WBI `/x/space/wbi/arc/search`），UP 主空间页 `SpaceView` 展示头像/等级/签名/粉丝关注、关注按钮、投稿列表与排序分页 |
 | `space_info` | UP 主空间资料（WBI `/x/space/wbi/acc/info` + `/x/relation/stat` + `/x/relation`，失败回落 `/x/web-interface/card`） |
@@ -746,6 +746,8 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
 * `play` 返回 DASH MPD 相对地址 `/api/bili/mpd?type=mpd&kind=ugc|pgc&qn=...`、弹幕
   `/api/bili/danmaku?cid=...` 以及字幕轨 `/api/bili/subtitle?url=...`（B 站字幕 JSON 转 WebVTT）；
   直播 `play` 返回 `/api/bili/live?url=...`（HLS 清单改写分片/密钥走 `/api/proxy/stream`，仅限 B 站 CDN）。
+  有数据时还附带 `highlights`（`/x/player/wbi/v2` `view_points` type=1，最多 60 段）、`energy`（PBP 高能曲线）
+  与 `skips`（官方片头片尾，毫秒段）。
   DASH 请求固定用 `qn=127` 拉完整画质阶梯，`qualities` 返回全部可用档位；默认 `url` 仍按账号 `preferQn`
   （`auto=80`，否则配置值）取最高可用 ≤ 配置档。前端切档保留当前播放位置，从该位置继续。
   无 DASH 时回落 `durl` 代理。
@@ -778,8 +780,8 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
 * `PlayView`/`VideoPlayer` 直取 `/api/bili/subtitle` 的 WebVTT 字幕。B 站专属能力用 `isBiliPlay`
   （站点 api 以 `bili:` 开头或 `builtin:bili`）门禁，其他源不渲染。入口在播放器底栏「弹」开关左侧：
   `VideoPlayer` 新增 `#bar-extra` 插槽，`PlayView` 放一个粉色 B 图标按钮；点开是 B 站专属下拉菜单
-  （哔哩哔哩：播放画质〔显示当前档位〕、发弹幕、一键三连、弹幕管理、弹幕设置、字幕〔多轨时〕、相关推荐、
-  自动连播、缓存本集/整季按可用性显示）。子面板锚在底栏上方
+  （哔哩哔哩：播放画质〔显示当前档位〕、字幕〔多轨时〕、弹幕设置、发弹幕、弹幕管理、一键三连、视频信息、
+  相关推荐、自动连播、B站片头片尾〔存在官方标记时〕、缓存本集/整季按可用性显示）。子面板锚在底栏上方
   `bottom-[4.25rem] right-3`：画质面板（当前档位 `data-tv-first`、切换保进度并持久化 `quality`、切档后延迟把焦点
   钉回 B 图标）；发弹幕面板（滚动/顶部/底部、7 种颜色、当前进度、提交时按实际播放秒数发送，最近发送列表 2 分钟内可
   撤回）；弹幕管理面板（「我发送的」/「举报弹幕」页签，举报列表按当前播放时间距离排序取 XML 里的 dmid，12 种原因，
@@ -830,16 +832,34 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
     （`tv-nav.js` 的 `__meowTvDownFocused` 钩子，其他源不生效）。
   - B 菜单「视频信息」抽屉：展示简介（可折叠）、UP/发布时间/分区、互动计数、标签与热门评论前 6 条，并可跳转详情页看全部评论。
   - B 站弹幕增强（复用同一 dm 面板，仅 `biliPlay` 显示）：字幕防挡（有字幕时弹幕区域压到上方 72%）、屏蔽彩色弹幕、
-    屏蔽超过 30 字的长弹幕；XML 弹幕没有用户等级字段，因此不提供等级过滤。
+    屏蔽超过 30 字的长弹幕；XML p 第 9 项是权重（0–10），见下方权重过滤。
   - 回归修复：设置页首页源开关同步到 TV 手机推送页（PushServer）并补 homeSourceOrder 豁免说明；HomeView 保持首屏一次性替换、
     海报 eager/priority 约定与左右滑越界判据；Following/Space/PlayView 改用 `--fs-lg` 字号 token；SettingsView 禁用态统一 40%。
   - 收尾修复：B 菜单/画质/发弹幕/三连弹框加 `max-h + overflow-y-auto`（对齐底栏更多弹框，遥控器方向键自动滚动）；
-    B 菜单顺序调整为 播放画质→字幕→弹幕设置→发弹幕/弹幕管理/一键三连→视频信息→相关推荐→自动连播→缓存；
+    B 菜单顺序调整为 播放画质→字幕→弹幕设置→发弹幕/弹幕管理/一键三连→视频信息→相关推荐→自动连播→B站片头片尾→缓存；
     PGC 视频信息抽屉用 `ep` 详情 + season id 评论；裸 BV 播放缓存键不再共用、MPD 地址补全 `bvid/cid/aid`、
     相关推荐跳转改用 `P1` 并随切集刷新标题；聚合搜索放行 B 站 BV/av 号精确匹配。
     实机验证：自动连播倒计时跳转、相关推荐标题刷新、缓存离线播放（`离线播放（本机缓存）`）、字幕关闭、
     PGC 信息抽屉/评论、`合集：步步成诗` 选集切换标题、缓存整季批量入队。
+* 2026-12-24 晚间收尾（官方片头片尾 / 高能 / 续播 / 编码 / 权重 / PGC 相关推荐）：
+  - 官方片头片尾：`play` 合并 `/x/player/wbi/v2` `view_points` type=3 与 PGC `/pgc/view/web/season`
+    `episodes[].skip.op/ed`（秒→毫秒、去重），最多 4 段放进 `skips`；`skipWindowFrom` 保留非 0 `openingStart`
+    （PGC 冷开场不误剪）。前端不再弹独立的「是否沿用」，统一并入现有跳过条；B 弹框提供
+    「B站片头片尾：接收 / 不接收」开关（`prefs.biliOfficialSkip`，默认接收；关闭时 `spiderSkip` 清零，
+    其他源与手动/全局标记不受影响；开启时按每集真实官方时间生效）。
+  - 高能进度条：`VideoPlayer` 在 B 站播放时用 `dmHeat` 的 `highEnergyCurveData` / `highEnergyHeatData`
+    优先渲染 `play.energy` / `play.highlights` 高能曲线，替换普通弹幕热力密度带。
+  - 续播提示落点：`scheduleBiliResumeSeek` / `maybeGuardBiliResume` 在目标前持续补 seek（最多 4 次，30 秒超时）；
+    `pendingResumeTip` 仅当进度真正落到目标 10 秒内（短目标按 20% 容差）后才显示「已从 X 继续播放」，
+    再把 TV 焦点钉到提示条「从头开始」；未落点不提前弹提示。
+  - 画质/编码：`utils/biliCodec.ts` 的 `filterBiliQualities` 按 `detectCodecCaps()` 过滤设备解不了的档位，
+    播放失败用 `nextLowerBiliQuality` 自动降档；编码选项仍按账号配置。
+  - 弹幕权重：XML `<d p>` 第 9 项（或 `w` 属性）解析为 `weight`（0–10）；`prefs.biliDmMinWeight`
+    在 B 站弹幕增强面板提供「屏蔽等级」（全部 / ≥3 / ≥5 / ≥7 / ≥9）。
+  - PGC 相关推荐：`related(ss.../ep...)` 返回同系列 `seasons[]`，详情页与播放页 B 菜单均可跳转其他季。
+  - 长按 OK 一键三连：TV 壳 `MainActivity` 550ms 长按钩子只对 B 站播放页触发三连，短按仍走正常 OK 焦点点击。
 * 单测：`server/drpy/tests/bili.test.mjs`（WBI 向量、Cookie 解析、MPD/编码与单档位输出、QR 轮询、URLSearchParams、直播 HLS、
   字幕 VTT、PGC 预告线路、历史/动态/稍后再看、收藏/追番/UP 主/合集、搜索细分筛选、互动写操作（含评论回复/点赞/删除/举报、
-  弹幕发送 `rnd`/撤回/举报）、三连、历史/稍后再看管理、空间信息与风控文案、完整画质阶梯与默认档位、相关推荐与楼中楼等，共 27 项）
-  已加入 `server/drpy/package.json` 的 `test` 链。
+  弹幕发送 `rnd`/撤回/举报）、三连、历史/稍后再看管理、空间信息与风控文案、完整画质阶梯与默认档位、相关推荐与楼中楼、
+  PGC skip 与 view_points 等，共 28 项）已加入 `server/drpy/package.json` 的 `test` 链；前端单测见
+  `tests/bili-skip-and-weight.test.ts`、`tests/bili-advanced-interactions.test.ts`、`tests/bili-codec.test.ts`。
