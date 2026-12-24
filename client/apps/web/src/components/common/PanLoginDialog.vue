@@ -531,7 +531,7 @@ onBeforeUnmount(() => {
             </div>
             <div
               v-if="sites.length"
-              class="grid max-h-[38vh] grid-cols-2 gap-1 overflow-y-auto md:max-h-[55vh] md:grid-cols-1"
+              class="grid max-h-[38vh] grid-cols-2 gap-1 overflow-y-auto md:max-h-[78vh] md:grid-cols-1"
             >
               <button
                 v-for="s in sites"
