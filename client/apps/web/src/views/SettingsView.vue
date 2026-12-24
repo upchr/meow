@@ -2152,16 +2152,17 @@ watch(
   { immediate: true },
 )
 
-// ---------------------------------------------------------------- 网盘登录（PC/Web/iOS）
+// ---------------------------------------------------------------- 网盘登录（全端）
 /** 各网盘登录态。null = 还没查（不显示"未登录"，避免闪一下） */
 const panLoginOpen = ref(false)
 const panSites = ref<PanSiteStatus[] | null>(null)
 /**
- * TV 壳不显示这个入口：它的 jar 登录界面是 Android 原生 AlertDialog，
- * 本来就弹得出来；再给一个 Web 弹层只会让用户不知道点哪个。
- * 手机跑 TV 壳（isTvShell）同样按 TV 处理。
+ * 2026-12-24：TV 也显示这个入口。
+ * 片库只消费这里的全局账号（设置 → 网盘登录），TV 没有别的入口；
+ * 早先为避免和 jar 原生扫码弹窗「双弹」而隐藏，但 TV 上片库用户找不到
+ * 「设置页在哪登录」，所以统一全端从这里管理。
  */
-const panLoginSupported = currentShell() !== 'tv'
+const panLoginSupported = true
 /** 播放区摘要：登录了几个 / 共几个可登录的（天翼这类做不了的单独排除） */
 const panLoggedCount = computed(
   () => (panSites.value || []).filter((s) => s.loggedIn && s.kind !== 'unsupported').length,

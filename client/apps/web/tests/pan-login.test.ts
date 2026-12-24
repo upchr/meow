@@ -70,10 +70,10 @@ describe('网盘扫码登录：前端弹层与播放页联动', () => {
     expect(src).toMatch(/setInterval\(async \(\) => \{[\s\S]*?\}, 1500\)/)
   })
 
-  it('设置页入口只在非 TV 壳显示，并挂载同一个弹层', () => {
+  it('设置页入口全端显示（TV 也从设置管理全局账号），并挂载同一个弹层', () => {
     const src = read(SETTINGS)
     expect(src).toContain('panLoginSupported')
-    expect(src).toContain("const panLoginSupported = currentShell() !== 'tv'")
+    expect(src).toContain('const panLoginSupported = true')
     expect(src).toContain('PanLoginDialog')
     // 入口文案是盘无关的「登录网盘」：弹层里再按盘切扫码/Cookie/Token/账号密码
     expect(src).toContain('登录网盘')
