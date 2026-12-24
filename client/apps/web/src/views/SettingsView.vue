@@ -280,7 +280,9 @@ const homeSourceRows = computed(() => {
   }))
 })
 function toggleHomeSource(key: HomeSourceKey, v: boolean): void {
-  update(HOME_SOURCE_META[key].pref, v)
+  if (key === 'Douban') update('showDoubanSource', v)
+  else if (key === '红果') update('showHongguoSource', v)
+  else update('showBiliSource', v)
 }
 function focusHomeSourceControl(key: HomeSourceKey, dir: 'up' | 'down'): void {
   void nextTick(() => {
@@ -730,7 +732,7 @@ const SCAN_PUSH_ITEMS: Array<{ group: string; items: string[] }> = [
     group: '弹幕',
     items: ['显示弹幕', '密度', '字号', '透明度', '滚动时长', '显示区域', '屏蔽词', '弹幕 API', '腾讯自动抓取'],
   },
-  { group: '外观', items: ['主题', '明暗', '首页列数', '首页续播卡', '豆瓣', '红果短剧', '哔哩哔哩', '首页源下拉', '上移', '下移', '壁纸', '背景模糊', '壁纸可见度'] },
+  { group: '外观', items: ['主题', '明暗', '首页列数', '首页续播卡', '豆瓣', '红果短剧', '哔哩哔哩', '壁纸', '背景模糊', '壁纸可见度'] },
   { group: '存储', items: ['缓存配额', '超限时', '缓存位置', '历史记录条数'] },
   {
     group: 'WebDAV 同步',
@@ -11277,7 +11279,7 @@ onBeforeUnmount(() => {
           <div class="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              class="rounded-md border border-line bg-card px-2 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-30"
+              class="rounded-md border border-line bg-card px-2 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
               :disabled="row.index === 0"
               :data-home-source-move="`${row.key}-up`"
               :aria-label="`上移${row.name}`"
@@ -11287,7 +11289,7 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              class="rounded-md border border-line bg-card px-2 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-30"
+              class="rounded-md border border-line bg-card px-2 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
               :disabled="row.index === row.total - 1"
               :data-home-source-move="`${row.key}-down`"
               :aria-label="`下移${row.name}`"

@@ -108,7 +108,7 @@ watch(site, () => {
       >
         ← 返回
       </button>
-      <h1 class="min-w-0 flex-1 truncate text-base font-semibold text-ink">我的关注</h1>
+      <h1 class="min-w-0 flex-1 truncate text-[length:var(--fs-lg)] font-semibold text-ink">我的关注</h1>
       <span v-if="total" class="shrink-0 text-xs text-ink-3">{{ total }} 人</span>
     </div>
 

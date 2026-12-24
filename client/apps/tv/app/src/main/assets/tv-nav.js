@@ -2074,6 +2074,9 @@
        * 壳读不到。★ 必须用 markedEl() 而不是裸 querySelector ——
        * 控制栏收起后 class 会短暂残留在隐形按钮上，见 markedEl 的注释。
        */
+      if (markedEl() && action === 'down' && typeof window.__meowTvDownFocused === 'function') {
+        if (window.__meowTvDownFocused()) return true
+      }
       if (!markedEl()) {
         var ev = new KeyboardEvent('keydown', {
           key: key,

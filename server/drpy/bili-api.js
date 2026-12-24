@@ -1993,7 +1993,8 @@ function createClient(overrides) {
   }
 
   function cacheKey(kind, p, qn) {
-    return kind + '|' + (p.bvid || '') + '|' + (p.cid || '') + '|' + (p.ep || '') + '|' + qn
+    // 裸 BV/av 进来时 bvid 还没解析，用 rawId 做键，避免所有裸 BV 撞同一个缓存项
+    return kind + '|' + (p.bvid || p.rawId || '') + '|' + (p.cid || '') + '|' + (p.ep || '') + '|' + qn
   }
 
   function rememberPlay(key, entry) {
@@ -2083,7 +2084,7 @@ function createClient(overrides) {
     for (const v of playCache.values()) {
       if (Date.now() - v.at >= PLAY_CACHE_TTL) continue
       if (v.kind !== kind) continue
-      if ((v.p.bvid || '') !== (p.bvid || '') || (v.p.cid || '') !== (p.cid || '') || (v.p.ep || '') !== (p.ep || '')) continue
+      if ((v.p.bvid || v.p.rawId || '') !== (p.bvid || p.rawId || '') || (v.p.cid || '') !== (p.cid || '') || (v.p.ep || '') !== (p.ep || '')) continue
       if (!v.dash) continue
       if (!best || v.qn >= best.qn) best = v
     }
@@ -2124,7 +2125,9 @@ function createClient(overrides) {
     const preferQn = cfg.quality === 'auto' ? 80 : (parseInt(cfg.quality, 10) || 80)
     // 播放页画质选择器需要完整清晰度阶梯，但默认档仍尊重账号配置（preferQn）。
     const entry = fetchDash(p.kind, p, 127)
-    const subs = fetchSubtitles(p.kind, p)
+    // 裸 BV/av 进入时 fetchDash 会把 bvid/cid/aid 补到 entry.p 上；后续 MPD/弹幕地址必须用补好的参数
+    const ep = entry.p || p
+    const subs = fetchSubtitles(p.kind, ep)
     if (entry.dash) {
       const vids = []
       const seen = new Set()
@@ -2143,19 +2146,20 @@ function createClient(overrides) {
       vids.sort((a, b) => b - a)
       const qualities = vids.map((id) => ({
         name: QUALITY_NAMES[id] || (String(id) + 'P'),
-        url: mpdPath(p.kind, p, id),
+        url: mpdPath(p.kind, ep, id),
       }))
       const eligible = vids.filter((id) => id <= preferQn)
       const chosenQn = eligible.length ? eligible[0] : (vids[0] || preferQn)
       const chosen = qualities[vids.indexOf(chosenQn)]
-      const chosenUrl = chosen ? chosen.url : mpdPath(p.kind, p, chosenQn)
+      const chosenUrl = chosen ? chosen.url : mpdPath(p.kind, ep, chosenQn)
       return Object.assign({
         parse: 0,
         url: chosenUrl,
         format: 'application/dash+xml',
         header: {},
         qualities,
-        danmaku: danmakuPath(p),
+        danmaku: danmakuPath(ep),
+        ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
       }, subs.length ? { subs } : {})
     }
     if (entry.durl && (entry.durl.url || entry.durl.backup_url)) {
@@ -2168,7 +2172,8 @@ function createClient(overrides) {
         url,
         header: {},
         qualities: [{ name: '默认画质', url }],
-        danmaku: danmakuPath(p),
+        danmaku: danmakuPath(ep),
+        ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
       }, subs.length ? { subs } : {})
     }
     throw new Error('B 站 playurl 没有返回可播放流（可能是大会员/地区/风控限制）')

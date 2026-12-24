@@ -127,6 +127,14 @@ export interface Prefs {
   danmakuArea: number
   /** 弹幕屏蔽词，逗号/换行分隔，命中即不显示 */
   danmakuBlock: string
+  /** 显示的弹幕类型：scroll 滚动 / top 顶部 / bottom 底部（逗号分隔，空串=全部不显示） */
+  danmakuTypes: string
+  /** B 站弹幕增强：字幕开启时缩小弹幕显示区域，避免压住字幕（仅 B 站播放页生效） */
+  biliDmSubtitleGuard: boolean
+  /** B 站弹幕增强：屏蔽非白色弹幕 */
+  biliDmHideColored: boolean
+  /** B 站弹幕增强：屏蔽超过 30 字的长弹幕 */
+  biliDmHideLong: boolean
   /**
    * 时间轴弹幕密度带：
    *  - bar：进度条上方独立峰谷图（B 站高能条同款，默认）
@@ -434,6 +442,10 @@ export const DEFAULTS: Prefs = {
   danmakuDuration: 18,
   danmakuArea: 0.55,
   danmakuBlock: '',
+  danmakuTypes: 'scroll,top,bottom',
+  biliDmSubtitleGuard: false,
+  biliDmHideColored: false,
+  biliDmHideLong: false,
   danmakuHeat: 'bar',
   videoFit: 'contain',
   autoNextMode: 'countdown',
@@ -665,6 +677,14 @@ export function getPrefs(): Prefs {
   const migratedSearchThreads = migrateSearchThreadsDefault(out)
   if (migratedSearchThreads) searchThreadsDefaultMigrated = true
   if (!['bar', 'inline', 'off'].includes(out.danmakuHeat)) out.danmakuHeat = 'bar'
+  {
+    const rawTypes = raw.danmakuTypes === undefined ? 'scroll,top,bottom' : String(raw.danmakuTypes || '')
+    const valid = rawTypes
+      .split(',')
+      .map((x) => x.trim())
+      .filter((x) => x === 'scroll' || x === 'top' || x === 'bottom')
+    out.danmakuTypes = Array.from(new Set(valid)).join(',')
+  }
   // 倒计时秒数收紧到 3–30
   const delay = Number(out.autoNextDelay)
   out.autoNextDelay = Number.isFinite(delay) ? Math.min(30, Math.max(3, Math.round(delay))) : 5

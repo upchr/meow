@@ -47,6 +47,8 @@ const EXEMPT: Record<string, string> = {
   rate: '播放态，不是配置项；设置页也没有 UI',
   // 设置页本身没有 UI
   cacheDays: '设置页没有暴露，属历史遗留字段',
+  // 手机页只同步三个内置首页源的显示开关；排序（上移/下移）交互复杂，留在 TV 设置页调整
+  homeSourceOrder: '首页源下拉排序仅在 TV 设置页/桌面端调整，手机推送页不提供排序交互',
   /*
    * 2026-12-14 移出 nativeOnSilent / silentAction：
    * 这两项是 **TV 设置页**的控件（tvMode 才显示 / 播放区常驻），而手机页

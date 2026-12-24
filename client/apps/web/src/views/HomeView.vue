@@ -720,7 +720,7 @@ async function fillFirstScreen(silent = false, retry = 0) {
       }
       if (r && r.msg) lastMsg = String(r.msg)
       const got = r.list || []
-      acc.push(...got)
+      acc.push(...filterBiliDisliked(got))
       pg = Number(r.page || next)
       pc = Number(r.pagecount || 0)
       if (!got.length) break
@@ -746,7 +746,7 @@ async function fillFirstScreen(silent = false, retry = 0) {
       if (!silent) error.value = '该分类暂无数据'
       return
     }
-    list.value = filterBiliDisliked(acc)
+    list.value = acc
     page.value = pg
     pagecount.value = pc
     error.value = ''
@@ -1108,7 +1108,7 @@ function stepClass(delta: number) {
   const nav = classes.value.filter((c) => !isBiliAccount(c.type_id))
   const i = nav.findIndex((c) => c.type_id === activeTid.value)
   const j = i + delta
-  if (i < 0 || j < 0 || j >= nav.length) return
+  if (i < 0 || j < 0 || j >= classes.value.length || j >= nav.length) return
   switchClass(nav[j].type_id)
 }
 /*

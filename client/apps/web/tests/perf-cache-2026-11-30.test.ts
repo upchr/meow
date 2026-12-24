@@ -132,7 +132,7 @@ describe('列表渐进渲染 / 首屏图 / 包体', () => {
   })
 
   it('首屏海报 eager + 高优先级 + async 解码', () => {
-    expect(posterImage).toContain(':loading="priority ? \'eager\' : \'lazy\'"')
+    expect(posterImage).toContain(":loading=\"priority || eager ? 'eager' : 'lazy'\"")
     expect(posterImage).toContain(':fetchpriority="priority ? \'high\' : \'auto\'"')
     expect(posterImage).toContain('decoding="async"')
     // 首页/搜索前 12 张标 priority

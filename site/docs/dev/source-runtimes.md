@@ -778,7 +778,8 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
 * `PlayView`/`VideoPlayer` 直取 `/api/bili/subtitle` 的 WebVTT 字幕。B 站专属能力用 `isBiliPlay`
   （站点 api 以 `bili:` 开头或 `builtin:bili`）门禁，其他源不渲染。入口在播放器底栏「弹」开关左侧：
   `VideoPlayer` 新增 `#bar-extra` 插槽，`PlayView` 放一个粉色 B 图标按钮；点开是 B 站专属下拉菜单
-  （哔哩哔哩：播放画质〔显示当前档位〕、发弹幕、一键三连、弹幕管理）。子面板锚在底栏上方
+  （哔哩哔哩：播放画质〔显示当前档位〕、发弹幕、一键三连、弹幕管理、弹幕设置、字幕〔多轨时〕、相关推荐、
+  自动连播、缓存本集/整季按可用性显示）。子面板锚在底栏上方
   `bottom-[4.25rem] right-3`：画质面板（当前档位 `data-tv-first`、切换保进度并持久化 `quality`、切档后延迟把焦点
   钉回 B 图标）；发弹幕面板（滚动/顶部/底部、7 种颜色、当前进度、提交时按实际播放秒数发送，最近发送列表 2 分钟内可
   撤回）；弹幕管理面板（「我发送的」/「举报弹幕」页签，举报列表按当前播放时间距离排序取 XML 里的 dmid，12 种原因，
@@ -810,6 +811,34 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
     支持关注列表分页与取消关注（`space_dynamics` / `space_collections` / `following_list`）；
   - 历史/稍后再看管理支持多选/全选批量移除、按 UP 与时间筛选；播放页 UGC 每 15 秒（及结束/切集）调用
     `history_report` 上报观看进度。
+* 2026-12-24 播放页进阶（3/4/8）：
+  - 弹幕设置复用 `VideoPlayer` 现有 dm 面板（`openDanmakuSettings()`，右侧锚定）；`prefs.danmakuTypes` 新增滚动/顶部/底部
+    显示类型多选过滤（mode 5 顶部、4 底部，其余滚动），切换立即重过滤当前弹幕，不另建弹幕引擎；
+  - 多语言字幕：`VideoPlayer` 支持 `subs` 多轨切换（`setSubtitleTrack` / `disableSubtitle` / `subtitle-change`），
+    B 菜单「字幕」打开语言选择面板（可关闭字幕）；`play` 返回 UGC 的 `bvid/cid/aid`，裸 `BV` 页也能识别为 B 站 UGC；
+  - 相关推荐 / 自动连播：UGC 自动拉取 `related` 面板（电视焦点可进入列表，点击整页跳转到新 BV 播放）；播完无下一集时
+    按全局 `autoNextMode` 跳转或倒计时相关推荐，`meow.bili.autonext.v1` 开关持久化；
+  - 缓存/下载复用现有片库缓存队列：`ApiServer.isOwnCacheProxyUrl` 放行本机 `/api/bili/mpd` 与 `/api/proxy/stream`；
+    缓存弹幕识别 `/api/bili/danmaku` 直取（`source=bilibili`）。B 菜单提供「缓存本集 / 缓存整季」，实测 MPD+弹幕
+    （`BV18w41197u8`：2 文件 1.9MB + 120 条弹幕）可完成离线缓存。
+* 2026-12-24 播放页增强（续）：
+  - B 站多 P / 合集接入原底栏：`PlayView.ensurePlaylist()` 在只有单集占位时用 detail 返回的剧集表替换，
+    `currentIndex` 支持按 `bvid+cid` / PGC `ep` 对齐；相关推荐/历史裸 BV 也能显示上一集/下一集和原「选集」面板。
+  - 一键三连改为居中弹框：分别「点赞 / 投币 / 收藏 / 一键三连」，复用 `likeBiliVideo` / `coinBiliVideo` /
+    `favoriteBiliVideo` / `tripleBiliVideo` 与 `fetchBiliInteractState`，显示当前已操作状态。
+  - 遥控器在控制栏可见且已有焦点时再次按下键：仅 B 站 UGC 通过 `VideoPlayer` 的 `down-again` 事件打开相关推荐
+    （`tv-nav.js` 的 `__meowTvDownFocused` 钩子，其他源不生效）。
+  - B 菜单「视频信息」抽屉：展示简介（可折叠）、UP/发布时间/分区、互动计数、标签与热门评论前 6 条，并可跳转详情页看全部评论。
+  - B 站弹幕增强（复用同一 dm 面板，仅 `biliPlay` 显示）：字幕防挡（有字幕时弹幕区域压到上方 72%）、屏蔽彩色弹幕、
+    屏蔽超过 30 字的长弹幕；XML 弹幕没有用户等级字段，因此不提供等级过滤。
+  - 回归修复：设置页首页源开关同步到 TV 手机推送页（PushServer）并补 homeSourceOrder 豁免说明；HomeView 保持首屏一次性替换、
+    海报 eager/priority 约定与左右滑越界判据；Following/Space/PlayView 改用 `--fs-lg` 字号 token；SettingsView 禁用态统一 40%。
+  - 收尾修复：B 菜单/画质/发弹幕/三连弹框加 `max-h + overflow-y-auto`（对齐底栏更多弹框，遥控器方向键自动滚动）；
+    B 菜单顺序调整为 播放画质→字幕→弹幕设置→发弹幕/弹幕管理/一键三连→视频信息→相关推荐→自动连播→缓存；
+    PGC 视频信息抽屉用 `ep` 详情 + season id 评论；裸 BV 播放缓存键不再共用、MPD 地址补全 `bvid/cid/aid`、
+    相关推荐跳转改用 `P1` 并随切集刷新标题；聚合搜索放行 B 站 BV/av 号精确匹配。
+    实机验证：自动连播倒计时跳转、相关推荐标题刷新、缓存离线播放（`离线播放（本机缓存）`）、字幕关闭、
+    PGC 信息抽屉/评论、`合集：步步成诗` 选集切换标题、缓存整季批量入队。
 * 单测：`server/drpy/tests/bili.test.mjs`（WBI 向量、Cookie 解析、MPD/编码与单档位输出、QR 轮询、URLSearchParams、直播 HLS、
   字幕 VTT、PGC 预告线路、历史/动态/稍后再看、收藏/追番/UP 主/合集、搜索细分筛选、互动写操作（含评论回复/点赞/删除/举报、
   弹幕发送 `rnd`/撤回/举报）、三连、历史/稍后再看管理、空间信息与风控文案、完整画质阶梯与默认档位、相关推荐与楼中楼等，共 27 项）

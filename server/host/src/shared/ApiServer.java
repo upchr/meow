@@ -8205,9 +8205,11 @@ public class ApiServer {
     }
 
     /**
-     * 精确放行缓存器访问"自家网关代理"的回环地址：仅限当前端口上的 /proxy
-     * 与 /api/cat/proxy。它们只做源站取流，不接受任意目标，不能按普通内网
-     * 地址拦截，但也不能把回环整个放开。
+     * 精确放行缓存器访问"自家网关代理"的回环地址：仅限当前端口上的 /proxy、
+     * /api/cat/proxy、/api/proxy/stream（媒体代理，内部仍按 UrlSafety 校验目标）
+     * 与 /api/bili/mpd（内置 B 站 MPD 清单，BaseURL 指向本机 /api/proxy/stream）。
+     * 它们都只做源站取流/清单生成，不接受任意目标，不能按普通内网地址拦截，
+     * 但也不能把回环整个放开。
      */
     private static boolean isOwnCacheProxyUrl(String url) {
         if (url == null || url.trim().isEmpty()) return false;
@@ -8220,7 +8222,8 @@ public class ApiServer {
             int port = u.getPort();
             if (port != currentPort()) return false;
             String path = u.normalize().getPath();
-            return "/proxy".equals(path) || "/api/cat/proxy".equals(path);
+            return "/proxy".equals(path) || "/api/cat/proxy".equals(path)
+                    || "/api/proxy/stream".equals(path) || "/api/bili/mpd".equals(path);
         } catch (Throwable ignored) {
             return false;
         }
@@ -11256,7 +11259,11 @@ public class ApiServer {
                 // 相关性过滤：部分源（实测 Hxq 等）搜索接口失灵时会原样返回首页
                 // 推荐列表，搜什么词都吐同一批热播。不过滤的话聚合结果里全是
                 // 与关键词无关的条目，用户会以为搜错了。
-                if (!relevant(title, wd)) continue;
+                // 例外：B 站直接搜 BV/av 号时，结果标题里通常不含编号，但 vod_id 精确命中。
+                boolean exactBiliId = "bili".equals(name)
+                        && isBiliIdQuery(wd)
+                        && wd.trim().equalsIgnoreCase(item.optString("vod_id", "").trim());
+                if (!exactBiliId && !relevant(title, wd)) continue;
                 /*
                  * 噪音词过滤：命中片名或备注就从结果里剔除。
                  *
@@ -11317,6 +11324,12 @@ public class ApiServer {
      *  - 关键词较长时（≥3 字）允许只命中前半段，容忍"庆余年" vs "庆余年第二季"
      * 一个字的关键词不做过滤，否则几乎全被误杀。
      */
+    /** 是否 B 站视频编号（BV 号 / av 号）：聚合搜索的片名相关性过滤要放行这类精确 ID 命中。 */
+    private static boolean isBiliIdQuery(String wd) {
+        String s = wd == null ? "" : wd.trim();
+        return s.matches("(?i)^(BV[0-9A-Za-z]+|av\\d+)$");
+    }
+
     private static boolean relevant(String title, String wd) {
         String t = norm(title);
         String w = norm(wd);
@@ -15758,6 +15771,21 @@ public class ApiServer {
                 + "&part=" + urlEnc(part) + "&year=" + year;
 
         if (!direct.isEmpty()) {
+            // B 站引擎：缓存任务拿到的是 `/api/bili/danmaku?...` 相对地址，直接委托运行时取精确 XML
+            if (direct.startsWith("/api/bili/")) {
+                String biliXml = fetchBiliDanmaku(direct);
+                String rawXml = biliXml == null ? "" : biliXml.trim();
+                if (rawXml.contains("<i")) {
+                    out.xml = rawXml;
+                    out.count = countTags(rawXml);
+                    out.source = "bilibili";
+                    out.status = out.count > 0 ? "direct" : "empty";
+                    out.params = "via=bili&direct=1";
+                    System.out.println("[cache] 弹幕快照（B 站直取） " + clean + " ep" + epNo
+                            + " ← " + out.count + " 条");
+                    return out;
+                }
+            }
             String self = extractSelfDanmakuId(direct);
             if (self != null) {
                 String xml = loadDanmakuById(self);

@@ -323,7 +323,7 @@ watch([site, mid], () => {
       >
         ← 返回
       </button>
-      <h1 class="min-w-0 flex-1 truncate text-base font-semibold text-ink">UP主空间</h1>
+      <h1 class="min-w-0 flex-1 truncate text-[length:var(--fs-lg)] font-semibold text-ink">UP主空间</h1>
       <button
         type="button"
         class="shrink-0 rounded-md border border-line bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:border-[#fb7299]/40 hover:text-[#fb7299]"
@@ -376,7 +376,7 @@ watch([site, mid], () => {
         </div>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
-            <h2 class="truncate text-base font-semibold text-ink">{{ info.name }}</h2>
+            <h2 class="truncate text-[length:var(--fs-lg)] font-semibold text-ink">{{ info.name }}</h2>
             <span v-if="info.level" class="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
               LV{{ info.level }}
             </span>

@@ -201,6 +201,12 @@ const props = withDefaults(defineProps<{
   /** 父组件下发的预取状态摘要（诊断面板展示：下集地址/弹幕预热命中了没） */
   prefetchInfo?: string
   title?: string
+  /** 父页面在 overlay 槽里挂了自建弹层（如 B 站菜单）：点击空白处只关弹层，不触发暂停/播放 */
+  externalOverlayOpen?: boolean
+  /** 控制栏已显示时再按遥控器下键：交给父页面打开 B 站推荐（仅 B 站播放页传 true） */
+  downAgainOpensRelated?: boolean
+  /** 当前是否为 B 站播放页：只在该页的弹幕设置面板显示 B 站专属增强项 */
+  biliPlay?: boolean
   /**
    * 元数据就绪后是否自动开始播放（默认 **开**）。
    *
@@ -369,6 +375,12 @@ const emit = defineEmits<{
   (e: 'seek-applied'): void
   /** 手选弹幕源/平台偏好变化（投屏、原生播放器交接需要跟随） */
   (e: 'dm-source-state', payload: { overrideUrl: string; prefer: string }): void
+  /** 外挂字幕轨道切换（B 站多语言字幕等） */
+  (e: 'subtitle-change', index: number, label: string): void
+  /** 点击播放器空白区（供父页面关闭挂载在 overlay 里的自建弹层） */
+  (e: 'wrap-click'): void
+  /** 控制栏显示且已有遥控焦点时再次按方向下键（B 站播放页用来打开相关推荐） */
+  (e: 'down-again'): void
   /** 用户点了「下载到本机」，真正抓分片由父组件负责 */
   (e: 'download'): void
   /** 用户点了「下载整季」 */
@@ -1478,6 +1490,17 @@ const activeMiddle = computed<MiddleSegment | null>(() => {
 const subUrl = ref('')
 const subLabel = ref('')
 let subBlobUrl = ''
+/** 外挂字幕可选轨（仅保留浏览器能渲染的 vtt/srt/ass） */
+const subOptions = computed(() =>
+  (props.subs || [])
+    .map((s, index) => ({ s, index }))
+    .filter(({ s }) => s && s.url && subtitleFormat(s) !== 'other'),
+)
+/** 当前外挂字幕轨原始下标（-1 = 已关闭） */
+const subIndex = ref(0)
+/** 用户手动关闭字幕后，不因 loadSubtitle 的兜底重试又自动恢复 */
+const subDisabled = ref(false)
+let subLoadSeq = 0
 
 function revokeSub() {
   if (subBlobUrl) URL.revokeObjectURL(subBlobUrl)
@@ -1486,21 +1509,39 @@ function revokeSub() {
 }
 
 /**
- * 取第一份**能渲染**的字幕：vtt 原样、srt/ass 各转一次；
+ * 加载指定轨道（默认当前轨）：vtt 原样、srt/ass 各转一次；
  * 其它格式（sub/dvd/图形字幕）直接跳过——那需要完整字幕排版引擎。
+ * 首选轨取不到时按顺序试其它可用轨，避免多语言字幕里某一条失效就整片无字幕。
  */
-async function loadSubtitle() {
+async function loadSubtitle(want = subIndex.value) {
+  const seq = ++subLoadSeq
   revokeSub()
-  for (const s of props.subs || []) {
-    if (!s?.url) continue
+  if (subDisabled.value) {
+    emit('subtitle-change', -1, '')
+    return
+  }
+  const opts = subOptions.value
+  if (!opts.length) {
+    emit('subtitle-change', -1, '')
+    return
+  }
+  let start = opts.findIndex((o) => o.index === want)
+  if (start < 0) start = 0
+  const order = [...opts.slice(start), ...opts.slice(0, start)]
+  for (const opt of order) {
+    if (seq !== subLoadSeq) return
+    const s = opt.s
+    const src = String(s.url || '')
+    if (!src) continue
     const fmt = subtitleFormat(s)
-    if (fmt === 'other') continue
     try {
       // B 站字幕接口本身已是 WebVTT，直接取回，别再把本地接口当上游套一层代理
-      const target = s.url.includes('/api/bili/subtitle') ? s.url : proxyStream(s.url)
+      const target = src.includes('/api/bili/subtitle') ? src : proxyStream(src)
       const r = await fetch(target)
+      if (seq !== subLoadSeq) return
       if (!r.ok) continue
       const text = await r.text()
+      if (seq !== subLoadSeq) return
       if (!text.trim()) continue
       const vtt = fmt === 'srt' ? srtToVtt(text) : fmt === 'ass' ? assToVtt(text) : text
       // assToVtt 对"没有一条 Dialogue"的输入返回空串（可能是纯图形字幕的 sub），
@@ -1510,6 +1551,8 @@ async function loadSubtitle() {
       subBlobUrl = URL.createObjectURL(blob)
       subUrl.value = subBlobUrl
       subLabel.value = s.name || '外挂字幕'
+      subIndex.value = opt.index
+      emit('subtitle-change', opt.index, subLabel.value)
       // 动态插入的 track 不一定自动显示，显式把最后一条置为 showing
       await nextTick()
       const tracks = video.value?.textTracks
@@ -1519,9 +1562,54 @@ async function loadSubtitle() {
       /* 单份字幕取不到就试下一份 */
     }
   }
+  emit('subtitle-change', -1, '')
 }
 
-watch(() => props.subs, () => void loadSubtitle(), { immediate: true })
+/** 切换到下一份外挂字幕（B 站多语言字幕切换用） */
+function cycleSubtitleTrack() {
+  const opts = subOptions.value
+  if (!opts.length) return
+  subDisabled.value = false
+  const cur = opts.findIndex((o) => o.index === subIndex.value)
+  const next = opts[(cur + 1) % opts.length]
+  subIndex.value = next.index
+  void loadSubtitle(next.index)
+}
+
+function setSubtitleTrack(index: number) {
+  if (index < 0) {
+    disableSubtitle()
+    return
+  }
+  if (!subOptions.value.some((o) => o.index === index)) return
+  subDisabled.value = false
+  subIndex.value = index
+  void loadSubtitle(index)
+}
+
+/** 关闭外挂字幕（保留可选轨，重新选择即可恢复） */
+function disableSubtitle() {
+  subLoadSeq++
+  subDisabled.value = true
+  subIndex.value = -1
+  subLabel.value = ''
+  revokeSub()
+  subUrl.value = ''
+  emit('subtitle-change', -1, '')
+}
+
+/** 供 B 站播放页「弹幕设置」入口复用同一套弹幕面板 */
+function openDanmakuSettings() {
+  // 从 B 站菜单打开时没有点击事件，按右侧对齐（与底栏 B 图标同侧）
+  anchorTo('dm')
+  openPanel('dm')
+}
+
+watch(() => props.subs, () => {
+  subDisabled.value = false
+  subIndex.value = 0
+  void loadSubtitle(0)
+}, { immediate: true })
 
 /**
  * 跳过提示的倒计时（秒）。
@@ -7384,6 +7472,19 @@ const dmOpts = computed(() => ({
   duration: prefs.value.danmakuDuration,
   area: prefs.value.danmakuArea,
 }))
+/** B 站字幕防挡：有字幕且开启时把弹幕区域压到上方 72%，避免字幕被弹幕盖住 */
+const dmRenderArea = computed(() => {
+  const base = prefs.value.danmakuArea
+  if (
+    props.biliPlay &&
+    prefs.value.biliDmSubtitleGuard &&
+    !subDisabled.value &&
+    !!subUrl.value
+  ) {
+    return Math.max(0.35, base * 0.72)
+  }
+  return base
+})
 
 /*
  * 胶囊切换后同样定位当前集：用户点「腾疼」是想看这一集在这个来源里的条目，
@@ -7402,7 +7503,7 @@ function patchDmOptions(patch: Partial<Prefs>) {
     opacity: prefs.value.danmakuOpacity,
     scale: prefs.value.danmakuScale,
     duration: prefs.value.danmakuDuration,
-    area: prefs.value.danmakuArea,
+    area: dmRenderArea.value,
     autoFit: prefs.value.danmakuDensity !== 'custom',
   })
 }
@@ -7420,7 +7521,7 @@ function pickDensity(d: Prefs['danmakuDensity']) {
     opacity: prefs.value.danmakuOpacity,
     scale: prefs.value.danmakuScale,
     duration: prefs.value.danmakuDuration,
-    area: prefs.value.danmakuArea,
+    area: dmRenderArea.value,
     autoFit: prefs.value.danmakuDensity !== 'custom',
   })
 }
@@ -7432,7 +7533,7 @@ function tuneDm(patch: { duration?: number; area?: number }) {
     opacity: prefs.value.danmakuOpacity,
     scale: prefs.value.danmakuScale,
     duration: prefs.value.danmakuDuration,
-    area: prefs.value.danmakuArea,
+    area: dmRenderArea.value,
     autoFit: prefs.value.danmakuDensity !== 'custom',
   })
 }
@@ -7448,6 +7549,29 @@ const densityButtons = [
   { value: 'standard' as const, label: '标准', hint: '12 秒 / 区域 70%：默认，与以往一致' },
   { value: 'dense' as const, label: '密集', hint: '9 秒 / 区域 85%：尽量多显示，飞得更快' },
 ]
+const dmTypeButtons = [
+  { value: 'scroll' as const, label: '滚动' },
+  { value: 'top' as const, label: '顶部' },
+  { value: 'bottom' as const, label: '底部' },
+] as const
+function dmTypeOn(t: 'scroll' | 'top' | 'bottom'): boolean {
+  return String(prefs.value.danmakuTypes ?? 'scroll,top,bottom').split(',').includes(t)
+}
+function toggleDmType(t: 'scroll' | 'top' | 'bottom') {
+  const cur = new Set(
+    String(prefs.value.danmakuTypes ?? 'scroll,top,bottom').split(',').filter(Boolean),
+  )
+  if (cur.has(t)) cur.delete(t)
+  else cur.add(t)
+  patchDmOptions({ danmakuTypes: dmTypeButtons.map((x) => x.value).filter((x) => cur.has(x)).join(',') })
+  if (dmRawList.length) applyDmList(dmRawList, dmTotal.value, { keepActive: true })
+}
+function toggleBiliDmPref(key: 'biliDmSubtitleGuard' | 'biliDmHideColored' | 'biliDmHideLong') {
+  patchDmOptions({ [key]: !prefs.value[key] } as Partial<Prefs>)
+  if (key !== 'biliDmSubtitleGuard' && dmRawList.length) {
+    applyDmList(dmRawList, dmTotal.value, { keepActive: true })
+  }
+}
 
 async function runDmSearch() {
   // 按钮不再 disabled（禁用会让焦点环被 tv-nav 搬走），这里防重入
@@ -8002,13 +8126,18 @@ function panelStyle(target: Panel) {
 
 /** 点面板外关闭（面板内部点击用 @click.stop 拦住） */
 function onWrapClick() {
-  if (showEpPanel.value || showLinePanel.value || showDmPanel.value || showMore.value) {
+  const ownPanelOpen =
+    showEpPanel.value || showLinePanel.value || showDmPanel.value || showMore.value
+  if (ownPanelOpen) {
     openPanel(null)
+  }
+  if (ownPanelOpen || props.externalOverlayOpen) {
     // 这次点击的意图是"关浮层"，不是"暂停"。
     // 事件先到 stage（已把 toggle 排进 220ms 队列）再冒泡到这里，
     // 所以撤掉队列即可 —— 不要设 suppressClick，那会误伤下一次点击。
     clearTimeout(clickTimer)
   }
+  emit('wrap-click')
   wake()
 }
 
@@ -8265,6 +8394,25 @@ function isTyping(e: KeyboardEvent): boolean {
 }
 
 // 键盘
+/** tv-nav 在已有遥控焦点时按 ↓ 会直接移动焦点；B 站播放页借此把第二次 ↓ 变成打开相关推荐 */
+function onTvDownFocused(): boolean {
+  if (!props.downAgainOpensRelated || !showCtrl.value || props.externalOverlayOpen) return false
+  if (
+    showEpPanel.value ||
+    showLinePanel.value ||
+    showDmPanel.value ||
+    showMore.value ||
+    showHelp.value ||
+    showDmSearch.value ||
+    seekDialog.value ||
+    locked.value
+  ) {
+    return false
+  }
+  emit('down-again')
+  return true
+}
+
 function onKey(e: KeyboardEvent) {
   const v = video.value
   if (!v) return
@@ -8725,6 +8873,29 @@ function filterByDuration(list: Danmu[]): Danmu[] {
   return list.filter((x) => x.time <= max)
 }
 
+/** 按弹幕类型过滤（滚动 1/2/3/6、底部 4、顶部 5）；空集合表示全部隐藏。 */
+function filterDmTypes(list: Danmu[]): Danmu[] {
+  const raw = String(prefs.value.danmakuTypes ?? 'scroll,top,bottom')
+  const allowed = new Set(raw.split(',').filter(Boolean))
+  return list.filter((x) => {
+    if (x.mode === 4) return allowed.has('bottom')
+    if (x.mode === 5) return allowed.has('top')
+    return allowed.has('scroll')
+  })
+}
+
+/** B 站弹幕增强过滤：只在 B 站播放页生效（XML 无用户等级字段，做数据能支持的项） */
+function filterBiliDmExtras(list: Danmu[]): Danmu[] {
+  if (!props.biliPlay) return list
+  const p = prefs.value
+  if (!p.biliDmHideColored && !p.biliDmHideLong) return list
+  return list.filter((x) => {
+    if (p.biliDmHideColored && String(x.color || '').toLowerCase() !== '#ffffff') return false
+    if (p.biliDmHideLong && String(x.text || '').length > 30) return false
+    return true
+  })
+}
+
 /**
  * 应用一批弹幕（唯一的入口）：记录原始列表 → 按片长过滤 → 交给渲染器 →
  * 更新「可用/共」计数。本地缓存、网络、后台补全三处都走这里，保证口径一致。
@@ -8751,7 +8922,7 @@ function applyDmList(
   dmHeat.value = heat?.counts ?? null
   dmHeatRef.value = heat?.ref ?? 1
   dmHeatBucketSec.value = heat?.bucketSec ?? 0
-  const filtered = filterDanmaku(usable, dmBlockWordsLocal.value)
+  const filtered = filterBiliDmExtras(filterDmTypes(filterDanmaku(usable, dmBlockWordsLocal.value)))
   /*
    * keepActive：后台补全/片长修正只换 queue，不清屏。
    * 走 load() 会把 lastSync 置 -1，紧接着的 sync 必然判成跳转，
@@ -9119,7 +9290,7 @@ async function loadDanmaku(
       dmDiag.value = ''
       dmCount.value = cached.length
       dmLocalCount.value = cached.length
-      dm.value?.load(filterDanmaku(cached, dmBlockWordsLocal.value))
+      dm.value?.load(filterBiliDmExtras(filterDmTypes(filterDanmaku(cached, dmBlockWordsLocal.value))))
       const fv = video.value
       if (fv) dm.value?.sync(fv.currentTime)
     } else {
@@ -9449,7 +9620,7 @@ onMounted(() => {
       opacity: p.danmakuOpacity,
       scale: p.danmakuScale,
       duration: p.danmakuDuration,
-      area: p.danmakuArea,
+      area: dmRenderArea.value,
       autoFit: p.danmakuDensity !== 'custom',
     })
     // 端内原生渲染时弹幕由原生 VlcDanmakuOverlay 画：web 引擎必须关掉，
@@ -9729,6 +9900,8 @@ onMounted(() => {
     failPlay(failure.userMessage, failure.kind, failure)
   })
   window.addEventListener('keydown', onKey)
+  ;(window as unknown as { __meowTvDownFocused?: (() => boolean) | null }).__meowTvDownFocused =
+    onTvDownFocused
   // TV 壳把遥控器方向键全拦下来交给 tv-nav 做焦点移动，播放器就再也收不到
   // ArrowLeft/Right（实测：电视上按左右只移动焦点、视频纹丝不动）。
   // 播放页声明独占方向键，tv-nav 会把按键改派成 DOM keydown 送回来。
@@ -9967,7 +10140,7 @@ watch(prefs, (p) => {
     opacity: p.danmakuOpacity,
     scale: p.danmakuScale,
     duration: p.danmakuDuration,
-    area: p.danmakuArea,
+    area: dmRenderArea.value,
     autoFit: p.danmakuDensity !== 'custom',
   })
   dmOn.value = p.danmaku
@@ -9975,6 +10148,18 @@ watch(prefs, (p) => {
   // 端内原生渲染：开关也要给原生（否则设置页改了开关，原生层照旧显示）
   if (iosNative) iosNativeCmd('dm', p.danmaku ? 1 : 0)
 }, { deep: true })
+
+// 字幕加载/关闭、台词防挡开关变化时，渲染区域要跟着变
+watch(dmRenderArea, (area) => {
+  const p = prefs.value
+  dm.value?.setOptions({
+    opacity: p.danmakuOpacity,
+    scale: p.danmakuScale,
+    duration: p.danmakuDuration,
+    area,
+    autoFit: p.danmakuDensity !== 'custom',
+  })
+})
 
 onBeforeUnmount(() => {
   unmounting = true
@@ -10107,6 +10292,10 @@ onBeforeUnmount(() => {
     }
   }
   window.removeEventListener('keydown', onKey)
+  {
+    const w = window as unknown as { __meowTvDownFocused?: (() => boolean) | null }
+    if (w.__meowTvDownFocused === onTvDownFocused) w.__meowTvDownFocused = null
+  }
   window.removeEventListener('keyup', onKeyUp)
   // 监听留在全局会在每次切集（重建页面）后累积，一次按键续期 N 次
   offTvFocusListener()
@@ -10882,6 +11071,12 @@ defineExpose({
   retryNow,
   /** 停掉并清空当前源（片库决定不走直连时用，避免旧片在后台继续播） */
   stop: stopPlayback,
+  /** 打开现有弹幕设置面板（B 站播放页 B 菜单复用） */
+  openDanmakuSettings,
+  /** 切换下一份外挂字幕 / 指定轨（B 站多语言字幕） */
+  cycleSubtitleTrack,
+  setSubtitleTrack,
+  disableSubtitle,
 })
 </script>
 
@@ -12685,6 +12880,71 @@ defineExpose({
         <p v-if="prefs.danmakuDensity !== 'custom'" class="mt-1 text-[10px] leading-snug text-ink-3">
           小屏/矮屏会自动补偿显示区域与透明度，大屏保持当前参数
         </p>
+      </div>
+
+      <div class="mb-2.5">
+        <div class="mb-1 flex items-center justify-between text-xs text-ink-2">
+          <span>显示类型</span>
+          <span class="text-[10px] text-ink-3">可多选</span>
+        </div>
+        <div class="grid grid-cols-3 gap-1">
+          <button
+            v-for="t in dmTypeButtons"
+            :key="t.value"
+            class="rounded-md py-1.5 text-[11px] transition"
+            :class="
+              dmTypeOn(t.value)
+                ? 'bg-player/25 font-medium text-player'
+                : 'bg-white/8 text-ink-2 hover:bg-white/14'
+            "
+            :aria-pressed="dmTypeOn(t.value)"
+            @click="toggleDmType(t.value)"
+          >
+            {{ t.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="biliPlay" class="mb-2.5 rounded-lg border border-white/10 bg-white/[0.03] p-2">
+        <div class="mb-1.5 flex items-center justify-between text-xs text-ink-2">
+          <span>B 站弹幕增强</span>
+          <span class="text-[10px] text-ink-3">仅本页生效</span>
+        </div>
+        <div class="space-y-1">
+          <button
+            type="button"
+            data-bili-dm-guard
+            class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition hover:bg-white/10"
+            :class="prefs.biliDmSubtitleGuard ? 'bg-player/20 text-player' : 'text-ink-2'"
+            :aria-pressed="prefs.biliDmSubtitleGuard"
+            @click="toggleBiliDmPref('biliDmSubtitleGuard')"
+          >
+            <span class="min-w-0 flex-1">字幕防挡 <span class="text-[10px] text-ink-3">有字幕时弹幕缩到上方</span></span>
+            <span>{{ prefs.biliDmSubtitleGuard ? '开' : '关' }}</span>
+          </button>
+          <button
+            type="button"
+            data-bili-dm-colored
+            class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition hover:bg-white/10"
+            :class="prefs.biliDmHideColored ? 'bg-player/20 text-player' : 'text-ink-2'"
+            :aria-pressed="prefs.biliDmHideColored"
+            @click="toggleBiliDmPref('biliDmHideColored')"
+          >
+            <span class="min-w-0 flex-1">屏蔽彩色弹幕 <span class="text-[10px] text-ink-3">只保留白色</span></span>
+            <span>{{ prefs.biliDmHideColored ? '开' : '关' }}</span>
+          </button>
+          <button
+            type="button"
+            data-bili-dm-long
+            class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition hover:bg-white/10"
+            :class="prefs.biliDmHideLong ? 'bg-player/20 text-player' : 'text-ink-2'"
+            :aria-pressed="prefs.biliDmHideLong"
+            @click="toggleBiliDmPref('biliDmHideLong')"
+          >
+            <span class="min-w-0 flex-1">屏蔽长弹幕 <span class="text-[10px] text-ink-3">超过 30 字</span></span>
+            <span>{{ prefs.biliDmHideLong ? '开' : '关' }}</span>
+          </button>
+        </div>
       </div>
 
       <div class="mb-2.5">
