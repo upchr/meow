@@ -84,6 +84,39 @@
   走开放 API 并支持刷新；Cookie 类网盘（夸克 / UC / 123 / 移动 / 天翼）无 refresh_token，
   只在请求明确鉴权失败时标记失效。
 
+### 1.2.1 网盘片库驱动与 OpenList 上游对照
+
+各家协议以 **OpenListTeam/OpenList** 为上游参考基线，本机只读副本在
+`research/upstream/OpenList`（gitignore，不随仓库分发）。当前固定核对版本：
+`8694677b03d89985cdff144daa0e92b0f14eaabf`（2026-12-24，`git -C research/upstream/OpenList rev-parse HEAD`）。
+上游接口变动时，先按符号名 diff 对应 `drivers/<name>`，更新本表 commit 与 Driver 类头注释，再跑无账号契约自测。
+
+| Provider | 我们的 Driver | OpenList 上游路径 | 关键上游符号 | 备注 / 验证 |
+|---|---|---|---|---|
+| `baidu` | `BaiduDriver` | `drivers/baidu_netdisk` | `List` / `Link` / `linkOfficial` | 另保留 Cookie 网页版（`loginStatus` / `api/list` / `filemetas`），与上游 token 版有差异；TV 真机目录已验证 |
+| `quark` / `uc` | `QuarkDriver` | `drivers/quark_uc` | `QuarkOrUC.List` / `Link` / `getDownloadLink` | 在线播放用 `/file/v2/play`（上游 `/file/v2/play/project` 实测报 `plf_invalid`）；夸克真机目录已验证，UC 待账号 |
+| `aliyun` | `AliyunDriver` | `drivers/aliyundrive_open` | `List` / `Link` / `getDriveInfo` | Token 刷新在 `PanAccounts`；仅 mock 刷新成功 + 真实失败验证，列表/直链待账号 |
+| `pan123` | `Pan123Driver` | `drivers/123_open` | `List` / `Link` / `getDownloadInfo` | OpenAPI 端点与上游一致；列表/直链待账号 |
+| `pan115` | `Pan115Driver` | `drivers/115`、`drivers/115_open` | `Pan115.List` / `Link`；`Open115.List` / `Link` | Cookie 端用 `proapi.115.com/app/chrome/downurl` + `Pan115Crypto` 加解密并透传 `Set-Cookie`；TV 真机目录已验证，播放待账号 |
+| `tianyi` | `TianyiDriver` | `drivers/189` | `Cloud189.List` / `Link` | 网页 Cookie + `listFiles.action` / `getFileInfo.action`；列表/直链待账号 |
+| `mobile139` | `Mobile139Driver` | `drivers/139` | `Yun139.List` / `Link` / `getLink` / `requestRoute` | 签名头与路由策略对齐上游；列表/直链待账号 |
+| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` | `api-pan.xunlei.com/drive/v1`；列表/直链待账号 |
+| `guangya` | `GuangyaDriver` | `drivers/guangyapan` | `GuangYaPan.List` / `Link` / `requestVerificationID` | `api.guangyapan.com`；列表/直链待账号 |
+
+**无账号对齐自测**：`server/host/test-fixtures/PanDriversSelfTest.java` 用本地 mock server 覆盖
+10 家 Provider 的列目录、直链解析、关键请求头/鉴权头与错误码映射。`PanLibrary` 只在设置
+`-Dmeow.test.panApiBase.<provider>=http://127.0.0.1:<port>/<provider>` 时把官方 host 重写到 mock，
+生产默认不生效。运行（先 `build.bat`）：
+
+```bash
+cd server/host
+javac -encoding UTF-8 -cp "classes;libs/*" -d test-fixtures/classes test-fixtures/PanDriversSelfTest.java
+java -cp "classes;test-fixtures/classes;libs/*" core.PanDriversSelfTest
+```
+
+这层测试能拦住“字段改名、端点路径、请求头缺失、错误码映射、直链解析”这类对齐回归；
+真实风控、账号权限、CDN 响应头仍需要对应网盘账号做真机冒烟。
+
 ### 1.3 WebDAV：PROPFIND + 手写切片
 
 - 用 **OkHttp** 发 `PROPFIND`。原因写死在 `Library.java:524-530`：`HttpURLConnection`

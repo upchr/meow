@@ -41,6 +41,11 @@ import java.util.concurrent.TimeUnit;
  * <p>这是共享 Java 后端代码，PC / fnOS / TV 本机网关 / iOS 端内后端共用；
  * 不依赖 FUSE 或系统挂载。凭据统一由 {@link PanAccounts} 从设置页「网盘登录」
  * 的全局账号中心读取，{@code library.json} 只保存 provider/根目录等片库配置。
+ *
+ * <p>各家协议的上游对照（OpenList 仓库路径、固定 commit、关键符号与验证级别）见
+ * {@code site/docs/dev/library-cache.md} 的「网盘驱动上游对照」；无账号回归跑
+ * {@code server/host/test-fixtures/PanDriversSelfTest.java}。上游接口变动时先按表里
+ * 的上游符号核对端点/字段/请求头，再改对应 Driver。
  */
 public final class PanLibrary {
 
@@ -353,6 +358,10 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ 百度网盘
 
+    /**
+     * 上游参考：OpenListTeam/OpenList @ 8694677b drivers/baidu_netdisk（List / Link / linkOfficial）。
+     * 我们另外保留 Cookie 网页版链路（/api/loginStatus、/api/list、/api/filemetas），与上游 token 版不同，改动先跑 PanDriversSelfTest。
+     */
     private static final class BaiduDriver extends Driver {
         String defaultRoot() { return "/"; }
 
@@ -528,7 +537,7 @@ public final class PanLibrary {
             String signed = dlink + (dlink.contains("?") ? "&" : "?") + "access_token=" + enc(token);
             String loc = signed;
             try {
-                Request req = new Request.Builder().url(signed).head().header("User-Agent", "pan.baidu.com").build();
+                Request req = new Request.Builder().url(testApiUrl(signed)).head().header("User-Agent", "pan.baidu.com").build();
                 Response r = NO_REDIRECT.newCall(req).execute();
                 try {
                     if (r.code() >= 300 && r.code() < 400) {
@@ -559,6 +568,10 @@ public final class PanLibrary {
                     + "(KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 "
                     + "Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch";
 
+    /**
+     * 上游参考：OpenListTeam/OpenList @ 8694677b drivers/quark_uc（QuarkOrUC.List / Link / getDownloadLink）。
+     * 差异：我们的在线播放接口用 `/file/v2/play`（上游是 `/file/v2/play/project`，实测前者可用、后者报 plf_invalid）。
+     */
     private static final class QuarkDriver extends Driver {
         private static final ConcurrentHashMap<String, CachedLink> LINK_CACHE = new ConcurrentHashMap<>();
         private static final long LINK_TTL_MS = 90_000L;
@@ -635,7 +648,7 @@ public final class PanLibrary {
          */
         private JSONObject qjson(JSONObject lib, String method, String url, Map<String, String> headers, String body)
                 throws Exception {
-            Request.Builder rb = new Request.Builder().url(url);
+            Request.Builder rb = new Request.Builder().url(testApiUrl(url));
             if (headers != null) {
                 for (Map.Entry<String, String> e : headers.entrySet()) {
                     if (e.getKey() != null && e.getValue() != null) rb.header(e.getKey(), e.getValue());
@@ -883,6 +896,10 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ 阿里云盘
 
+    /**
+     * 上游参考：OpenListTeam/OpenList @ 8694677b drivers/aliyundrive_open（List / Link / getDriveInfo）。
+     * 我们的 Token 刷新在 PanAccounts；列表/直链仍未用真实账号验证，改动优先跑 PanDriversSelfTest。
+     */
     private static final class AliyunDriver extends Driver {
         String defaultRoot() { return "root"; }
 
@@ -968,6 +985,10 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ 123 云盘
 
+    /**
+     * 上游参考：OpenListTeam/OpenList @ 8694677b drivers/123_open（List / Link / getDownloadInfo）。
+     * 端点与 OpenAPI 路径和上游一致；无账号时由 PanDriversSelfTest 锁定字段与错误码映射。
+     */
     private static final class Pan123Driver extends Driver {
         String defaultRoot() { return "0"; }
 
@@ -1046,6 +1067,11 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ 115 网盘
 
+    /**
+     * 上游参考：OpenListTeam/OpenList @ 8694677b drivers/115（Cookie 网页端 List / Link）
+     * 与 drivers/115_open（开放平台 List / Link）。我们额外用 proapi.115.com/app/chrome/downurl
+     * 做 m115 加解密换链并透传 Set-Cookie；改这段优先对照上游并跑 PanDriversSelfTest。
+     */
     private static final class Pan115Driver extends Driver {
         /** pickCode → {url, cdnCookie, at}：浏览器一次起播会连续发多个 Range，短缓存避免每次重跑加密换链。 */
         private static final ConcurrentHashMap<String, String[]> LINK_CACHE = new ConcurrentHashMap<>();
@@ -1146,7 +1172,7 @@ public final class PanLibrary {
             String data = Pan115Crypto.encode(payload.getBytes(StandardCharsets.UTF_8), key);
             String ts = String.valueOf(System.currentTimeMillis());
             Request req = new Request.Builder()
-                    .url("https://proapi.115.com/app/chrome/downurl?t=" + ts)
+                    .url(testApiUrl("https://proapi.115.com/app/chrome/downurl?t=" + ts))
                     .header("Cookie", cookie)
                     .header("User-Agent", "Mozilla/5.0 115Browser/35.6.0.3")
                     .header("Referer", "https://115.com/")
@@ -1280,6 +1306,10 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ 天翼云盘
 
+    /**
+     * 上游参考：OpenListTeam/OpenList @ 8694677b drivers/189（Cloud189.List / Link）。
+     * 我们走网页 Cookie + /api/open/file/listFiles.action 与 /api/portal/getFileInfo.action；无真实账号，靠 PanDriversSelfTest 锁契约。
+     */
     private static final class TianyiDriver extends Driver {
         String defaultRoot() { return "-11"; }
 
@@ -1343,7 +1373,7 @@ public final class PanLibrary {
             String loc = u;
             for (int i = 0; i < 2; i++) {
                 try {
-                    Request req = new Request.Builder().url(loc).head().header("User-Agent", BROWSER_UA).build();
+                    Request req = new Request.Builder().url(testApiUrl(loc)).head().header("User-Agent", BROWSER_UA).build();
                     Response r = NO_REDIRECT.newCall(req).execute();
                     try {
                         if (r.code() >= 300 && r.code() < 400 && r.header("Location") != null) {
@@ -1366,6 +1396,10 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ 中国移动云盘 139
 
+    /**
+     * 上游参考：OpenListTeam/OpenList @ 8694677b drivers/139（Yun139.List / Link / getLink / requestRoute）。
+     * 签名头（Mcloud-Sign、X-Yun-*）与路由策略与上游对齐；无真实账号，靠 PanDriversSelfTest 锁契约。
+     */
     private static final class Mobile139Driver extends Driver {
         String defaultRoot() { return "/"; }
 
@@ -1500,6 +1534,10 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ 迅雷云盘
 
+    /**
+     * 上游参考：OpenListTeam/OpenList @ 8694677b drivers/thunder（XunLeiCommon.List / Link；API_URL=api-pan.xunlei.com/drive/v1）。
+     * 客户端头（x-device-id / x-client-id）与上游对齐；无真实账号，靠 PanDriversSelfTest 锁契约。
+     */
     private static final class ThunderDriver extends Driver {
         String defaultRoot() { return ""; }
 
@@ -1587,6 +1625,10 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ 光鸭云盘
 
+    /**
+     * 上游参考：OpenListTeam/OpenList @ 8694677b drivers/guangyapan（GuangYaPan.List / Link / requestVerificationID）。
+     * 端点 api.guangyapan.com 与上游一致；无真实账号，靠 PanDriversSelfTest 锁契约。
+     */
     private static final class GuangyaDriver extends Driver {
         String defaultRoot() { return ""; }
 
@@ -1663,6 +1705,42 @@ public final class PanLibrary {
 
     // ------------------------------------------------------------ HTTP / 工具
 
+    /**
+     * 测试用：把各家官方 API host 重写到本地 mock（-Dmeow.test.panApiBase.<provider>=http://127.0.0.1:port/<provider>）。
+     * 生产未设置系统属性时原样返回；这样无账号也能对「请求头/路径/响应字段/直链解析」做行为级对齐测试。
+     */
+    private static final String TEST_API_BASE_PROP = "meow.test.panApiBase.";
+    private static final String[][] TEST_API_HOSTS = {
+            {"pan.baidu.com", "baidu"},
+            {"drive.quark.cn", "quark"},
+            {"pc-api.uc.cn", "uc"},
+            {"openapi.alipan.com", "aliyun"},
+            {"open-api.123pan.com", "pan123"},
+            {"webapi.115.com", "pan115"},
+            {"proapi.115.com", "pan115"},
+            {"cloud.189.cn", "tianyi"},
+            {"user-njs.yun.139.com", "mobile139"},
+            {"api-pan.xunlei.com", "thunder"},
+            {"api.guangyapan.com", "guangya"},
+    };
+
+    static String testApiUrl(String url) {
+        if (url == null) return null;
+        int sep = url.indexOf("://");
+        if (sep < 0) return url;
+        int slash = url.indexOf('/', sep + 3);
+        String host = slash < 0 ? url.substring(sep + 3) : url.substring(sep + 3, slash);
+        String rest = slash < 0 ? "" : url.substring(slash);
+        for (String[] pair : TEST_API_HOSTS) {
+            if (!host.equalsIgnoreCase(pair[0])) continue;
+            String base = System.getProperty(TEST_API_BASE_PROP + pair[1], "").trim();
+            if (base.isEmpty()) return url;
+            while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+            return base + rest;
+        }
+        return url;
+    }
+
     private static JSONObject json(String method, String url, Map<String, String> headers, String body)
             throws Exception {
         String text = text(method, url, headers, body);
@@ -1678,7 +1756,7 @@ public final class PanLibrary {
 
     private static String text(String method, String url, Map<String, String> headers, String body)
             throws Exception {
-        Request.Builder rb = new Request.Builder().url(url);
+        Request.Builder rb = new Request.Builder().url(testApiUrl(url));
         if (headers != null) {
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 if (e.getKey() != null && e.getValue() != null) rb.header(e.getKey(), e.getValue());

@@ -144,6 +144,39 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(pan).toContain('use_right", "free_limit"')
     expect(panRoutes).toContain('pickCookies(resp, "__pus", "__puus")')
   })
+
+  it('网盘驱动已标注 OpenList 上游基线，并有 10 家无账号契约自测', () => {
+    const doc = repo('site/docs/dev/library-cache.md')
+    const selfTest = repo('server/host/test-fixtures/PanDriversSelfTest.java')
+    const commit = '8694677b03d89985cdff144daa0e92b0f14eaabf'
+    expect(doc).toContain('### 1.2.1 网盘片库驱动与 OpenList 上游对照')
+    expect(doc).toContain(commit)
+    expect(doc).toContain('test-fixtures/PanDriversSelfTest.java')
+    // 表里逐家列出上游路径与符号，不只写一句“参考 OpenList”
+    for (const upstream of [
+      'drivers/baidu_netdisk',
+      'drivers/quark_uc',
+      'drivers/aliyundrive_open',
+      'drivers/123_open',
+      'drivers/115',
+      'drivers/115_open',
+      'drivers/189',
+      'drivers/139',
+      'drivers/thunder',
+      'drivers/guangyapan',
+    ]) {
+      expect(doc).toContain(upstream)
+    }
+    // 每个 Driver 类头都能看到固定 commit，避免只存在文档里没人维护
+    expect(pan.match(/OpenListTeam\/OpenList @ 8694677b/g)?.length || 0).toBeGreaterThanOrEqual(9)
+    expect(pan).toContain('meow.test.panApiBase.')
+    expect(pan).toContain('static String testApiUrl(String url)')
+    // 自测扫全部 10 家 Provider，且包含错误码映射与 115 回退链路
+    for (const p of PROVIDERS) expect(selfTest).toContain(`"${p}"`)
+    expect(selfTest).toContain('errorSuite(p)')
+    expect(selfTest).toContain('chromeAttempted')
+    expect(selfTest).toContain('mock uses web fallback')
+  })
 })
 
 describe('前端：网盘片库胶囊与添加弹框', () => {
