@@ -501,7 +501,7 @@ export function parseVideoName(fileName: string): ParsedName {
 
   // 清掉画质/编码/发布组这些噪音
   const noise =
-    /^(2160p|1080p|720p|480p|4k|uhd|hdr|web-?dl|webrip|bluray|bdrip|remux|hdtv|x264|x265|h264|h265|hevc|avc|aac|ac3|dts|ddp?5?\.?1|atmos|10bit|8bit|hdr10|fltth|mp4ba|chs|cht|eng|english|chinese)$/i
+    /^(2160p|1080p|720p|480p|4k|uhd|hdr|(19|20)\d{2}\d{3,4}p|web-?dl|webrip|bluray|bdrip|remux|hdtv|x264|x265|h264|h265|hevc|avc|aac|ac3|dts|ddp?5?\.?1|atmos|10bit|8bit|hdr10|fltth|mp4ba|chs|cht|eng|english|chinese)$/i
   const keep: string[] = []
   for (const seg of firstSeg) {
     if (noise.test(seg)) break // 一旦进入画质段，后面的都是发布信息
@@ -606,6 +606,23 @@ function partBaseName(folderTitle: string, parentName: string): string {
   return ''
 }
 
+/**
+ * 单文件目录的片名：网盘里经常把单个电影/剧集放在 `tvtemp`、`新建文件夹` 这类
+ * 临时目录里，目录名不是片名；此时文件名通常带完整片名（如
+ * `The.East.Palace.S01E01...mkv`）。解析不出真片名（`01.mp4` / `S01E01.mkv`）
+ * 时返回空串，继续用目录名，避免把集号当标题。
+ */
+function singleFileTitle(f: { name: string }, p: { title: string }): string {
+  const t = (p.title || '').trim()
+  if (!t || PART_ONLY.test(t)) return ''
+  const bare = f.name.replace(VIDEO_EXT, '')
+  // 文件名只有集号/季集标记时，parseVideoName 会原样退回，不能当片名
+  if (/^(?:s\d{1,2})?(?:e(?:p)?\d{1,4})?$/i.test(t.replace(/[\s._-]/g, ''))) return ''
+  if (/^(?:s\d{1,2}e\d{1,4}|e\d{1,4}|\d{1,4})$/i.test(t)) return ''
+  if (t === bare && /^[\d\s._-]+$/.test(t)) return ''
+  return t
+}
+
 export function groupByTitle(files: LibraryEntry[], folderName = '', parentName = ''): TitleGroup[] {
   const videos = files.filter((f) => isVideoFile(f.name))
   const parsed = videos.map((f) => ({ f, p: parseVideoName(f.name) }))
@@ -613,7 +630,9 @@ export function groupByTitle(files: LibraryEntry[], folderName = '', parentName 
   // （文件夹名剥掉季标记；纯季目录名则退回上一层，见 parseFolderName）
   const folderTitle = parseFolderName(folderName).title || parentName || folderName
   const withEp = parsed.filter((x) => x.p.episode > 0).length
-  const episodic = !!folderTitle && withEp > 0 && withEp * 2 >= parsed.length
+  const onlyTitle = parsed.length === 1 ? singleFileTitle(parsed[0].f, parsed[0].p) : ''
+  // 单文件目录优先用文件名片名（临时目录名不是片名）；多集目录才按文件夹名归剧
+  const episodic = !onlyTitle && !!folderTitle && withEp > 0 && withEp * 2 >= parsed.length
 
   const map = new Map<string, TitleGroup>()
   for (const { f, p } of parsed) {
@@ -622,7 +641,7 @@ export function groupByTitle(files: LibraryEntry[], folderName = '', parentName 
     //   教父三部曲挂着封神海报）。年份天然区分各部（1972/1974/1990）。
     const partOnly = !episodic && PART_ONLY.test(p.title)
     const partBase = partOnly ? partBaseName(folderTitle, parentName) : ''
-    const title = partOnly && partBase ? `${partBase} ${p.title}` : episodic ? folderTitle : p.title
+    const title = partOnly && partBase ? `${partBase} ${p.title}` : episodic ? folderTitle : (onlyTitle || p.title)
     const year = episodic ? 0 : p.year
     const key = `${title}|${year}`
     let g = map.get(key)

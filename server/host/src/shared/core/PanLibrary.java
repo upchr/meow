@@ -284,20 +284,44 @@ public final class PanLibrary {
             return h;
         }
 
-        /** 百度网页版接口的 bdstoken（Cookie 登录时先从页面模板变量取一次）。 */
+        /**
+         * 百度网页版接口的 bdstoken。
+         *
+         * <p>旧的 /api/gettemplatevariable 对扫码登录 Cookie 会返回 errno=-6（实测），
+         * 真正稳定的是 /api/loginStatus：命中 login_info.bdstoken，同时也能区分
+         * “Cookie 失效”与“接口变了”。保留旧接口做兜底，避免影响已可用的环境。
+         */
         private String bdstoken(JSONObject lib) throws Exception {
             String ck = cookie(lib);
             String cacheKey = "baidu-bdstoken|" + ck.hashCode() + "|" + ck.length();
             if (AUX.containsKey(cacheKey)) return AUX.get(cacheKey);
-            String url = "https://pan.baidu.com/api/gettemplatevariable?fields=%5B%22bdstoken%22%5D"
-                    + "&channel=chunlei&clienttype=0&app_id=250528&web=1";
-            JSONObject j = json("GET", url, webHeaders(lib), null);
             String t = "";
-            JSONObject result = j.optJSONObject("result");
-            if (result != null) t = result.optString("bdstoken", "");
-            if (t.isEmpty()) t = j.optString("bdstoken", "");
+            String err = "";
+            try {
+                JSONObject j = json("GET",
+                        "https://pan.baidu.com/api/loginStatus?clienttype=0&app_id=250528&web=1",
+                        webHeaders(lib), null);
+                JSONObject li = j.optJSONObject("login_info");
+                if (li != null) t = li.optString("bdstoken", "");
+                if (t.isEmpty()) err = j.optString("errmsg", "");
+            } catch (Exception e) {
+                err = String.valueOf(e.getMessage());
+            }
             if (t.isEmpty()) {
-                throw new IOException("百度网盘 Cookie 已失效或未返回 bdstoken：" + j.optString("errmsg", ""));
+                try {
+                    String url = "https://pan.baidu.com/api/gettemplatevariable?fields=%5B%22bdstoken%22%5D"
+                            + "&channel=chunlei&clienttype=0&app_id=250528&web=1";
+                    JSONObject j = json("GET", url, webHeaders(lib), null);
+                    JSONObject result = j.optJSONObject("result");
+                    if (result != null) t = result.optString("bdstoken", "");
+                    if (t.isEmpty()) t = j.optString("bdstoken", "");
+                    if (t.isEmpty() && err.isEmpty()) err = j.optString("errmsg", "");
+                } catch (Exception e) {
+                    if (err.isEmpty()) err = String.valueOf(e.getMessage());
+                }
+            }
+            if (t.isEmpty()) {
+                throw new IOException("百度网盘 Cookie 已失效或未返回 bdstoken：" + err);
             }
             AUX.put(cacheKey, t);
             return t;
@@ -377,11 +401,14 @@ public final class PanLibrary {
                         + "%5D&dlink=1&bdstoken=" + enc(bdt)
                         + "&channel=chunlei&clienttype=0&app_id=250528&web=1";
                 JSONObject j = json("GET", url, webHeaders(lib), null);
-                JSONArray arr = j.optJSONArray("list");
+                // 网页版 filemetas 返回的是 info 数组；老接口/部分版本是 list，两个都认
+                JSONArray arr = j.optJSONArray("info");
+                if (arr == null) arr = j.optJSONArray("list");
                 String dlink = arr == null || arr.length() == 0 ? ""
                         : arr.optJSONObject(0).optString("dlink", "");
                 if (dlink.isEmpty()) {
-                    throw new IOException("百度网盘网页未返回文件信息：" + j.optString("errmsg", ""));
+                    throw new IOException("百度网盘网页未返回文件信息：errno=" + j.optInt("errno", -1)
+                            + " " + j.optString("errmsg", ""));
                 }
                 Link l = new Link();
                 l.url = dlink;
@@ -433,6 +460,19 @@ public final class PanLibrary {
                     + "Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch";
 
     private static final class QuarkDriver extends Driver {
+        private static final ConcurrentHashMap<String, CachedLink> LINK_CACHE = new ConcurrentHashMap<>();
+        private static final long LINK_TTL_MS = 90_000L;
+
+        private static final class CachedLink {
+            final Link link;
+            final long at;
+
+            CachedLink(Link link) {
+                this.link = link;
+                this.at = System.currentTimeMillis();
+            }
+        }
+
         private final boolean uc;
 
         QuarkDriver(boolean uc) { this.uc = uc; }
@@ -584,31 +624,68 @@ public final class PanLibrary {
                     || n.endsWith(".rmvb");
         }
 
+        /** 在线播放地址比 /file/download 直链快得多：非会员直链会被限速到 ~0.2MB/s。 */
+        private int resolutionRank(String resolution) {
+            switch (resolution == null ? "" : resolution.toLowerCase(Locale.ROOT)) {
+                case "4k": return 6;
+                case "2k": return 5;
+                case "super": return 4;
+                case "high": return 3;
+                case "normal": return 2;
+                case "low": return 1;
+                default: return 0;
+            }
+        }
+
+        private String pickPlayUrl(JSONArray list) {
+            String best = "";
+            int bestScore = -1;
+            for (int i = 0; list != null && i < list.length(); i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                JSONObject vi = item.optJSONObject("video_info");
+                String u = vi == null ? "" : trim(vi.optString("url", ""));
+                if (u.isEmpty()) continue;
+                // 片库流代理只透传字节，不重写 m3u8，优先选能直接 Range 播放的 mp4
+                boolean m3u8 = "m3u8".equalsIgnoreCase(vi.optString("format", ""))
+                        || "m3u8".equalsIgnoreCase(vi.optString("file_format", ""))
+                        || u.contains(".m3u8");
+                int score = resolutionRank(item.optString("resolution", "")) + (m3u8 ? 0 : 100);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = u;
+                }
+            }
+            return best;
+        }
+
         /**
-         * 夸克非会员下载大文件会返回 23018（download file size limit），
-         * 但视频仍可通过在线播放接口拿到转码/播放地址（HLS 等）。只在
-         * /file/download 失败且是视频时兜底，不改变小文件的直链行为。
+         * 夸克网页/APP 的在线播放地址（转码流）：走 /file/v2/play（不是旧版
+         * /file/v2/play/project，后者会返回 plf_invalid）。优先走免费可用的
+         * 转码流 —— 非会员 /file/download 直链实测限速约 0.2MB/s（2.6GB 1080p
+         * 根本播不动），而转码流实测约 3.6MB/s，与夸克网页播放加载速度一致。
+         * /file/download 仍保留作失败兜底。
          */
         private String playUrl(JSONObject lib, String fid, Map<String, String> h) throws Exception {
+            String u = playUrlAttempt(lib, fid, h, false);
+            if (u.isEmpty()) u = playUrlAttempt(lib, fid, h, true);
+            return u;
+        }
+
+        private String playUrlAttempt(JSONObject lib, String fid, Map<String, String> h, boolean freeRight)
+                throws Exception {
             JSONObject body = new JSONObject()
                     .put("fid", fid)
                     .put("resolutions", "low,normal,high,super,2k,4k")
-                    .put("supports", "fmp4_av,m3u8,dolby_vision");
-            JSONObject j = qjson(lib, "POST", base() + "/file/v2/play/project?pr=ucpro&fr=pc", h, body.toString());
+                    .put("supports", "fmp4,m3u8")
+                    .put("support_archive", 1);
+            if (freeRight) body.put("use_right", "free_limit");
+            JSONObject j = qjson(lib, "POST", base() + "/file/v2/play?pr=ucpro&fr=pc", h, body.toString());
             int code = j.optInt("code", 0);
             if (code != 0) throw new IOException(j.optString("message", "获取播放地址失败"));
             JSONObject data = j.optJSONObject("data");
             JSONArray list = data == null ? null : data.optJSONArray("video_list");
-            if (list != null) {
-                for (int i = 0; i < list.length(); i++) {
-                    JSONObject item = list.optJSONObject(i);
-                    if (item == null) continue;
-                    JSONObject vi = item.optJSONObject("video_info");
-                    String u = vi == null ? "" : trim(vi.optString("url", ""));
-                    if (!u.isEmpty()) return u;
-                }
-            }
-            return "";
+            return pickPlayUrl(list);
         }
 
         /** 旧版扫码只保存了 __pus；下载前确认已经拿到 __puus，避免 CDN 412。 */
@@ -631,12 +708,41 @@ public final class PanLibrary {
             }
         }
 
+        private Link linkResult(String url, Map<String, String> h) {
+            Link l = new Link();
+            l.url = url;
+            l.headers.put("User-Agent", ua());
+            l.headers.put("Referer", referer());
+            l.headers.put("Cookie", h.get("Cookie"));
+            return l;
+        }
+
+        private Link remember(String key, Link link) {
+            // 起播/拖动会连续发十几个 Range，每个都现取签名不现实；短 TTL 缓存，过期或失败再取。
+            if (LINK_CACHE.size() > 64) LINK_CACHE.clear();
+            LINK_CACHE.put(key, new CachedLink(link));
+            return link;
+        }
+
         Link link(JSONObject lib, String folderId, Node file) throws Exception {
+            String cacheKey = cookieCacheKey(lib) + "|" + file.id + "|" + file.size;
+            CachedLink hit = LINK_CACHE.get(cacheKey);
+            if (hit != null && System.currentTimeMillis() - hit.at < LINK_TTL_MS) return hit.link;
             ensureCookieFresh(lib);
             Map<String, String> h = headers(lib);
             h.put("Content-Type", "application/json; charset=utf-8");
             String url = "";
             String downloadErr = "";
+            // 大视频优先拿转码流：直链限速会导致首播/拖动都极慢，转码流与夸克网页一致。
+            if (!uc && isVideo(file.name) && file.size >= 100L * 1024 * 1024) {
+                try {
+                    String play = playUrl(lib, file.id, h);
+                    h = headers(lib);
+                    if (!play.isEmpty()) return remember(cacheKey, linkResult(play, h));
+                } catch (Exception e) {
+                    downloadErr = "在线播放接口失败：" + e.getMessage();
+                }
+            }
             try {
                 JSONObject body = new JSONObject().put("fids", new JSONArray().put(file.id));
                 JSONObject j = qjson(lib, "POST", base() + "/file/download?pr=ucpro&fr=pc", h, body.toString());
@@ -661,14 +767,7 @@ public final class PanLibrary {
                 try {
                     String play = playUrl(lib, file.id, h);
                     h = headers(lib);
-                    if (!play.isEmpty()) {
-                        Link l = new Link();
-                        l.url = play;
-                        l.headers.put("User-Agent", ua());
-                        l.headers.put("Referer", referer());
-                        l.headers.put("Cookie", h.get("Cookie"));
-                        return l;
-                    }
+                    if (!play.isEmpty()) return remember(cacheKey, linkResult(play, h));
                     if (downloadErr.isEmpty()) downloadErr = "网盘未返回播放地址";
                 } catch (Exception e) {
                     String pe = String.valueOf(e.getMessage());
@@ -678,12 +777,7 @@ public final class PanLibrary {
             }
             if (url.isEmpty()) throw new IOException(downloadErr.isEmpty() ? "夸克网盘未返回下载地址"
                     : (downloadErr.startsWith("夸克网盘") ? downloadErr : "夸克网盘：" + downloadErr));
-            Link l = new Link();
-            l.url = url;
-            l.headers.put("Cookie", h.get("Cookie"));
-            l.headers.put("Referer", referer());
-            l.headers.put("User-Agent", ua());
-            return l;
+            return remember(cacheKey, linkResult(url, h));
         }
     }
 

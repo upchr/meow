@@ -113,15 +113,18 @@ describe('后端：原生网盘片库分派与凭据', () => {
     // 百度 Cookie 模式（设置页全局登录保存的是网页 Cookie）
     expect(pan).toContain('listWeb(lib, dir)')
     expect(pan).toContain('/api/gettemplatevariable')
+    expect(pan).toContain('/api/loginStatus?clienttype=0&app_id=250528&web=1')
+    expect(pan).toContain('optJSONArray("info")')
     expect(pan).toContain('/api/list?order=name')
     expect(pan).toContain('/api/filemetas?fsids=')
     // 夸克扫码/下载：必须同时保存 __puus，并在 API 响应里刷新 Cookie；
-    // 大文件下载受限时用 play/project 兜底。
+    // 大视频优先走在线播放流（/file/v2/play，非会员直链会被限速），下载直链兜底。
     expect(pan).toContain('__puus')
     expect(pan).toContain('QUARK_UA')
     expect(pan).toContain('qjson(')
     expect(pan).toContain('ensureCookieFresh(lib)')
-    expect(pan).toContain('/file/v2/play/project')
+    expect(pan).toContain('base() + "/file/v2/play?pr=ucpro&fr=pc"')
+    expect(pan).toContain('use_right", "free_limit"')
     expect(panRoutes).toContain('pickCookies(resp, "__pus", "__puus")')
   })
 })
@@ -141,6 +144,13 @@ describe('前端：网盘片库胶囊与添加弹框', () => {
     expect(view).toContain("type Tab = 'lib' | 'pan' | 'cache'")
     expect(view).toContain('visibleTops')
     expect(view).toContain("tab === 'pan'")
+  })
+
+  it('从播放/深层返回片库根时清详情并补拉 overview，不显示空片库', () => {
+    expect(view).toContain('if (same) {')
+    expect(view).toContain('activeGroup.value = null\n        if (!overview.value) void loadRoot()')
+    const pop = view.slice(view.indexOf('function popTrail()'), view.indexOf('async function openReplace('))
+    expect(pop).toContain('activeGroup.value = null')
   })
 
   it('切换到网盘片库时按 type=pan 过滤，并使用独立添加/编辑弹框', () => {

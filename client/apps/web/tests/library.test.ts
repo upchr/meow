@@ -154,6 +154,25 @@ describe('按片名归组', () => {
     expect(groups.length, '每集各成一组 —— 四位数集号没被识别').toBe(1)
     expect(groups[0].files.map((f) => f.episode)).toEqual([1000, 1001, 1002])
   })
+  it('单文件临时目录：用文件名里的片名，不用 tvtemp 这种目录名', () => {
+    const name = 'The.East.Palace.S01E01.20261080p.NF.WEB-DL.x264.DDP5.1.Atmos.mkv'
+    const groups = groupByTitle(
+      [{ path: `tvtemp/${name}`, name, dir: false, size: 2603979981 }],
+      'tvtemp',
+    )
+    expect(groups.length).toBe(1)
+    expect(groups[0].title).toBe('The East Palace')
+    expect(groups[0].files[0].name).toBe(name)
+  })
+
+  it('单文件但文件名只有集号时仍用目录名（不能把 S01E01 当片名）', () => {
+    const groups = groupByTitle(
+      [{ path: '瑞克和莫蒂/S01E01.mkv', name: 'S01E01.mkv', dir: false, size: 1 }],
+      '瑞克和莫蒂',
+    )
+    expect(groups[0].title).toBe('瑞克和莫蒂')
+  })
+
 })
 
 /**

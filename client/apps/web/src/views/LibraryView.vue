@@ -1241,7 +1241,16 @@ watch(
   ([lib, path]) => {
     const cur = trail.value[trail.value.length - 1]
     const same = cur ? cur.lib === lib && cur.path === path : !lib && !path
-    if (same) return
+    if (same) {
+      // 从播放页/深链返回时 onMounted 因带 lib/path 跳过了 loadRoot；back()/popTrail()
+      // 在 replace 空 query 前先清空 trail，watch 这里会算出 same=true 而提前 return，
+      // 导致 overview 永远是 null → 片库显示为空（刷新才恢复）。根层缺概览时补拉一次。
+      if (!lib && !path) {
+        activeGroup.value = null
+        if (!overview.value) void loadRoot()
+      }
+      return
+    }
     activeGroup.value = null
     if (!lib && !path) {
       // 后退到片库根（没有 lib/path）
@@ -1270,6 +1279,7 @@ function popTrail() {
   trail.value = next
   const t = next[next.length - 1]
   if (!t) {
+    activeGroup.value = null
     router.replace({ query: {} })
     return
   }
@@ -1718,6 +1728,12 @@ onBeforeUnmount(() => {
           <div class="min-w-0 flex-1">
             <h2 class="detail-title font-semibold">{{ activeGroup.title }}</h2>
             <div class="mt-2 text-sm text-ink-3 max-sm:mt-1 max-sm:text-[13px]">{{ groupMeta }}</div>
+            <p
+              v-if="activeGroup.files.length === 1"
+              class="mt-1 break-all text-[11px] leading-relaxed text-ink-4"
+            >
+              {{ activeGroup.files[0].name }}
+            </p>
             <p class="mt-3 text-[11px] leading-relaxed text-ink-3">
               来自片库
               <code class="rounded bg-field px-1">{{ currentLib }}</code>
