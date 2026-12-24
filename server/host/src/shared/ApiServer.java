@@ -2830,6 +2830,14 @@ public class ApiServer {
                 return;
             }
             // 刮削：按片名补海报/年份/豆瓣 id
+            if ("/api/scrape/search".equals(path)) {
+                handleScrapeSearch(ex);
+                return;
+            }
+            if ("/api/scrape/bind".equals(path)) {
+                handleScrapeBind(ex);
+                return;
+            }
             if ("/api/scrape".equals(path)) {
                 handleScrape(ex);
                 return;
@@ -19410,6 +19418,32 @@ public class ApiServer {
         }
         boolean refresh = "1".equals(q.get("refresh")) || "true".equalsIgnoreCase(q.get("refresh"));
         sendJson(ex, 200, core.Scrape.lookup(lib, title, year, refresh).toString());
+    }
+
+    /** 手动选豆瓣条目：GET /api/scrape/search?title=... 返回候选列表（不写缓存）。 */
+    private static void handleScrapeSearch(HttpExchange ex) throws Exception {
+        if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
+            sendJson(ex, 405, "{\"code\":-1,\"msg\":\"method not allowed\"}");
+            return;
+        }
+        Map<String, String> q = query(ex);
+        String title = trimToEmpty(q.get("title"));
+        sendJson(ex, 200, core.Scrape.searchCandidates(title).toString());
+    }
+
+    /** 手动选豆瓣条目：POST /api/scrape/bind {lib,title,year,candidate} 写入手动绑定。 */
+    private static void handleScrapeBind(HttpExchange ex) throws Exception {
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            sendJson(ex, 405, "{\"code\":-1,\"msg\":\"method not allowed\"}");
+            return;
+        }
+        String body = read(ex.getRequestBody());
+        JSONObject in = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
+        String lib = trimToEmpty(in.optString("lib", ""));
+        String title = trimToEmpty(in.optString("title", ""));
+        int year = in.optInt("year", 0);
+        JSONObject candidate = in.optJSONObject("candidate");
+        sendJson(ex, 200, core.Scrape.bindManual(lib, title, year, candidate).toString());
     }
 
     // ---------------------------------------------------------------- transcode

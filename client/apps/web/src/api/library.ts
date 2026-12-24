@@ -1238,6 +1238,69 @@ export interface ScrapedMeta {
    * 复核一次，不沾亲就回退到剧名。
    */
   matchedTitle?: string
+  /** 用户手动绑定的条目：自动刮削不会覆盖 */
+  manual?: boolean
+}
+
+/** 手动选豆瓣条目时的候选项（字段与豆瓣 subject_suggest 对齐）。 */
+export interface ScrapeCandidate {
+  title: string
+  year?: number
+  poster?: string
+  id?: string
+  url?: string
+  type?: string
+  episodes?: number
+}
+
+export interface ScrapeCandidateResult {
+  ok: boolean
+  items: ScrapeCandidate[]
+  msg?: string
+}
+
+/** 手动输入片名检索豆瓣候选；不写缓存、不影响自动刮削绑定。 */
+export async function searchScrapeCandidates(title: string): Promise<ScrapeCandidateResult> {
+  const q = new URLSearchParams({ title })
+  try {
+    const r = await fetch(`${apiBase()}/api/scrape/search?${q}`)
+    if (!r.ok) return { ok: false, items: [], msg: `搜索失败（HTTP ${r.status}）` }
+    const j = (await r.json()) as {
+      ok?: boolean
+      items?: ScrapeCandidate[]
+      msg?: string
+    }
+    return { ok: !!j.ok, items: j.items || [], ...(j.msg ? { msg: j.msg } : {}) }
+  } catch {
+    return { ok: false, items: [], msg: '连不上后端，搜索失败' }
+  }
+}
+
+/**
+ * 把用户选中的豆瓣条目绑定到「原片名 + 年份」。
+ *
+ * key 仍用原片名：之后自动刮削/海报读取走同一个 key，返回的 meta.poster
+ * 就是选中条目对应的海报；后端会标 manual=true，自动刮削不会覆盖。
+ */
+export async function bindScrapeCandidate(
+  lib: string,
+  title: string,
+  year: number,
+  candidate: ScrapeCandidate,
+): Promise<(ScrapedMeta & { msg?: string }) | null> {
+  try {
+    const r = await fetch(`${apiBase()}/api/scrape/bind`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lib, title, year, candidate }),
+    })
+    if (!r.ok) return null
+    const j = (await r.json()) as { ok?: boolean; meta?: ScrapedMeta; msg?: string }
+    if (!j.ok) return j.msg ? { ok: false, msg: j.msg } : null
+    return { ...(j.meta || { ok: true }), ok: true }
+  } catch {
+    return null
+  }
 }
 
 /**

@@ -229,6 +229,10 @@ WebDAV 靠"只接受相对路径"防穿越；本地目录天生是绝对路径�
   会连带清掉旧的全局条目（`ApiServer.java:10878-10886`）。海报必须经 `/api/proxy/image`
   带豆瓣 Referer 取（`library.ts:626-631`），且该端点会**先查本地海报缓存**再发网络
   （`ApiServer.java:11176-11180`）。
+- 手动选条目：`GET /api/scrape/search?title=` 返回豆瓣候选；`POST /api/scrape/bind`
+  `{lib,title,year,candidate}` 写入绑定并标 `manual=true`。自动刮削只读手动绑定，
+  需要用户解除绑定或主动「重新搜刮」才会换；旧缓存里的自动成功记录若命中标题与
+  查询标题不沾亲，会当作未命中重查，避免严格匹配上线前的错配海报永久残留。
 
 ### 1.9 转码兜底
 

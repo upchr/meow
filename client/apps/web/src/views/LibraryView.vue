@@ -21,6 +21,7 @@ import { haptic } from '@/utils/haptic'
 import CachePanel from '@/components/library/CachePanel.vue'
 import LibraryAddDialog from '@/components/library/LibraryAddDialog.vue'
 import PanLibraryDialog from '@/components/library/PanLibraryDialog.vue'
+import ScrapeMatchDialog from '@/components/library/ScrapeMatchDialog.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
@@ -61,6 +62,8 @@ import {
   type LibraryEntry,
   type LibraryOverview,
   type LibraryTop,
+  type ScrapeCandidate,
+  type ScrapedMeta,
   type TitleGroup,
 } from '@/api/library'
 import { useReturnRestore } from '@/composables/useReturnRestore'
@@ -275,7 +278,8 @@ const posters = ref<Record<string, string>>({})
  * 前缀剥掉、按当前 apiBase 重新拼（PC 端口会顺延，写死绝对地址会全裂）。
  * 超过 30 天或超过 4000 条就丢弃/截断，localStorage 只有几 MB。
  */
-const POSTER_STORE_KEY = 'meow.library.posters.v1'
+// v2：严格标题匹配上线后清一次旧错配海报（后端会按新规则重查，可信缓存仍可即时回填）
+const POSTER_STORE_KEY = 'meow.library.posters.v2'
 const POSTER_STORE_TTL = 30 * 24 * 3600_000
 const POSTER_STORE_MAX = 4000
 let posterSaveTimer: number | undefined
@@ -740,7 +744,7 @@ async function runScrapeDirs(
   items.forEach((m, i) => {
     const c = candidates[i]
     if (!c) return
-    const kin = !c.fallback || !m.matchedTitle || titleKin(m.matchedTitle, c.fallback)
+    const kin = !!m.manual || !c.fallback || !m.matchedTitle || titleKin(m.matchedTitle, c.fallback)
     if (m.poster && kin) {
       next[dirKey(lib, c.dir.path)] = posterUrl(m.poster, 'm')
       mirrored.push(m)
@@ -952,18 +956,18 @@ const scrapeMsgOk = ref(true)
  * 必须带 refresh：后端命中缓存会直接返回旧结果，
  * 不带就变成"点了没反应"（缓存里存的就是旧海报）。
  */
-async function rescrapeGroup(g: TitleGroup) {
+async function rescrapeGroup(g: TitleGroup, lib = currentLib.value) {
   if (scrapeBusy.value) return
   scrapeBusy.value = true
   scrapeMsg.value = ''
   try {
     // 刮削名（不是卡片名）：`教父 第1部` 要重搜「教父」，否则又会搜成《封神第一部》
     const want = scrapeTitleOf(g)
-    const m = await scrapeOne(want, g.year, true, currentLib.value)
+    const m = await scrapeOne(want, g.year, true, lib)
     if (m.ok && m.poster) {
       posters.value = {
         ...posters.value,
-        [posterKey(currentLib.value, want, g.year)]: posterUrl(m.poster, 'm'),
+        [posterKey(lib, want, g.year)]: posterUrl(m.poster, 'm'),
       }
       scrapeMsgOk.value = true
       scrapeMsg.value = `已匹配到「${m.title || want}」${m.year ? `（${m.year}）` : ''}`
@@ -986,7 +990,7 @@ async function rescrapeActive() {
 }
 
 /** 解除某一部的刮削绑定（详情页与卡片浮层共用） */
-async function unbindGroup(g: TitleGroup) {
+async function unbindGroup(g: TitleGroup, lib = currentLib.value) {
   if (scrapeBusy.value) return
   if (
     !(await confirmDialog(
@@ -999,9 +1003,9 @@ async function unbindGroup(g: TitleGroup) {
   try {
     // 后端缓存 key 用的是刮削名，解除绑定也必须用同一个名字
     const want = scrapeTitleOf(g)
-    const ok = await unbindScrape(want, g.year, currentLib.value)
+    const ok = await unbindScrape(want, g.year, lib)
     const next = { ...posters.value }
-    delete next[posterKey(currentLib.value, want, g.year)]
+    delete next[posterKey(lib, want, g.year)]
     posters.value = next
     scrapeMsgOk.value = ok
     // 解除后清掉"这个位置刮过了"的记录，否则再进同一目录不会重刮
@@ -1019,36 +1023,133 @@ async function unbindActive() {
   if (g) await unbindGroup(g)
 }
 
+// ------------------------------------------------------------ 手动选豆瓣条目
+//
+// 自动刮削兜不住时（别名 / 课程文件名 / 同名错配），用户可手动输入片名检索
+// 并从豆瓣候选里选一个。绑定写回后端 scrape 缓存并标 manual=true；之后自动
+// 刮削只读不改，直到解除绑定或用户主动重新搜刮。
+
+interface MatchTarget {
+  kind: 'group' | 'dir'
+  lib: string
+  bindTitle: string
+  bindYear: number
+  initialTitle: string
+  targetName: string
+  group?: TitleGroup
+  dir?: LibraryEntry
+}
+
+const matchTarget = ref<MatchTarget | null>(null)
+
+function openMatchForGroup(g: TitleGroup, lib = currentLib.value) {
+  scrapeMsg.value = ''
+  matchTarget.value = {
+    kind: 'group',
+    lib,
+    bindTitle: scrapeTitleOf(g),
+    bindYear: g.year || 0,
+    initialTitle: scrapeTitleOf(g),
+    targetName: g.title,
+    group: g,
+  }
+}
+
+async function openMatchForDir(lib: string, d: LibraryEntry, ancestors: string[] = []) {
+  if (scrapeBusy.value) return
+  scrapeBusy.value = true
+  scrapeMsg.value = ''
+  try {
+    let title = ''
+    try {
+      title = (await coverTitleByProbe(lib, d, ancestors)).title
+    } catch {
+      /* 探测失败时仍允许按目录名手动搜 */
+    }
+    matchTarget.value = {
+      kind: 'dir',
+      lib,
+      bindTitle: title || d.name,
+      bindYear: 0,
+      initialTitle: title || d.name,
+      targetName: d.name,
+      dir: d,
+    }
+  } finally {
+    scrapeBusy.value = false
+  }
+}
+
+function closeMatch() {
+  matchTarget.value = null
+}
+
+function onManualPicked(meta: ScrapedMeta, candidate: ScrapeCandidate) {
+  const t = matchTarget.value
+  if (!t) return
+  const pic = meta.poster ? posterUrl(meta.poster, 'm') : ''
+  if (pic) {
+    const key =
+      t.kind === 'group'
+        ? posterKey(t.lib, t.bindTitle, t.bindYear)
+        : dirKey(t.lib, t.dir?.path || '')
+    posters.value = { ...posters.value, [key]: pic }
+    if (meta.poster) void doMirror([{ poster: meta.poster }])
+  }
+  scrapeMsgOk.value = !!pic
+  scrapeMsg.value = pic
+    ? `已选择豆瓣条目「${meta.title || candidate.title}」${meta.year ? `（${meta.year}）` : ''}`
+    : '已绑定条目，但它没有海报图'
+  matchTarget.value = null
+}
+
 // ------------------------------------------------------------ 卡片浮层
 //
 // 以前「重新搜刮 / 解除绑定」只有进详情页才能点，而错配一眼就能在卡片墙上
 // 看出来（整排《封神》）。卡片上给同一组操作：长按（触屏/TV 遥控没有右键）
 // 或右键唤出，浮层**贴着被长按的那张卡**出现，不做固定角标。
 
-const cardMenu = ref<{ g: TitleGroup; x: number; y: number } | null>(null)
+type CardMenu =
+  | { kind: 'group'; g: TitleGroup; lib: string; x: number; y: number }
+  | { kind: 'dir'; d: LibraryEntry; lib: string; ancestors: string[]; x: number; y: number }
+
+const cardMenu = ref<CardMenu | null>(null)
 let pressTimer: ReturnType<typeof setTimeout> | undefined
 
-function openCardMenu(g: TitleGroup, x: number, y: number) {
-  const w = 200
-  const h = 110
-  cardMenu.value = {
-    g,
-    x: Math.max(8, Math.min(x, window.innerWidth - w - 8)),
+function clampMenuPos(x: number, y: number, h: number): { x: number; y: number } {
+  return {
+    x: Math.max(8, Math.min(x, window.innerWidth - 200 - 8)),
     y: Math.max(8, Math.min(y, window.innerHeight - h - 8)),
   }
+}
+
+function openCardMenu(g: TitleGroup, x: number, y: number, lib = currentLib.value) {
+  cardMenu.value = { kind: 'group', g, lib, ...clampMenuPos(x, y, 150) }
+}
+
+function openDirMenu(d: LibraryEntry, lib: string, ancestors: string[], x: number, y: number) {
+  cardMenu.value = { kind: 'dir', d, lib, ancestors, ...clampMenuPos(x, y, 90) }
 }
 
 function closeCardMenu() {
   cardMenu.value = null
 }
 
-function startCardPress(g: TitleGroup, e: PointerEvent) {
+function startCardPress(g: TitleGroup, e: PointerEvent, lib = currentLib.value) {
   stopCardPress()
   // 右键走 contextmenu，不启动长按计时
   if (e.pointerType === 'mouse' && e.button !== 0) return
   const x = e.clientX
   const y = e.clientY
-  pressTimer = setTimeout(() => openCardMenu(g, x, y), 650)
+  pressTimer = setTimeout(() => openCardMenu(g, x, y, lib), 650)
+}
+
+function startDirPress(d: LibraryEntry, lib: string, ancestors: string[], e: PointerEvent) {
+  stopCardPress()
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  const x = e.clientX
+  const y = e.clientY
+  pressTimer = setTimeout(() => openDirMenu(d, lib, ancestors, x, y), 650)
 }
 
 function stopCardPress() {
@@ -1058,14 +1159,19 @@ function stopCardPress() {
   }
 }
 
-/** 浮层里的两个动作（关掉浮层再执行，避免确认框被浮层盖住） */
-async function cardAct(kind: 'rescrape' | 'unbind') {
+/** 浮层里的动作（关掉浮层再执行，避免确认框/弹框被浮层盖住） */
+async function cardAct(kind: 'rescrape' | 'unbind' | 'match') {
   const m = cardMenu.value
   if (!m) return
-  const g = m.g
   closeCardMenu()
-  if (kind === 'rescrape') await rescrapeGroup(g)
-  else await unbindGroup(g)
+  if (kind === 'match') {
+    if (m.kind === 'group') openMatchForGroup(m.g, m.lib)
+    else void openMatchForDir(m.lib, m.d, m.ancestors)
+    return
+  }
+  if (m.kind !== 'group') return
+  if (kind === 'rescrape') await rescrapeGroup(m.g, m.lib)
+  else await unbindGroup(m.g, m.lib)
 }
 
 /** TV 壳：清空本机的海报副本（后端不可达时就没得回退了，所以要先确认）。 */
@@ -1768,6 +1874,18 @@ onBeforeUnmount(() => {
                 {{ scrapeBusy ? '搜刮中…' : '重新搜刮' }}
               </button>
               <button
+                class="flex items-center gap-1.5 rounded-full bg-card px-4 py-2.5 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40 max-sm:px-3 max-sm:py-2 max-sm:text-[13px]"
+                :disabled="scrapeBusy"
+                title="手动输入片名检索豆瓣，从候选里选一个条目"
+                @click="openMatchForGroup(activeGroup)"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.2-3.2" />
+                </svg>
+                选择豆瓣条目
+              </button>
+              <button
                 v-if="boundPoster"
                 class="flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm text-ink-3 transition hover:bg-card-hover hover:text-hot disabled:opacity-40 max-sm:px-3 max-sm:py-2 max-sm:text-[13px]"
                 :disabled="scrapeBusy"
@@ -1793,7 +1911,7 @@ onBeforeUnmount(() => {
                 {{ scrapeMsg }}
               </span>
               <span v-else-if="!boundPoster" class="text-ink-3">
-                海报按片名「{{ activeGroup.title }}」匹配；搜不到可以改文件夹名再试。
+                未匹配到目录名「{{ activeGroup.title }}」；可点「选择豆瓣条目」手动搜一个。
               </span>
               <!-- TV 壳才有本地副本（Web/PC 上 hasMetaMirror() 为 false，不渲染） -->
               <button
@@ -1955,6 +2073,11 @@ onBeforeUnmount(() => {
                 :key="d.path"
                 class="group block w-full text-left"
                 @click="open(top.id, d.path, d.name)"
+                @contextmenu.prevent="openDirMenu(d, top.id, [], $event.clientX, $event.clientY)"
+                @pointerdown="startDirPress(d, top.id, [], $event)"
+                @pointerup="stopCardPress"
+                @pointerleave="stopCardPress"
+                @pointercancel="stopCardPress"
               >
                 <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
                   <img
@@ -2010,6 +2133,11 @@ onBeforeUnmount(() => {
                 :key="groupKey(g)"
                 class="group block w-full text-left"
                 @click="openRootGroup(top, g)"
+                @contextmenu.prevent="openCardMenu(g, $event.clientX, $event.clientY, top.id)"
+                @pointerdown="startCardPress(g, $event, top.id)"
+                @pointerup="stopCardPress"
+                @pointerleave="stopCardPress"
+                @pointercancel="stopCardPress"
               >
                 <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
                   <img
@@ -2070,6 +2198,11 @@ onBeforeUnmount(() => {
               :key="d.path"
               class="group block w-full text-left"
               @click="open(currentLib, d.path, d.name)"
+              @contextmenu.prevent="openDirMenu(d, currentLib, trail.map((t) => t.name), $event.clientX, $event.clientY)"
+              @pointerdown="startDirPress(d, currentLib, trail.map((t) => t.name), $event)"
+              @pointerup="stopCardPress"
+              @pointerleave="stopCardPress"
+              @pointercancel="stopCardPress"
             >
               <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
                 <img
@@ -2195,22 +2328,43 @@ onBeforeUnmount(() => {
         :style="{ left: cardMenu.x + 'px', top: cardMenu.y + 'px' }"
       >
         <div class="truncate px-3 py-1 text-[length:var(--fs-mini)] text-ink-3">
-          {{ cardMenu.g.title }}
+          {{ cardMenu.kind === 'group' ? cardMenu.g.title : cardMenu.d.name }}
         </div>
         <button
           class="block w-full px-3 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
-          @click="cardAct('rescrape')"
+          @click="cardAct('match')"
         >
-          重新搜刮
+          选择豆瓣条目
         </button>
-        <button
-          class="block w-full px-3 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-hot"
-          @click="cardAct('unbind')"
-        >
-          解除绑定
-        </button>
+        <template v-if="cardMenu.kind === 'group'">
+          <button
+            class="block w-full px-3 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            @click="cardAct('rescrape')"
+          >
+            重新搜刮
+          </button>
+          <button
+            class="block w-full px-3 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-hot"
+            @click="cardAct('unbind')"
+          >
+            解除绑定
+          </button>
+        </template>
       </div>
     </template>
+
+    <!-- 手动选豆瓣条目：详情页按钮、影片卡浮层、目录卡浮层共用 -->
+    <ScrapeMatchDialog
+      v-if="matchTarget"
+      :key="`${matchTarget.lib}|${matchTarget.bindTitle}|${matchTarget.bindYear}|${matchTarget.kind === 'dir' ? matchTarget.dir?.path : matchTarget.targetName}`"
+      :lib="matchTarget.lib"
+      :bind-title="matchTarget.bindTitle"
+      :bind-year="matchTarget.bindYear"
+      :initial-title="matchTarget.initialTitle"
+      :target-name="matchTarget.targetName"
+      @close="closeMatch"
+      @picked="onManualPicked"
+    />
 
     <!-- 添加 / 编辑片库：原位弹框（不跳路由，关掉不刷新本页） -->
     <PanLibraryDialog

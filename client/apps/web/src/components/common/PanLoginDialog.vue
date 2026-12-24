@@ -497,15 +497,15 @@ onBeforeUnmount(() => {
               <div v-if="isQr" class="flex flex-col items-center">
                 <div
                   v-if="phase === 'ready'"
-                  class="flex h-[240px] w-[240px] items-center justify-center rounded-lg bg-white p-2"
+                  class="flex h-[240px] w-[240px] items-center justify-center overflow-hidden bg-white"
                 >
                   <img
                     v-if="qrImageKind === 'image'"
                     :src="qrImageSrc"
                     alt="登录二维码"
-                    class="h-full w-full object-contain"
+                    class="block h-full w-full object-contain"
                   />
-                  <div v-else class="h-full w-full" v-html="qrHtml"></div>
+                  <div v-else class="h-full w-full [&>svg]:block [&>svg]:h-full [&>svg]:w-full" v-html="qrHtml"></div>
                 </div>
                 <div
                   v-else-if="phase === 'loading'"

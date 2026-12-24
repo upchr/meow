@@ -116,6 +116,20 @@ public final class Scrape {
     }
 
     /**
+     * 旧缓存里可能存着严格匹配上线前的错配结果（例如教程文件名被兜底到热门动画）。
+     * 手动绑定直接信任；自动成功记录要求缓存里的命中标题与查询标题沾亲，
+     * 否则当未命中重新查（不改写也不要继续展示错海报）。
+     */
+    private static boolean cacheTrusted(JSONObject hit, String title) {
+        if (hit == null) return false;
+        if (hit.optBoolean("manual", false)) return true;
+        if (!hit.optBoolean("ok", false)) return true;
+        String want = matchKey(title);
+        String got = matchKey(hit.optString("title", ""));
+        return !want.isEmpty() && !got.isEmpty() && relatedTitle(want, got);
+    }
+
+    /**
      * 打开到豆瓣的连接，**系统 DNS 失败时退到 DoH**。
      *
      * <p>为什么不能直接 `url.openConnection()`：这台机器踩过一次真实故障——
@@ -298,7 +312,8 @@ public final class Scrape {
 
         JSONObject c = cache();
         JSONObject hit = c.optJSONObject(key);
-        if (!force && hit != null) {
+        boolean hitTrusted = cacheTrusted(hit, title);
+        if (!force && hitTrusted && hit != null) {
             // 命中的永久保留；未命中的 10 分钟（见 TTL_MISS_MS 的说明）
             long ttl = hit.optBoolean("ok", false) ? KEEP_FOREVER : TTL_MISS_MS;
             if (System.currentTimeMillis() - hit.optLong("at", 0) < ttl) return hit;
@@ -339,7 +354,7 @@ public final class Scrape {
             //       每次抖动都继续覆盖
             //   现在的做法：成功记录不可被失败覆盖；失败只更新 missAt 供退避用。
             JSONObject prev = c.optJSONObject(key);
-            if (prev != null && prev.optBoolean("ok", false)) {
+            if (prev != null && prev.optBoolean("ok", false) && cacheTrusted(prev, title)) {
                 try {
                     // 只记"最近一次查失败的时间"，不动原有字段
                     prev.put("missAt", System.currentTimeMillis());
@@ -536,6 +551,81 @@ public final class Scrape {
         }
     }
 
+    /**
+     * 手动选择豆瓣条目：返回候选列表（不写缓存、不改已有绑定）。
+     *
+     * <p>和自动刮削不同，这里失败要明确告诉用户是「豆瓣请求失败/限流」，
+     * 不能静默当没搜到；候选里的 poster 已是 l_，前端按卡片尺寸自行换算。
+     */
+    public static JSONObject searchCandidates(String title) {
+        JSONObject out = new JSONObject();
+        try {
+            String q = title == null ? "" : title.trim();
+            if (q.isEmpty()) {
+                out.put("ok", false).put("msg", "请输入片名");
+                return out;
+            }
+            SearchResult sr = searchDoubanResult(q, 6_000, 8_000);
+            if (sr.upstreamError) {
+                out.put("ok", false).put("msg", "豆瓣请求失败或限流，请稍后重试");
+                return out;
+            }
+            out.put("ok", true).put("items", sr.items);
+        } catch (Exception e) {
+            try {
+                out.put("ok", false).put("msg", "搜索失败");
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 手动绑定一个豆瓣条目到查询片名（cache key 仍是「原片名+年份」）。
+     *
+     * <p>记录带 {@code manual:true}：自动刮削（{@code enrich} 走 force=false）
+     * 只读这条缓存，不会覆盖；用户点「重新搜刮」（force=true）才允许重查。
+     * 解除绑定仍走 {@link #unbind}，删的是同一个 key。
+     */
+    public static JSONObject bindManual(String lib, String title, int year, JSONObject candidate) {
+        JSONObject out = new JSONObject();
+        try {
+            String q = title == null ? "" : title.trim();
+            if (q.isEmpty() || candidate == null) {
+                out.put("ok", false).put("msg", "缺少片名或条目");
+                return out;
+            }
+            String ctitle = candidate.optString("title", "").trim();
+            if (ctitle.isEmpty()) ctitle = q;
+            JSONObject meta = new JSONObject();
+            meta.put("title", ctitle);
+            int cy = candidate.optInt("year", 0);
+            meta.put("year", cy > 0 ? cy : Math.max(0, year));
+            String poster = candidate.optString("poster", "");
+            if (!poster.isEmpty()) meta.put("poster", bigPoster(poster));
+            for (String k : new String[]{"id", "url", "type"}) {
+                String v = candidate.optString(k, "");
+                if (!v.isEmpty()) meta.put(k, v);
+            }
+            int eps = candidate.optInt("episodes", 0);
+            if (eps > 0) meta.put("episodes", eps);
+            meta.put("ok", true);
+            meta.put("manual", true);
+            meta.put("at", System.currentTimeMillis());
+            synchronized (Scrape.class) {
+                cache().put(keyOf(lib, q, year), meta);
+                persist();
+            }
+            out.put("ok", true).put("meta", meta);
+        } catch (Exception e) {
+            try {
+                out.put("ok", false).put("msg", "保存绑定失败");
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
     /** 抽出一段连续中文（片名里最常见的那部分）。 */
     static String chinesePart(String s) {
         if (s == null) return "";
@@ -625,6 +715,7 @@ public final class Scrape {
                 // 前端拿它复核"这条到底沾不沾亲"（季名刮削用，见 LibraryView.doScrapeDirs）。
                 // 只在命中时回传，刮不到时 title 就是请求名，回传反而会误导。
                 if (ok) merged.put("matchedTitle", meta.optString("title", ""));
+                if (ok && meta.optBoolean("manual", false)) merged.put("manual", true);
                 // 只有上游请求真的失败（非 200/网络异常）才累计限流；
                 // 豆瓣正常返回但没匹配（冷门片/教程/命名怪异）不是限流，
                 // 旧逻辑连续 4 条未命中就标限流，实测把整排教程误判成限流。
@@ -654,7 +745,7 @@ public final class Scrape {
         if (title == null || title.trim().isEmpty()) return false;
         try {
             JSONObject hit = cache().optJSONObject(keyOf(lib, title, year));
-            if (hit == null) return false;
+            if (hit == null || !cacheTrusted(hit, title)) return false;
             long ttl = hit.optBoolean("ok", false) ? KEEP_FOREVER : TTL_MISS_MS;
             return System.currentTimeMillis() - hit.optLong("at", 0) < ttl;
         } catch (Exception e) {

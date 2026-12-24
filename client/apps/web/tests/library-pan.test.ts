@@ -91,6 +91,7 @@ describe('后端：原生网盘片库分派与凭据', () => {
   it('刮削只接受标题沾亲的候选，未命中不当限流', () => {
     const scrape = repo('server/host/src/shared/core/Scrape.java')
     expect(scrape).toContain('relatedTitle(want, t)')
+    expect(scrape).toContain('cacheTrusted(hit, title)')
     expect(scrape).not.toContain('if (fallback == null) fallback = o;')
     expect(scrape).toContain('private static final class SearchResult')
     expect(scrape).toContain('if (code != 200) return new SearchResult(out, true)')
@@ -221,5 +222,52 @@ describe('前端：网盘片库胶囊与添加弹框', () => {
     expect(api).not.toContain('hasAccessToken?: boolean')
     expect(api).not.toContain('refreshToken?: string')
     expect(api).not.toContain('clientSecret?: string')
+  })
+})
+
+describe('手动选豆瓣条目与扫码弹层样式', () => {
+  const view = src('views/LibraryView.vue')
+  const api = src('api/library.ts')
+  const scrape = repo('server/host/src/shared/core/Scrape.java')
+  const apiServer = repo('server/host/src/shared/ApiServer.java')
+  const matchDlg = src('components/library/ScrapeMatchDialog.vue')
+  const loginDlg = src('components/common/PanLoginDialog.vue')
+
+  it('后端提供候选搜索与手动绑定，手动绑定带 manual 标记', () => {
+    expect(apiServer).toContain('"/api/scrape/search".equals(path)')
+    expect(apiServer).toContain('"/api/scrape/bind".equals(path)')
+    expect(scrape).toContain('searchCandidates(String title)')
+    expect(scrape).toContain('bindManual(String lib, String title, int year, JSONObject candidate)')
+    expect(scrape).toContain('meta.put("manual", true)')
+  })
+
+  it('详情页与卡片浮层都能打开手动选择，目录卡也支持长按/右键', () => {
+    expect(view).toContain("import ScrapeMatchDialog")
+    expect(view).toContain('openMatchForGroup')
+    expect(view).toContain('openMatchForDir')
+    expect(view).toContain('选择豆瓣条目')
+    expect(view).toContain('startDirPress')
+    expect(view).toContain('openDirMenu')
+    expect(view).toContain('<ScrapeMatchDialog')
+    expect(api).toContain('searchScrapeCandidates')
+    expect(api).toContain('bindScrapeCandidate')
+  })
+
+  it('手动选择弹框：检索/绑定 + TV 焦点 + 竖屏布局', () => {
+    expect(matchDlg).toContain('data-tv-scope')
+    expect(matchDlg).toContain('data-tv-first')
+    expect(matchDlg).toContain('focusFirst()')
+    expect(matchDlg).toContain('takeOverBackKey()')
+    expect(matchDlg).toContain('tvInputDelegate')
+    expect(matchDlg).toContain('sm:grid-cols-3')
+    expect(matchDlg).toContain('bindScrapeCandidate')
+    expect(matchDlg).toContain('searchScrapeCandidates')
+    expect(matchDlg).toContain('选择豆瓣条目')
+  })
+
+  it('扫码二维码是方角白底，SVG 铺满不溢出', () => {
+    expect(loginDlg).toContain('h-[240px] w-[240px] items-center justify-center overflow-hidden bg-white')
+    expect(loginDlg).not.toContain('rounded-lg bg-white p-2')
+    expect(loginDlg).toContain('[&>svg]:block [&>svg]:h-full [&>svg]:w-full')
   })
 })
