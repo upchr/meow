@@ -202,6 +202,23 @@ public class MainActivity extends Activity {
     private WebViewAssetLoader mAssetLoader;
     /** 主线程 Handler（看门狗与 UI 回投都用它） */
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    /** 长按 OK（仅 B 站播放页）：550ms 触发一键三连，短按在抬手时正常派发 enter */
+    private static final long OK_LONG_PRESS_MS = 550L;
+    private Runnable okLongPressRunnable;
+    private boolean okLongPressFired = false;
+
+    private void cancelOkLongPress() {
+        if (okLongPressRunnable != null) {
+            ui.removeCallbacks(okLongPressRunnable);
+            okLongPressRunnable = null;
+        }
+    }
+
+    private boolean isBiliPlayPage() {
+        if (web == null) return false;
+        String url = web.getUrl();
+        return url != null && url.contains("/play/bili");
+    }
     /** 待导入的配置地址；页面加载完成后执行一次 */
     private String pendingConfig;
 
@@ -1820,6 +1837,35 @@ public class MainActivity extends Activity {
          * 输入法里也没法用方向键选词（2026-11-03 修，状态由页面 focusin/focusout 推来）。
          */
         if (TvBridge.isEditing()) return super.dispatchKeyEvent(event);
+        boolean okKey = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER;
+        if (okKey && isBiliPlayPage()) {
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                cancelOkLongPress();
+                if (okLongPressFired) {
+                    okLongPressFired = false;
+                    return true;
+                }
+                web.evaluateJavascript("window.__meowTvNav&&window.__meowTvNav('enter',0)", null);
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() > 0) return true;
+                okLongPressFired = false;
+                cancelOkLongPress();
+                okLongPressRunnable = () -> {
+                    okLongPressRunnable = null;
+                    if (!okLongPressFired && web != null) {
+                        okLongPressFired = true;
+                        web.evaluateJavascript(
+                                "(function(){try{return !!(window.__meowTvLongOk&&window.__meowTvLongOk())}catch(e){return false}})()",
+                                null);
+                    }
+                };
+                ui.postDelayed(okLongPressRunnable, OK_LONG_PRESS_MS);
+                return true;
+            }
+            return true;
+        }
         if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
         /*
          * 长按不连发：原来每个 repeat 的 ACTION_DOWN 都会转成一次 enter，

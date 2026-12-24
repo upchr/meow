@@ -38,7 +38,14 @@ export function canRestoreTo(top: number, maxScroll: number): boolean {
   return maxScroll + 8 >= top
 }
 
-export function useReturnRestore(key: string): void {
+export interface ReturnRestoreOptions {
+  /** 页面异步加载完再恢复（如详情页要等详情数据落地再用滚动高度） */
+  ready?: () => boolean
+  /** 等 ready 的最长时间（毫秒）；0 = 不等（旧行为） */
+  waitMs?: number
+}
+
+export function useReturnRestore(key: string, opts: ReturnRestoreOptions = {}): void {
   const storageKey = `meow.restore.${key}`
 
   /** 找当前滚动量最大的可见容器（含 window）。 */
@@ -133,6 +140,7 @@ export function useReturnRestore(key: string): void {
     }
     if (!payload) return
 
+    const begin = () => {
     const targetTop = Math.max(0, Number(payload.top) || 0)
     let stopped = false
     let timer = 0
@@ -254,6 +262,46 @@ export function useReturnRestore(key: string): void {
       }
     }
     requestAnimationFrame(() => requestAnimationFrame(attempt))
+    }
+    const waitMs = Math.max(0, Number(opts.waitMs) || 0)
+    if (opts.ready && waitMs > 0 && !opts.ready()) {
+      let waited = 0
+      let waitTimer = 0
+      let cancelled = false
+      const cancelWait = () => {
+        if (cancelled) return
+        cancelled = true
+        if (waitTimer) window.clearTimeout(waitTimer)
+        window.removeEventListener('wheel', onWaitInput, true)
+        window.removeEventListener('touchstart', onWaitInput, true)
+        window.removeEventListener('pointerdown', onWaitInput, true)
+        window.removeEventListener('keydown', onWaitInput, true)
+        cancelRestore = null
+      }
+      const onWaitInput = () => cancelWait()
+      cancelRestore = cancelWait
+      window.addEventListener('wheel', onWaitInput, { capture: true, passive: true })
+      window.addEventListener('touchstart', onWaitInput, { capture: true, passive: true })
+      window.addEventListener('pointerdown', onWaitInput, { capture: true, passive: true })
+      window.addEventListener('keydown', onWaitInput, true)
+      const poll = () => {
+        if (cancelled) return
+        if (opts.ready && opts.ready()) {
+          cancelWait()
+          begin()
+          return
+        }
+        if (waited >= waitMs) {
+          cancelWait()
+          return
+        }
+        waited += 80
+        waitTimer = window.setTimeout(poll, 80)
+      }
+      poll()
+      return
+    }
+    begin()
   }
 
   onMounted(() => {

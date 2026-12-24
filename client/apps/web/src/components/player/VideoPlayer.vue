@@ -94,7 +94,7 @@ import {
   resetDmOffset,
   setDmOffset,
 } from '@/stores/dmOffset'
-import { HEAT_RGB, danmakuHeatData, danmakuHeatGradientFromCounts, danmakuHeatPath } from './dmHeat'
+import { HEAT_RGB, danmakuHeatData, danmakuHeatGradientFromCounts, danmakuHeatPath, highEnergyCurveData, highEnergyHeatData } from './dmHeat'
 import { dmQualityStats, dmQualityWarn } from './dmQuality'
 import { isDesktopShell } from '@/api/appUpdate'
 import { beginWindowDrag, toggleMaximizeOnDblClick } from '@/composables/useWindowDrag'
@@ -207,6 +207,10 @@ const props = withDefaults(defineProps<{
   downAgainOpensRelated?: boolean
   /** 当前是否为 B 站播放页：只在该页的弹幕设置面板显示 B 站专属增强项 */
   biliPlay?: boolean
+  /** B 站官方高能进度曲线（pbp events.default）；B 站播放页用高能进度替换弹幕热力 */
+  biliEnergy?: { stepSec: number; values: number[] } | null
+  /** 官方高能看点区间（view_points type=1）：没有 pbp 曲线时的兜底 */
+  biliHighlights?: Array<{ from: number; to: number; content?: string }> | null
   /**
    * 元数据就绪后是否自动开始播放（默认 **开**）。
    *
@@ -343,6 +347,8 @@ const emit = defineEmits<{
   (e: 'nativePlay'): void
   /** 切集：传目标集的下标 */
   (e: 'switch', index: number): void
+  /** 真正开始出画面（含 MSE/DASH 初始化完成后）：父组件用它兜底续播位置 */
+  (e: 'media-playing', pos: number): void
   /**
    * 播放进度。`final` 表示这是关键节点（暂停/切集/卸载），
    * 消费方可据此决定是否触发跨端同步。
@@ -863,6 +869,8 @@ const dmTotal = ref(0)
 const dmHeat = ref<number[] | null>(null)
 const dmHeatRef = ref(1)
 const dmHeatBucketSec = ref(0)
+/** 当前进度条热力数据是否来自 B 站官方高能看点（tooltip 文案区分「高能」/「N 条」） */
+const dmHeatIsEnergy = ref(false)
 /**
  * 弹幕质量统计（播放信息面板用）：基于**过滤后可用列表**，
  * 与「弹幕 N 条」同口径；不能用 dmRawList（含超片长死数据，数字会对不上）。
@@ -5662,6 +5670,10 @@ function flushProgress(final = false, force = false, posOverride?: number) {
   })
 }
 
+function onMediaPlaying() {
+  emit('media-playing', Number(video.value?.currentTime || 0))
+}
+
 function onTimeUpdate() {
   const v = video.value
   if (!v) return
@@ -7719,9 +7731,7 @@ function clearDmOverride() {
     dmTotal.value = 0
     dmTruncated.value = false
     dmRawList = []
-    dmHeat.value = null
-    dmHeatRef.value = 1
-    dmHeatBucketSec.value = 0
+    clearDanmakuHeat()
     dmQuality.value = null
     dm.value?.clear()
   }
@@ -7847,6 +7857,7 @@ function clearDanmakuForSwitch() {
   dmHeat.value = null
   dmHeatRef.value = 1
   dmHeatBucketSec.value = 0
+    dmHeatIsEnergy.value = false
   dmQuality.value = null
   dmSource.value = ''
   dmDiag.value = ''
@@ -8897,6 +8908,40 @@ function filterBiliDmExtras(list: Danmu[]): Danmu[] {
 }
 
 /**
+ * B 站播放页专用：进度条热力只取官方高能看点（view_points type=1），
+ * 不再用弹幕密度伪造；没有高能区间时宁可不画。
+ */
+function recomputeBiliEnergyHeat() {
+  if (!props.biliPlay) return
+  let heat = highEnergyCurveData(props.biliEnergy, duration.value, 150)
+  if (!heat && props.biliHighlights?.length) {
+    heat = highEnergyHeatData(props.biliHighlights, duration.value, 150)
+  }
+  dmHeat.value = heat?.counts ?? null
+  dmHeatRef.value = heat?.ref ?? 1
+  dmHeatBucketSec.value = heat?.bucketSec ?? 0
+  dmHeatIsEnergy.value = true
+}
+/** 无弹幕/弹幕切换时清密度条：B 站保留官方高能曲线（不随弹幕加载状态清空） */
+function clearDanmakuHeat() {
+  if (props.biliPlay) {
+    recomputeBiliEnergyHeat()
+    return
+  }
+  dmHeat.value = null
+  dmHeatRef.value = 1
+  dmHeatBucketSec.value = 0
+  dmHeatIsEnergy.value = false
+}
+watch(
+  [() => props.biliPlay, () => props.biliEnergy, () => props.biliHighlights, duration],
+  () => {
+    if (props.biliPlay) recomputeBiliEnergyHeat()
+  },
+  { immediate: true },
+)
+
+/**
  * 应用一批弹幕（唯一的入口）：记录原始列表 → 按片长过滤 → 交给渲染器 →
  * 更新「可用/共」计数。本地缓存、网络、后台补全三处都走这里，保证口径一致。
  *
@@ -8914,14 +8959,19 @@ function applyDmList(
   const usable = filterByDuration(raw)
   dmCount.value = usable.length
   dmQuality.value = dmQualityStats(usable, duration.value)
-  /*
-   * 150 桶而不是 300：45 分钟片 = 18 秒/桶，单桶约 180 条。
-   * 300 桶（9 秒/桶）会把分布平均掉，峰谷几乎等高（用户 2026-11-20 反馈）。
-   */
-  const heat = danmakuHeatData(usable, duration.value, 150)
-  dmHeat.value = heat?.counts ?? null
-  dmHeatRef.value = heat?.ref ?? 1
-  dmHeatBucketSec.value = heat?.bucketSec ?? 0
+  if (props.biliPlay) {
+    recomputeBiliEnergyHeat()
+  } else {
+    /*
+     * 150 桶而不是 300：45 分钟片 = 18 秒/桶，单桶约 180 条。
+     * 300 桶（9 秒/桶）会把分布平均掉，峰谷几乎等高（用户 2026-11-20 反馈）。
+     */
+    const heat = danmakuHeatData(usable, duration.value, 150)
+    dmHeat.value = heat?.counts ?? null
+    dmHeatRef.value = heat?.ref ?? 1
+    dmHeatBucketSec.value = heat?.bucketSec ?? 0
+    dmHeatIsEnergy.value = false
+  }
   const filtered = filterBiliDmExtras(filterDmTypes(filterDanmaku(usable, dmBlockWordsLocal.value)))
   /*
    * keepActive：后台补全/片长修正只换 queue，不清屏。
@@ -9298,9 +9348,7 @@ async function loadDanmaku(
     dmTotal.value = 0
     dmTruncated.value = false
     dmRawList = []
-    dmHeat.value = null
-    dmHeatRef.value = 1
-    dmHeatBucketSec.value = 0
+    clearDanmakuHeat()
     dmQuality.value = null
       dmSource.value = ''
       // 诊断参数跟着同一份弹幕走：换了集就作废，不能把上一集的片名留在面板上
@@ -10949,9 +10997,7 @@ watch(
         dmTotal.value = 0
         dmTruncated.value = false
         dmRawList = []
-        dmHeat.value = null
-        dmHeatRef.value = 1
-        dmHeatBucketSec.value = 0
+        clearDanmakuHeat()
         dmQuality.value = null
         dm.value?.clear()
       }
@@ -11115,6 +11161,7 @@ defineExpose({
         @timeupdate="onTimeUpdate"
         @loadedmetadata="onLoaded"
         @durationchange="onLoaded"
+        @playing="onMediaPlaying"
         @ended="onMediaEnded"
       >
         <track
@@ -11944,7 +11991,7 @@ defineExpose({
           class="pointer-events-none absolute bottom-full z-10 mb-1 -translate-x-1/2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[11px] text-ink shadow"
           :style="{ left: tipLeft + '%' }"
         >
-          {{ fmt(tipTime) }}<template v-if="dmHeatTipCount != null"> · {{ dmHeatTipCount }} 条</template>
+          {{ fmt(tipTime) }}<template v-if="dmHeatIsEnergy && dmHeatTipCount != null"> · 高能</template><template v-else-if="dmHeatTipCount != null"> · {{ dmHeatTipCount }} 条</template>
         </div>
       </div>
 

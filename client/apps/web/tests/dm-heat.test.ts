@@ -7,6 +7,8 @@ import {
   danmakuHeatGradientFromCounts,
   danmakuHeatPath,
   heatLevel,
+  highEnergyCurveData,
+  highEnergyHeatData,
 } from '../src/components/player/dmHeat'
 
 describe('弹幕时间轴热度', () => {
@@ -119,5 +121,43 @@ describe('峰谷面积路径（SVG）', () => {
     const ys = [...d.matchAll(/Q[\d.]+,([\d.]+)/g)].map((m) => Number(m[1]))
     expect(Math.min(...ys)).toBeLessThan(60)
     expect(new Set(ys).size).toBeGreaterThan(3)
+  })
+})
+
+describe('B 站高能进度（官方看点 → 山形桶）', () => {
+  it('pbp 曲线按 stepSec 落到桶里取 max，全 0 不画假平线', () => {
+    const d = highEnergyCurveData({ stepSec: 1, values: [0, 10, 20, 30, 0] }, 5, 5)
+    expect(d).not.toBeNull()
+    expect(d!.counts).toHaveLength(5)
+    expect(Math.max(...d!.counts)).toBe(30)
+    expect(d!.ref).toBeGreaterThan(0)
+    expect(highEnergyCurveData({ stepSec: 1, values: [0, 0, 0] }, 3, 3)).toBeNull()
+    expect(highEnergyCurveData(null, 10)).toBeNull()
+  })
+
+  it('只把有效区间铺进桶，区间中心高于两端，桶外为 0', () => {
+    const d = highEnergyHeatData([{ from: 20, to: 40, content: '高能' }], 100, 100)
+    expect(d).not.toBeNull()
+    expect(d!.bucketSec).toBe(1)
+    expect(d!.counts).toHaveLength(100)
+    expect(d!.counts[10]).toBe(0)
+    expect(d!.counts[30]).toBeGreaterThan(d!.counts[20] || 0)
+    expect(d!.counts[30]).toBeGreaterThan(d!.counts[39] || 0)
+    expect(d!.ref).toBeGreaterThan(0)
+  })
+
+  it('无区间/片长未知返回 null，重叠区间取最大不累加', () => {
+    expect(highEnergyHeatData([], 100)).toBeNull()
+    expect(highEnergyHeatData([{ from: 1, to: 2 }], 0)).toBeNull()
+    const d = highEnergyHeatData(
+      [
+        { from: 10, to: 30 },
+        { from: 20, to: 40 },
+      ],
+      100,
+      50,
+    )
+    expect(d).not.toBeNull()
+    expect(Math.max(...d!.counts)).toBeLessThanOrEqual(1.001)
   })
 })

@@ -14,6 +14,8 @@ const host = require('./bili-host')
 const API = 'https://api.bilibili.com'
 const PASSPORT = 'https://passport.bilibili.com'
 const LIVE_BASE = 'https://api.live.bilibili.com'
+// B 站官方「高能进度条」数据（原 api.bilibili.com/pbp/data 已 404，现走 bvc 域名）
+const PBP_BASE = 'https://bvc.bilivideo.com'
 const REFERER = 'https://www.bilibili.com'
 const LIVE_REFERER = 'https://live.bilibili.com'
 
@@ -314,6 +316,15 @@ function proxiedBaseUrl(url) {
     + '&ua=' + encodeURIComponent(host.UA)
 }
 
+function dashVideoCodecTag(v) {
+  if (!v) return ''
+  const codecs = String(v.codecs || '').toLowerCase()
+  if (Number(v.codecid) === 7 || codecs.startsWith('avc1')) return 'avc'
+  if (Number(v.codecid) === 12 || /^(hev1|hvc1)/.test(codecs)) return 'hevc'
+  if (Number(v.codecid) === 13 || codecs.startsWith('av01')) return 'av1'
+  return ''
+}
+
 function pickDashVideo(dash, qn, codec) {
   const arr = Array.isArray(dash && dash.video) ? dash.video : []
   const isAvc = (v) => v && (Number(v.codecid) === 7 || String(v.codecs || '').startsWith('avc1'))
@@ -451,7 +462,8 @@ function createClient(overrides) {
   const subtitleCache = new Map()
   const SUBTITLE_CACHE_TTL = 30 * 60 * 1000
   const SUBTITLE_CACHE_MAX = 24
-  const subtitleListCache = new Map()
+  const playerInfoCache = new Map()
+const pbpCache = new Map()
 
   function hasLoginCookie() {
     try {
@@ -2127,15 +2139,25 @@ function createClient(overrides) {
     const entry = fetchDash(p.kind, p, 127)
     // 裸 BV/av 进入时 fetchDash 会把 bvid/cid/aid 补到 entry.p 上；后续 MPD/弹幕地址必须用补好的参数
     const ep = entry.p || p
-    const subs = fetchSubtitles(p.kind, ep)
+    const playInfo = fetchPlayerInfo(p.kind, ep)
+    const subs = playInfo.subs
+    const pbpEnergy = fetchPbpEnergy(ep)
     if (entry.dash) {
       const vids = []
       const seen = new Set()
+      const qnCodecs = new Map()
       for (const v of (entry.dash.video || [])) {
         const id = Number(v && v.id) || 0
-        if (!id || seen.has(id)) continue
-        seen.add(id)
-        vids.push(id)
+        if (!id) continue
+        const tag = dashVideoCodecTag(v)
+        if (tag && (v.baseUrl || v.base_url)) {
+          if (!qnCodecs.has(id)) qnCodecs.set(id, new Set())
+          qnCodecs.get(id).add(tag)
+        }
+        if (!seen.has(id)) {
+          seen.add(id)
+          vids.push(id)
+        }
       }
       if (!vids.length) {
         for (const v of (entry.dash.video || [])) {
@@ -2147,6 +2169,7 @@ function createClient(overrides) {
       const qualities = vids.map((id) => ({
         name: QUALITY_NAMES[id] || (String(id) + 'P'),
         url: mpdPath(p.kind, ep, id),
+        codecs: Array.from(qnCodecs.get(id) || []),
       }))
       const eligible = vids.filter((id) => id <= preferQn)
       const chosenQn = eligible.length ? eligible[0] : (vids[0] || preferQn)
@@ -2157,10 +2180,11 @@ function createClient(overrides) {
         url: chosenUrl,
         format: 'application/dash+xml',
         header: {},
+        codec: String(cfg.codec || 'auto'),
         qualities,
         danmaku: danmakuPath(ep),
         ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
-      }, subs.length ? { subs } : {})
+      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {})
     }
     if (entry.durl && (entry.durl.url || entry.durl.backup_url)) {
       const target = entry.durl.url || (Array.isArray(entry.durl.backup_url) ? entry.durl.backup_url[0] : '')
@@ -2171,29 +2195,38 @@ function createClient(overrides) {
         parse: 0,
         url,
         header: {},
+        codec: String(cfg.codec || 'auto'),
         qualities: [{ name: '默认画质', url }],
         danmaku: danmakuPath(ep),
         ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
-      }, subs.length ? { subs } : {})
+      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {})
     }
     throw new Error('B 站 playurl 没有返回可播放流（可能是大会员/地区/风控限制）')
   }
 
-  // ---------------------------------------------------------------- 播放增强（字幕 / 直播）
+  // ---------------------------------------------------------------- 播放增强（字幕 / 高能看点 / 直播）
 
-  function fetchSubtitles(kind, p) {
-    if (!p || !p.cid) return []
+  /**
+   * 一次 /x/player/wbi/v2 同时取字幕与官方「高能看点」（view_points type=1）。
+   * 高能看点只用于 B 站播放页进度条，避免再为进度条单独打一次接口。
+   */
+  function fetchPlayerInfo(kind, p) {
+    if (!p || !p.cid) return { subs: [], highlights: [] }
     const key = [kind, p.bvid || '', p.cid || '', p.ep || '', p.aid || ''].join('|')
-    const hit = subtitleListCache.get(key)
-    if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.list.slice()
+    const hit = playerInfoCache.get(key)
+    if (hit && Date.now() - hit.at < 5 * 60 * 1000) {
+      return { subs: hit.subs.slice(), highlights: hit.highlights.map((x) => Object.assign({}, x)) }
+    }
     const params = { cid: p.cid }
     if (p.bvid) params.bvid = p.bvid
     if (p.aid) params.aid = p.aid
     if (kind === 'pgc' && p.ep) params.ep_id = p.ep
     let list = []
+    let highlights = []
     try {
       const j = requestApi('/x/player/wbi/v2', params, { wbi: true, timeout: 2800 })
-      const subs = (j.data && j.data.subtitle && j.data.subtitle.subtitles) || []
+      const data = j.data || {}
+      const subs = (data.subtitle && data.subtitle.subtitles) || []
       for (const s of subs) {
         let u = String((s && s.subtitle_url) || '').trim()
         if (!u) continue
@@ -2206,12 +2239,94 @@ function createClient(overrides) {
           format: 'vtt',
         })
       }
+      const vp = Array.isArray(data.view_points) ? data.view_points : []
+      const seenHl = new Set()
+      for (const x of vp) {
+        if (!x || Number(x.type) !== 1) continue
+        const from = Number(x.from)
+        const to = Number(x.to)
+        if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) continue
+        const a = Math.max(0, from)
+        const b = Math.max(0, to)
+        if (b <= a) continue
+        const sig = a + '-' + b + '-' + String(x.content || '')
+        if (seenHl.has(sig)) continue
+        seenHl.add(sig)
+        highlights.push({ from: a, to: b, content: String(x.content || '') })
+      }
+      highlights.sort((a, b) => a.from - b.from)
+      highlights = highlights.slice(0, 60)
     } catch (_) {
       list = []
+      highlights = []
     }
-    subtitleListCache.set(key, { at: Date.now(), list })
-    if (subtitleListCache.size > 48) subtitleListCache.delete(subtitleListCache.keys().next().value)
-    return list.slice()
+    playerInfoCache.set(key, { at: Date.now(), subs: list.slice(), highlights: highlights.map((x) => Object.assign({}, x)) })
+    if (playerInfoCache.size > 48) playerInfoCache.delete(playerInfoCache.keys().next().value)
+    return { subs: list.slice(), highlights }
+  }
+
+  function fetchSubtitles(kind, p) {
+    return fetchPlayerInfo(kind, p).subs
+  }
+
+  /**
+   * 官方高能进度条曲线：bvc.bilivideo.com/pbp/data?aid&cid&bvid&r=loader。
+   * 返回 events.default（每 step_sec 秒一个弹幕趋势采样点）。最多保留 600 点
+   * （按块取 max，保住峰值），前端再按片长降到 150 桶；失败静默返回 null，
+   * 不阻塞播放。
+   */
+  function fetchPbpEnergy(p) {
+    if (!p || !p.cid) return null
+    const key = [p.bvid || '', p.cid || '', p.aid || '', p.ep || ''].join('|')
+    const hit = pbpCache.get(key)
+    if (hit && Date.now() - hit.at < 5 * 60 * 1000) {
+      return hit.value ? { stepSec: hit.value.stepSec, values: hit.value.values.slice() } : null
+    }
+    let value = null
+    try {
+      const params = { cid: p.cid }
+      if (p.aid) params.aid = p.aid
+      if (p.bvid) params.bvid = p.bvid
+      params.r = 'loader'
+      const url = PBP_BASE + '/pbp/data?' + queryString(params, false)
+      const r = D.request(url, { timeout: 2000, referer: REFERER, method: 'GET' })
+      if (r && r.json) {
+        const j = r.json
+        const mod = Array.isArray(j.modules)
+          ? j.modules.find((m) => m && m.name === 'pbp')
+          : null
+        const d = (mod && mod.params && mod.params.data) || j
+        const events = (d && d.events) || (j && j.events) || {}
+        const raw = events.default
+        const stepSec = Number(d && d.step_sec) || Number(j && j.step_sec) || 1
+        if (Array.isArray(raw) && raw.length) {
+          let values = raw.map((v) => {
+            const n = Number(v)
+            return Number.isFinite(n) && n > 0 ? n : 0
+          })
+          let step = Math.max(1, Number(stepSec) || 1)
+          if (values.length > 600) {
+            const chunk = Math.ceil(values.length / 600)
+            const out = []
+            for (let i = 0; i < values.length; i += chunk) {
+              let mx = 0
+              for (let k = i; k < Math.min(values.length, i + chunk); k++) {
+                if (values[k] > mx) mx = values[k]
+              }
+              out.push(mx)
+            }
+            values = out
+            step *= chunk
+          }
+          value = { stepSec: step, values }
+        }
+      }
+    } catch (_) {
+      value = null
+    }
+    pbpCache.set(key, { at: Date.now(), value: value ? { stepSec: value.stepSec, values: value.values.slice() } : null })
+    if (pbpCache.size > 48) pbpCache.delete(pbpCache.keys().next().value)
+    return value ? { stepSec: value.stepSec, values: value.values.slice() } : null
   }
 
   function hostAllowed(raw, suffixes) {

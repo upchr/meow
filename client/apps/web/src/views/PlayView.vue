@@ -58,6 +58,7 @@ import {
   type BiliReply,
 } from '@/api/bili'
 import { detectCodecCaps } from '@/utils/codecCaps'
+import { filterBiliQualities, nextLowerBiliQuality } from '@/utils/biliCodec'
 import { transcodeBadge, transcodeMediaInfo, type MediaSourceInfo } from '@/utils/mediaInfo'
 import { fmtSeekClock, transcodeRestartStart } from '@/utils/transcodeSeek'
 import type { CastEpisode, MediaProbeResult } from '@/api/library'
@@ -744,6 +745,50 @@ const parseFrom = ref('')
 /** 续播提示 */
 const resumeTip = ref<{ at: number; label?: string } | null>(null)
 let resumeApplied = false
+/** applyResume 算出的目标秒数：起播失败自动降档换源后还要跳回这里 */
+let lastResumeTarget = 0
+
+/**
+ * 从播放页进详情 / UP 空间时记一份精确进度快照：返回播放页优先用它续播。
+ * 本地历史进度每 5 秒才落一次盘，进详情前的最后几秒不能丢；快照只用一次，
+ * 30 分钟内、同一路由（同一集）才生效。
+ */
+const BILI_RETURN_RESUME_KEY = 'meow.bili.playReturn.v1'
+let pendingBiliReturnResume: { pos: number; dur: number } | null = null
+function saveBiliReturnResume(): void {
+  if (!isBiliPlay.value) return
+  try {
+    const pos = Number(player.value?.getTime?.() || 0)
+    const dur = Number(player.value?.getDuration?.() || 0)
+    if (!(pos > 1) || !Number.isFinite(pos)) return
+    flushToHistory(true, { pos, dur })
+    sessionStorage.setItem(
+      BILI_RETURN_RESUME_KEY,
+      JSON.stringify({ key: route.fullPath, pos, dur, at: Date.now() }),
+    )
+  } catch {
+    /* sessionStorage 不可用时退回本地历史进度 */
+  }
+}
+function readBiliReturnResume(): void {
+  pendingBiliReturnResume = null
+  try {
+    const raw = sessionStorage.getItem(BILI_RETURN_RESUME_KEY)
+    if (!raw) return
+    const obj = JSON.parse(raw) as { key?: string; pos?: number; dur?: number; at?: number }
+    const age = Date.now() - Number(obj.at || 0)
+    if (age > 30 * 60 * 1000) {
+      sessionStorage.removeItem(BILI_RETURN_RESUME_KEY)
+      return
+    }
+    if (obj.key === route.fullPath && Number(obj.pos) > 1) {
+      pendingBiliReturnResume = { pos: Number(obj.pos), dur: Number(obj.dur) || 0 }
+      sessionStorage.removeItem(BILI_RETURN_RESUME_KEY)
+    }
+  } catch {
+    pendingBiliReturnResume = null
+  }
+}
 /**
  * 拖动 seek 超界 → 从目标点重转后，新清单要在起播时跳回这个位置（秒）。
  * 用 seek-at prop 传递：它由播放器在 loadedmetadata 时应用，比定时器可靠。
@@ -1038,7 +1083,15 @@ function nativeSubUrl(): string {
  * 只在播放失败时给一个"换画质"的出口——这才是"降档提示"，
  * 而不是在主界面上多一个 90% 情况只有一项的下拉。
  */
-const qualityList = computed(() => (play.value?.qualities || []).filter((q) => q.url))
+const biliDeviceCodecCaps = detectCodecCaps()
+/**
+ * B 站清晰度按本机 MSE 能力过滤：同一 qn 只有 HEVC/AV1 流时，
+ * 不支持的设备直接不展示，避免点下去才黑屏。
+ */
+const qualityList = computed(() => {
+  const raw = (play.value?.qualities || []).filter((q) => q.url)
+  return isBiliPlay.value ? filterBiliQualities(raw, biliDeviceCodecCaps) : raw
+})
 /** 当前正在播的那一档（按 url 匹配，因为后端已把选中项写进 url） */
 const currentQuality = computed(() => {
   const url = typeof play.value?.url === 'string' ? play.value.url : ''
@@ -1681,6 +1734,59 @@ const curBiliUgc = computed(() => {
   }
   return null
 })
+/** B 站官方高能看点（秒）：仅 B 站播放页交给进度条替换弹幕热力 */
+const biliHighlights = computed(() =>
+  isBiliPlay.value && Array.isArray(play.value?.highlights) ? play.value!.highlights! : [],
+)
+/** B 站官方 pbp 高能曲线（events.default）：B 站播放时进度条优先用它 */
+const biliEnergy = computed(() =>
+  isBiliPlay.value && play.value?.energy?.values?.length ? play.value.energy : null,
+)
+
+/** 播放画面内轻提示（长按三连/自动降档等，用户正在看的地方给反馈） */
+const playToast = ref('')
+let playToastTimer: number | undefined
+function showPlayToast(text: string, ms = 2200): void {
+  playToast.value = text
+  window.clearTimeout(playToastTimer)
+  playToastTimer = window.setTimeout(() => (playToast.value = ''), ms)
+}
+
+function biliQnOfUrl(url: string): number {
+  const m = /[?&]qn=(\d+)/.exec(String(url || ''))
+  return m ? Number(m[1]) || 0 : 0
+}
+
+/**
+ * 自动换清晰度但保留续播：换源不重置 resumeApplied（否则返回播放页时
+ * 初始档位被设备能力过滤掉，自动切档后就不再跳到上次进度）。
+ */
+function replaceBiliPlayUrlKeepingPosition(url: string): void {
+  if (!play.value || !url) return
+  if (resumeApplied && lastResumeTarget > 1 && !biliPlaybackStarted) {
+    refreshSeekAt.value = Math.floor(lastResumeTarget)
+  }
+  play.value = { ...play.value, url }
+  error.value = ''
+}
+
+/**
+ * 初始档位若只有设备解不了的编码（如 4K 只给 HEVC/AV1），进页就自动
+ * 降/切到当前设备能解的可用清晰度，并提示用户；不等起播报错。
+ */
+watch(
+  [() => play.value?.url, () => qualityList.value.length],
+  () => {
+    if (!isBiliPlay.value || error.value || !play.value?.url) return
+    const list = qualityList.value
+    if (!list.length || list.some((q) => q.url === play.value?.url)) return
+    const curQn = biliQnOfUrl(String(play.value.url))
+    const cand = list.find((q) => biliQnOfUrl(String(q.url || '')) < curQn) || list[0]
+    if (!cand?.url) return
+    showPlayToast(`当前设备不支持该编码，已切到 ${cand.name || '兼容画质'}`, 2600)
+    replaceBiliPlayUrlKeepingPosition(cand.url)
+  },
+)
 const BILI_DM_MODES = [
   { label: '滚动', value: 1 },
   { label: '顶部', value: 5 },
@@ -1706,6 +1812,11 @@ const biliDmColor = ref<number>(16777215)
 const biliDmProgress = ref(0)
 const biliQualityOpen = ref(false)
 const biliQualityBusy = ref(false)
+/** 起播失败自动降档计数（每次起播最多连续降两档） */
+let biliDowngradeCount = 0
+let biliDowngradeAt = 0
+/** 是否已经真正播起来（进度推进过）；播起来后的错误走原有换线/转码，不再当起播失败降档 */
+let biliPlaybackStarted = false
 const biliMenuOpen = ref(false)
 
 // 一键三连（仅播放页 UGC）：点击后居中弹框，可分别点赞/投币/收藏/三连
@@ -2016,8 +2127,16 @@ function closeBiliInfo(): void {
 function goBiliDetailFromInfo(): void {
   const target = curBiliInfoTarget.value
   if (!target) return
-  closeBiliInfo()
+  saveBiliReturnResume()
+  biliInfoOpen.value = false
   void router.push({ name: 'detail', params: { site, id: target.detailId } })
+}
+function goBiliSpaceFromInfo(): void {
+  const mid = String(biliInfo.value?.bili_mid || '').trim()
+  if (!mid) return
+  saveBiliReturnResume()
+  biliInfoOpen.value = false
+  void router.push({ name: 'bili-space', params: { mid } })
 }
 async function loadBiliRelated(bvidArg?: string): Promise<void> {
   const bvid = String(bvidArg || curBiliUgc.value?.bvid || '').trim()
@@ -2231,6 +2350,25 @@ function closeBiliQuality(): void {
   wakeBiliBar()
   focusTvSelector('[data-bili-menu-toggle]', 160)
 }
+async function tryBiliAutoDowngrade(kind: string): Promise<boolean> {
+  if (!isBiliPlay.value || biliPlaybackStarted) return false
+  if (!['media', 'unknown', 'network', 'timeout', 'stall'].includes(kind)) return false
+  if (biliDowngradeCount >= 2 || Date.now() - biliDowngradeAt < 1500) return false
+  const curUrl = typeof play.value?.url === 'string' ? play.value.url : ''
+  let next = nextLowerBiliQuality(qualityList.value, curUrl)
+  if (!next && !qualityList.value.some((q) => q.url === curUrl)) {
+    const curQn = biliQnOfUrl(curUrl)
+    next = qualityList.value.find((q) => biliQnOfUrl(String(q.url || '')) < curQn) || null
+  }
+  if (!next?.url) return false
+  biliDowngradeCount++
+  biliDowngradeAt = Date.now()
+  biliQualityOpen.value = false
+  showPlayToast(`起播失败，已自动降到 ${next.name || '更低画质'}`, 2600)
+  replaceBiliPlayUrlKeepingPosition(next.url)
+  return true
+}
+
 async function switchBiliQuality(url: string): Promise<void> {
   if (!url || biliQualityBusy.value) return
   if (url === String(play.value?.url || '')) {
@@ -2290,6 +2428,21 @@ async function submitBiliDanmaku(): Promise<void> {
   } finally {
     biliDmBusy.value = false
   }
+}
+
+/** TV 遥控长按 OK：仅 B 站 UGC 且无浮层时直接一键三连（有浮层时不抢按钮行为）。 */
+async function onBiliLongOk(): Promise<boolean> {
+  if (!isBiliPlay.value || !curBiliUgc.value) return false
+  if (biliOverlayOpen.value) return false
+  if (biliTripleBusy.value) return true
+  if (biliTripleDone.value) {
+    showPlayToast('已经一键三连过了')
+    return true
+  }
+  await doBiliTriple()
+  if (biliTripleDone.value) showPlayToast('已一键三连：点赞 + 投币 + 收藏')
+  else if (biliTripleErr.value) showPlayToast(`一键三连失败：${biliTripleErr.value}`, 2800)
+  return true
 }
 
 async function doBiliTriple(): Promise<void> {
@@ -2469,16 +2622,36 @@ watch(biliOverlayOpen, (open) => {
     const prev = w.__meowTvConsumeBack
     __biliOverlayBackPrev = prev ?? null
     __biliOverlayBack = () => {
-      if (biliTripleOpen.value) closeBiliTripleDialog()
-      else if (biliInfoOpen.value) closeBiliInfo()
-      else if (biliQualityOpen.value) closeBiliQuality()
-      else if (biliDmOpen.value) closeBiliDm()
-      else if (biliDmManageOpen.value) {
-        if (biliDmReportPicked.value) biliDmReportPicked.value = null
-        else closeBiliDmManage()
-      } else if (biliRelatedOpen.value) closeBiliRelated()
-      else if (biliSubOpen.value) closeBiliSubtitle()
-      else if (biliMenuOpen.value) closeBiliMenu()
+      // 举报弹幕原因列表：返回先退回弹幕管理列表
+      if (biliDmReportPicked.value) {
+        biliDmReportPicked.value = null
+        return true
+      }
+      const hasSubPanel =
+        biliTripleOpen.value ||
+        biliInfoOpen.value ||
+        biliQualityOpen.value ||
+        biliDmOpen.value ||
+        biliDmManageOpen.value ||
+        biliRelatedOpen.value ||
+        biliSubOpen.value
+      if (hasSubPanel) {
+        biliTripleOpen.value = false
+        biliInfoOpen.value = false
+        biliQualityOpen.value = false
+        biliDmOpen.value = false
+        biliDmManageOpen.value = false
+        biliRelatedOpen.value = false
+        biliSubOpen.value = false
+        // 逐层关闭：B 站子面板 → B 菜单 → 控制栏 → 播放页
+        biliMenuOpen.value = true
+        wakeBiliBar()
+        void nextTick(() => focusTvSelector('[data-bili-menu-panel] button[data-tv-first]', 60))
+        return true
+      }
+      biliMenuOpen.value = false
+      wakeBiliBar()
+      focusTvSelector('[data-bili-menu-toggle]', 160)
       w.__meowTvConsumeBack = __biliOverlayBackPrev
       __biliOverlayBack = null
       return true
@@ -4492,6 +4665,8 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
   const rawMsg = isPlayErrorPayload(payload) ? payload.msg : String(payload)
   const msg = (pf?.userMessage || rawMsg).replace(/^播放失败：/, '')
   const traceId = pf?.traceId || currentTraceId() || undefined
+  // B 站起播失败（解码/网络/未知）：先自动降一档清晰度，成功就不进错误页/提示转码
+  if (await tryBiliAutoDowngrade(kind)) return
   // 已有失败记录说明这次换过来也没成，先把当前线路也记上。
   // stall/timeout 记半分：多半是源站慢，不该把这条线永久打入冷宫（2026-12-05）
   addFailedLine(
@@ -5984,7 +6159,12 @@ function maybeReportBiliHistory(p: { pos: number; dur: number; final: boolean })
     /* 上报失败不打断播放（未登录时后端直接跳过） */
   })
 }
+function onBiliMediaPlaying(pos: number) {
+  if (pos >= 0) maybeGuardBiliResume({ pos, final: false })
+}
 function onProgress(p: { pos: number; dur: number; final: boolean; watched?: number }) {
+  maybeGuardBiliResume(p)
+  if (isBiliPlay.value && p.pos > 1) biliPlaybackStarted = true
   notePrefetchProgress(p.pos)
   maybeReportBiliHistory(p)
   /*
@@ -6329,6 +6509,47 @@ void loadPrefetchPolicy()
 let resumedFromOther: { site: string; vod_id: string } | null = null
 
 /** 恢复上次进度（`loaded` 事件带当前集的真实时长） */
+let biliResumeSeekSeq = 0
+let biliResumeGuard: { target: number; until: number; tries: number } | null = null
+function cancelBiliResumeGuard() {
+  biliResumeSeekSeq++
+  biliResumeGuard = null
+}
+/**
+ * B 站 DASH（dash.js）冷启动/缓冲时，loadedmetadata 那一刻的 currentTime 写入
+ * 可能被初始化流程覆盖回 0（实测 .78：续播提示 4:52，缓冲 10 秒后从 0:15 起播）。
+ * 双保险：① 短窗轮询补 seek；② 真正播起来后（onProgress）若仍从片头开始，再补 seek，
+ * 直到进度走到目标附近或 30 秒超时。用户点「从头开始」/切集时 cancel 立即取消。
+ */
+function scheduleBiliResumeSeek(target: number) {
+  cancelBiliResumeGuard()
+  biliResumeGuard = { target, until: Date.now() + 30000, tries: 0 }
+  player.value?.seekTo(target)
+}
+function maybeGuardBiliResume(p: { pos: number; final: boolean }) {
+  if (!isBiliPlay.value || !biliResumeGuard) return
+  const g = biliResumeGuard
+  if (Date.now() > g.until) {
+    biliResumeGuard = null
+    return
+  }
+  if (p.final) return
+  const low = Math.min(15, g.target - 10)
+  if (low > 1 && p.pos > 0.2 && p.pos < low) {
+    if (g.tries < 4) {
+      g.tries++
+      g.until = Date.now() + 30000
+      player.value?.seekTo(g.target)
+      resumeTip.value = { at: g.target, label: '继续播放' }
+      window.setTimeout(() => (resumeTip.value = null), 5000)
+    } else {
+      biliResumeGuard = null
+    }
+  } else if (p.pos >= g.target - 10) {
+    biliResumeGuard = null
+  }
+}
+
 function applyResume(ev?: { duration?: number }) {
   // 新片已 loaded：从这里开始收到的进度才属于当前这一集（见 progressArmed）
   progressArmed = true
@@ -6389,7 +6610,20 @@ function applyResume(ev?: { duration?: number }) {
     target = spiderStartAt.value
     label = '开始播放'
   }
+  // 从详情 / UP 空间返回：用离页前抓的精确进度覆盖（比 5 秒心跳更新）
+  const ret = pendingBiliReturnResume
+  pendingBiliReturnResume = null
+  if (
+    ret &&
+    ret.pos > 5 &&
+    !(ret.dur > 0 && ret.pos > ret.dur - 10) &&
+    !(realDur > 0 && ret.pos > realDur - 10)
+  ) {
+    target = ret.pos
+    label = '继续播放'
+  }
   if (target <= 0) return
+  lastResumeTarget = target
   /*
    * 片库转码还没转完时，续播位置可能落在"还没转出来"的地方 —— 直接跳过去
    * 就是干等一个不存在的分片（表现为起播即卡）。夹到已转出范围的安全边界。
@@ -6399,7 +6633,8 @@ function applyResume(ev?: { duration?: number }) {
     label = '转码进度还没到上次位置'
   }
   if (target <= 0) return
-  player.value?.seekTo(target)
+  if (isBiliPlay.value) scheduleBiliResumeSeek(target)
+  else player.value?.seekTo(target)
   resumeTip.value = { at: target, label }
   window.setTimeout(() => (resumeTip.value = null), 8000)
   // TV：把焦点落到提示条上，否则遥控器够不到「从头开始」。
@@ -6421,6 +6656,7 @@ function applyResume(ev?: { duration?: number }) {
 }
 
 function restartFromTop() {
+  cancelBiliResumeGuard()
   player.value?.restart()
   resumeTip.value = null
   // 同时清掉已存的进度，否则退出再进来还会"续播"
@@ -6590,11 +6826,17 @@ function registerPlayActions() {
   })
 }
 
-onMounted(registerPlayActions)
+onMounted(() => {
+  registerPlayActions()
+  ;(window as unknown as { __meowTvLongOk?: (() => Promise<boolean> | boolean) | null }).__meowTvLongOk =
+    onBiliLongOk
+})
 onBeforeUnmount(() => {
   unregisterAction('play.switch_line')
   unregisterAction('play.retry')
   unregisterAction('play.switch_episode')
+  const w = window as unknown as { __meowTvLongOk?: unknown }
+  if (w.__meowTvLongOk === onBiliLongOk) w.__meowTvLongOk = null
 })
 
 // ---------------------------------------------------------------- 生命周期
@@ -6663,6 +6905,14 @@ watch(
     if (l) playlist.value = parsePlaylist(l)
     resumeApplied = false
     resumeTip.value = null
+    lastResumeTarget = 0
+    // 新片的进度回调要等它 loaded 之后才算数（见 progressArmed）
+    progressArmed = false
+    cancelBiliResumeGuard()
+    readBiliReturnResume()
+    biliDowngradeCount = 0
+    biliDowngradeAt = 0
+    biliPlaybackStarted = false
     // 新的一集要重新计"播过 30 秒"，否则换集后再也不预取下一集
     prefetchArmed = false
     // 路由切换先清空预取摘要：新 load() 还没跑到取地址前，诊断面板不能继续
@@ -6671,8 +6921,6 @@ watch(
     // 换线/换集：线路成功标记与看门狗预算重算（#16）
     lineOkNoted = false
     refreshLineWatch()
-    // 新片的进度回调要等它 loaded 之后才算数（见 progressArmed）
-    progressArmed = false
     // 切集后缓存状态要重置，否则上一集的「已缓存」会显示在这一集上
     cacheState.value = ''
     cachePercent.value = 0
@@ -6782,6 +7030,7 @@ onBeforeUnmount(() => {
   clearTimeout(cachePullTimer)
   clearTimeout(cacheHintTimer)
   clearTimeout(castToastTimer)
+  clearTimeout(playToastTimer)
   window.removeEventListener('pagehide', onHide)
   document.removeEventListener('keydown', onDocEscape)
   // 投屏面板若还占着返回链，卸载前必须还原，否则下一页会继承这个 handler
@@ -7041,6 +7290,9 @@ onBeforeUnmount(() => {
       :external-overlay-open="biliOverlayOpen"
       :down-again-opens-related="isBiliPlay && !!curBiliUgc"
       :bili-play="isBiliPlay"
+      @media-playing="onBiliMediaPlaying"
+      :bili-energy="biliEnergy"
+      :bili-highlights="biliHighlights"
       :dm-block-words="dmBlockWords"
       :no-audio-fallback="true"
       :no-audio-cors="canAudioProbeWithCors"
@@ -7279,6 +7531,15 @@ onBeforeUnmount(() => {
           class="pointer-events-none absolute left-1/2 top-4 z-[140] -translate-x-1/2 rounded-full bg-black/85 px-4 py-1.5 text-xs text-ink shadow-2xl backdrop-blur"
         >
           {{ castToast }}
+        </div>
+
+        <!-- 播放内轻提示：长按 OK 三连 / 起播自动降档，画面中央可见 -->
+        <div
+          v-if="playToast"
+          data-play-toast
+          class="pointer-events-none absolute left-1/2 top-[18%] z-[195] -translate-x-1/2 rounded-full border border-white/10 bg-black/80 px-4 py-2 text-sm text-ink shadow-2xl"
+        >
+          {{ playToast }}
         </div>
 
         <!-- B 站底栏 B 图标的下拉菜单：仅 bili 源播放时出现，其他来源不渲染 -->
@@ -7542,6 +7803,14 @@ onBeforeUnmount(() => {
             <h3 class="text-[length:var(--fs-lg)] font-medium leading-snug">{{ biliInfo.vod_name }}</h3>
             <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
               <span v-if="biliInfo.vod_actor">UP：{{ biliInfo.vod_actor }}</span>
+              <button
+                v-if="biliInfo.bili_mid"
+                type="button"
+                class="rounded bg-white/10 px-2 py-0.5 text-[11px] text-accent transition hover:bg-white/15"
+                @click="goBiliSpaceFromInfo"
+              >
+                UP 空间
+              </button>
               <span v-if="biliInfo.vod_pubdate">{{ biliInfo.vod_pubdate }}</span>
               <span v-if="biliInfo.vod_area">{{ biliInfo.vod_area }}</span>
             </div>

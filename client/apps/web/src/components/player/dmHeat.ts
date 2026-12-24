@@ -49,6 +49,93 @@ export function danmakuHeatCounts(
   return danmakuHeatData(list, durationSec, buckets)?.counts ?? null
 }
 
+export interface HighEnergyPoint {
+  from: number
+  to: number
+  content?: string
+}
+
+/** B 站官方 pbp 高能曲线：每 stepSec 秒一个采样值（events.default）。 */
+export interface HighEnergyCurve {
+  stepSec: number
+  values: number[]
+}
+
+/**
+ * 官方 pbp 趋势采样 → 进度条山形桶（最多 150 桶，与现有 SVG 渲染共用）。
+ * 多个采样落进同一桶取 max（保留峰顶）；全 0 返回 null，不画一条假平线。
+ */
+export function highEnergyCurveData(
+  curve: HighEnergyCurve | null | undefined,
+  durationSec: number,
+  maxBuckets = 150,
+): DanmakuHeat | null {
+  const values = curve && Array.isArray(curve.values) ? curve.values : null
+  if (!values || !values.length) return null
+  const step = Number(curve!.stepSec) > 0 ? Number(curve!.stepSec) : 1
+  const dur = durationSec > 0 && Number.isFinite(durationSec) ? durationSec : values.length * step
+  if (!(dur > 0)) return null
+  const cap = Math.max(1, Math.floor(maxBuckets))
+  const bucketSec = Math.max(1, Math.ceil(dur / cap))
+  const buckets = Math.max(1, Math.ceil(dur / bucketSec))
+  const counts = new Array<number>(buckets).fill(0)
+  for (let i = 0; i < values.length; i++) {
+    const v = Number(values[i])
+    if (!Number.isFinite(v) || v <= 0) continue
+    const t0 = i * step
+    if (t0 >= dur) break
+    const t1 = Math.min(dur, (i + 1) * step)
+    const b0 = Math.min(buckets - 1, Math.floor(t0 / bucketSec))
+    const b1 = Math.min(buckets - 1, Math.max(b0, Math.floor((t1 - 1e-6) / bucketSec)))
+    for (let b = b0; b <= b1; b++) {
+      if (v > counts[b]) counts[b] = v
+    }
+  }
+  if (!counts.some((c) => c > 0)) return null
+  const max = Math.max(1e-6, ...counts)
+  return { counts, bucketSec, max, ref: heatRefOf(counts) }
+}
+
+/**
+ * B 站官方高能看点（/x/player/wbi/v2 的 view_points type=1）→ 进度条山形数据。
+ *
+ * <p>接口给的是若干秒级区间 [from,to]，不是弹幕那样的离散点。把每个区间
+ * 铺进桶里并在区间内做正弦起伏（两端 0.45、中心 1），多个看点取 max；
+ * 返回值与 {@link danmakuHeatData} 同形，进度条渲染可直接复用。
+ * 没有有效区间时返回 null（B 站视频没有高能数据就不画假曲线）。
+ */
+export function highEnergyHeatData(
+  points: HighEnergyPoint[] | null | undefined,
+  durationSec: number,
+  maxBuckets = 150,
+): DanmakuHeat | null {
+  if (!(durationSec > 0) || !Number.isFinite(durationSec) || !Array.isArray(points) || !points.length) return null
+  const cap = Math.max(1, Math.floor(maxBuckets))
+  const bucketSec = Math.max(1, Math.ceil(durationSec / cap))
+  const buckets = Math.max(1, Math.ceil(durationSec / bucketSec))
+  const counts = new Array<number>(buckets).fill(0)
+  let hit = false
+  for (const p of points) {
+    if (!p) continue
+    const a = Math.max(0, Math.min(durationSec, Number(p.from)))
+    const b = Math.max(0, Math.min(durationSec, Number(p.to)))
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) continue
+    hit = true
+    const i0 = Math.min(buckets - 1, Math.floor(a / bucketSec))
+    const i1 = Math.min(buckets - 1, Math.max(i0, Math.floor((b - 1e-6) / bucketSec)))
+    const span = Math.max(1e-6, b - a)
+    for (let i = i0; i <= i1; i++) {
+      const center = Math.min(b, Math.max(a, (i + 0.5) * bucketSec))
+      const t = (center - a) / span
+      const w = 0.45 + 0.55 * Math.sin(Math.PI * t)
+      if (w > counts[i]) counts[i] = w
+    }
+  }
+  if (!hit) return null
+  const max = Math.max(1e-6, ...counts)
+  return { counts, bucketSec, max, ref: max }
+}
+
 /**
  * 归一化参考值：非零桶的 p95（桶太少时退化成最大值）。
  *

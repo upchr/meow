@@ -154,7 +154,13 @@ export interface PlayResult {
   /** 起播点（毫秒） */
   position?: number
   /** 多画质清单：后端把三种 url 形状都折成这个，画质标签不再丢 */
-  qualities?: Array<{ name?: string; url?: string }>
+  qualities?: Array<{ name?: string; url?: string; codecs?: string[] }>
+  /** B 站播放配置编码（auto/avc/hevc/av1），用于播放页判断设备是否支持 */
+  codec?: string
+  /** B 站官方高能看点区间（秒），进度条用高能曲线替换弹幕热力 */
+  highlights?: Array<{ from: number; to: number; content?: string }>
+  /** B 站官方 pbp 高能曲线（每 stepSec 秒一个弹幕趋势采样值） */
+  energy?: { stepSec: number; values: number[] }
 }
 
 /** 解析后的播放线路 */

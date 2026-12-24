@@ -344,8 +344,18 @@ test('字幕：B 站 JSON 转 WebVTT，play 返回 /api/bili/subtitle 字幕轨'
       if (url.includes('/x/player/wbi/playurl')) {
         return { status: 200, json: { code: 0, data: { quality: 32, dash: DASH } } }
       }
+      if (url.includes('bvc.bilivideo.com/pbp/data')) {
+        return { status: 200, json: { modules: [{ name: 'pbp', params: { data: { step_sec: 2, events: { default: [0, 100, 50] } } } }] } }
+      }
       if (url.includes('/x/player/wbi/v2')) {
-        return { status: 200, json: { code: 0, data: { subtitle: { subtitles: [{ lan: 'zh-CN', lan_doc: '中文（自动生成）', subtitle_url: '//aisubtitle.hdslb.com/bfs/subtitle/x.json' }, { lan: 'ai-zh', lan_doc: 'AI 字幕', subtitle_url: 'https://aisubtitle.hdslb.com/bfs/subtitle/y.json' }] } } } }
+        return { status: 200, json: { code: 0, data: {
+          subtitle: { subtitles: [{ lan: 'zh-CN', lan_doc: '中文（自动生成）', subtitle_url: '//aisubtitle.hdslb.com/bfs/subtitle/x.json' }, { lan: 'ai-zh', lan_doc: 'AI 字幕', subtitle_url: 'https://aisubtitle.hdslb.com/bfs/subtitle/y.json' }] },
+          view_points: [
+            { type: 2, from: 0, to: 5, content: '章节' },
+            { type: 1, from: 10, to: 25, content: '高能看点' },
+            { type: 1, from: 30, to: 30, content: '无效' },
+          ],
+        } } }
       }
       if (url.includes('aisubtitle.hdslb.com')) {
         return { status: 200, json: { body: [{ from: 1.5, to: 3.25, content: '你好 <b>世界</b>' }, { from: 4, to: 5, content: '第二句' }] } }
@@ -358,6 +368,11 @@ test('字幕：B 站 JSON 转 WebVTT，play 返回 /api/bili/subtitle 字幕轨'
   assert.ok(pl.subs[0].url.startsWith('/api/bili/subtitle?url='))
   assert.equal(pl.subs[0].name, '中文（自动生成）')
   assert.equal(pl.subs[0].format, 'vtt')
+  // 官方高能看点：只保留 type=1 且 from<to 的区间
+  assert.deepEqual(pl.highlights, [{ from: 10, to: 25, content: '高能看点' }])
+  assert.deepEqual(pl.energy, { stepSec: 2, values: [0, 100, 50] })
+  assert.equal(pl.codec, 'auto')
+  assert.deepEqual(pl.qualities[0].codecs, ['avc'])
   const vtt = client.subtitleVtt(new URLSearchParams({ url: 'https://aisubtitle.hdslb.com/bfs/subtitle/x.json' }))
   assert.ok(vtt.startsWith('WEBVTT'))
   assert.ok(vtt.includes('00:00:01.500 --> 00:00:03.250'))
@@ -703,6 +718,7 @@ test('播放画质阶梯完整，默认档位仍尊重账号配置', () => {
   const pl = client.play('bili:ugc:BV1aa:123:99')
   assert.equal(pl.qualities.length, 4)
   assert.deepEqual(pl.qualities.map((q) => q.name), ['1080P 高清', '720P 高清', '480P 清晰', '360P 流畅'])
+  assert.ok(pl.qualities.every((q) => q.codecs && q.codecs.includes('avc')))
   assert.match(pl.url, /qn=64(?:&|$)/)
   assert.ok(urls.some((u) => u.includes('/x/player/wbi/playurl') && /qn=127(?:&|$)/.test(u)))
   // 每个画质 URL 的 MPD 只输出该档位本身，避免 dash.js 自动切档触发绿屏/卡顿

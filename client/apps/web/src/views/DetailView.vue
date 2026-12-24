@@ -57,6 +57,7 @@ import { isFnosAppWebView } from '@/compat/shell'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
 import { useAmbient } from '@/composables/useAmbient'
 import { useSiteName } from '@/composables/useSiteName'
+import { useReturnRestore } from '@/composables/useReturnRestore'
 import { copyText, markBiliDisliked } from '@/utils/biliInteract'
 
 const route = useRoute()
@@ -73,6 +74,9 @@ const store = useAppStore()
 const siteNameOf = useSiteName()
 const site = route.params.site as string
 const id = route.params.id as string
+// 从 UP 空间 / 其他页返回详情时恢复滚动与焦点（按站点+影片隔离，避免串片）
+// 详情异步加载完（loading 结束且 item 落地）再恢复，否则内容高度不够会直接放弃。
+useReturnRestore(`detail:${site}:${id}`, { ready: () => !loading.value && !!item.value, waitMs: 4000 })
 
 const item = ref<VodItem | null>(null)
 const lines = ref<Array<{ name: string; episodes: Array<{ name: string; url: string }> }>>([])

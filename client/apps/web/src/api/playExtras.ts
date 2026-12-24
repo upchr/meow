@@ -30,6 +30,7 @@ export interface SubTrack {
 export interface Quality {
   name?: string
   url?: string
+  codecs?: string[]
 }
 
 export interface SkipWindow {

@@ -27,6 +27,8 @@ import {
   type BiliAccountStatus,
 } from '@/api/bili'
 import { qrSvg } from '@/utils/qr'
+import { detectCodecCaps } from '@/utils/codecCaps'
+import { biliCodecSupported } from '@/utils/biliCodec'
 
 const props = defineProps<{
   open: boolean
@@ -74,6 +76,14 @@ const CODECS: Array<{ v: string; n: string }> = [
   { v: 'hevc', n: 'H.265 / HEVC' },
   { v: 'av1', n: 'AV1' },
 ]
+const codecCaps = detectCodecCaps()
+/** 按当前设备 MSE 实测能力过滤掉解不了的编码（探测不可用时保持全部） */
+const codecOptions = computed(() => CODECS.filter((c) => biliCodecSupported(c.v, codecCaps)))
+const codecUnsupportedName = computed(() => {
+  const cur = String(config.value.codec || 'auto')
+  if (biliCodecSupported(cur, codecCaps)) return ''
+  return CODECS.find((c) => c.v === cur)?.n || cur
+})
 
 /** 常用画质直接露出；会员/高帧率/超高清等不常用档位收进「高级设置」 */
 const COMMON_QUALITY_TABS = new Set(['auto', '80', '64', '32', '16'])
@@ -640,7 +650,7 @@ onBeforeUnmount(() => {
                   <div class="text-xs font-medium text-ink-2">视频编码偏好</div>
                   <div class="mt-2 grid grid-cols-2 gap-1.5">
                     <button
-                      v-for="c in CODECS"
+                      v-for="c in codecOptions"
                       :key="c.v"
                       type="button"
                       class="rounded-md border px-2 py-2 text-center text-xs transition disabled:opacity-50"
@@ -657,6 +667,12 @@ onBeforeUnmount(() => {
                   </div>
                   <p class="mt-2 text-[11px] leading-relaxed text-ink-3">
                     指定编码没有片源时自动回落到 AVC；HEVC/AV1 需要播放设备支持。
+                  </p>
+                  <p
+                    v-if="codecUnsupportedName"
+                    class="mt-1.5 text-[11px] leading-relaxed text-amber-400"
+                  >
+                    当前设备不支持 {{ codecUnsupportedName }} 解码，播放时会自动回落到兼容画质/AVC。
                   </p>
                 </div>
 
