@@ -265,9 +265,25 @@ describe('手动选豆瓣条目与扫码弹层样式', () => {
     expect(matchDlg).toContain('选择豆瓣条目')
   })
 
-  it('扫码二维码是方角白底，SVG 铺满不溢出', () => {
-    expect(loginDlg).toContain('h-[240px] w-[240px] items-center justify-center overflow-hidden bg-white')
-    expect(loginDlg).not.toContain('rounded-lg bg-white p-2')
+  it('扫码二维码是圆角白底，SVG 在内区铺满不溢出', () => {
+    expect(loginDlg).toContain('h-[240px] w-[240px] items-center justify-center overflow-hidden rounded-2xl bg-white p-2')
     expect(loginDlg).toContain('[&>svg]:block [&>svg]:h-full [&>svg]:w-full')
+  })
+
+  it('Cookie/Token 弹层带手机扫码粘贴页（局域网随机端口 + 一次性 token）', () => {
+    expect(apiServer).toContain('"/api/pan/paste/start".equals(path)')
+    expect(apiServer).toContain('"/api/pan/paste/status".equals(path)')
+    expect(apiServer).toContain('"/api/pan/paste/cancel".equals(path)')
+    const panRoutes = repo('server/host/src/shared/routes/PanRoutes.java')
+    expect(panRoutes).toContain('handlePasteStart')
+    expect(panRoutes).toContain('handlePasteStatus')
+    expect(panRoutes).toContain('handlePasteCancel')
+    expect(panRoutes).toContain('new InetSocketAddress("0.0.0.0", 0)')
+    expect(panRoutes).toContain('/p/')
+    expect(panRoutes).toContain('storeCredential')
+    expect(loginDlg).toContain('手机扫码粘贴')
+    expect(loginDlg).toContain('startPanPaste')
+    expect(loginDlg).toContain('pollPanPaste')
+    expect(loginDlg).toContain('rounded-2xl bg-white p-2')
   })
 })

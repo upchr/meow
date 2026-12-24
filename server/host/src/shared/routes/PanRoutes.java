@@ -4,13 +4,20 @@ import core.DataPaths;
 import org.json.JSONObject;
 import platform.HttpExchange;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -107,6 +114,31 @@ public final class PanRoutes {
     /** 已经写入 jar 存储的凭据指纹；进程内避免每次播放都清 SP/写文件。 */
     private static volatile String INJECTED_SIG = "";
     private static final Object INJECT_LOCK = new Object();
+
+    /*
+     * 手机扫码粘贴页（TV/PC 上没有键盘时的 Cookie/Token 录入）：
+     * 只开一个随机端口 + 随机 token 的只写旁路，主 API 仍绑 127.0.0.1。
+     * 页面只接受 token 对应的那一个网盘，提交成功由前端轮询完成登录。
+     */
+    private static final long PASTE_TTL_MS = 4L * 60_000L;
+    private static final Map<String, PasteSession> PASTE_SESSIONS = new ConcurrentHashMap<>();
+    private static final Object PASTE_LOCK = new Object();
+    private static final SecureRandom PASTE_RANDOM = new SecureRandom();
+    private static platform.HttpServer pasteServer;
+    private static volatile int pastePort = 0;
+    private static Timer pasteCleaner;
+
+    private static final class PasteSession {
+        final String site;
+        final long at;
+        volatile String state = "pending";
+        volatile String msg = "";
+
+        PasteSession(String site) {
+            this.site = site;
+            this.at = System.currentTimeMillis();
+        }
+    }
 
     private PanRoutes() {
     }
@@ -391,25 +423,35 @@ public final class PanRoutes {
         }
         JSONObject body = Api.readJson(ex);
         String site = body.optString("site", "quark");
-        String cookie = body.optString("cookie", "").trim();
+        String cookie = body.optString("cookie", "");
+        JSONObject result = storeCredential(site, cookie);
+        if (!result.optBoolean("ok", false)) {
+            Api.sendError(ex, 400, result.optString("msg", "凭据格式不对"));
+            return;
+        }
+        Api.sendJson(ex, 200, new JSONObject().put("ok", true).toString());
+    }
+
+    /**
+     * 校验、规范化并保存一份粘贴凭据。HTTP 入口与手机扫码粘贴页共用同一套规则，
+     * 避免两个入口对同一份凭据给出不同结论（例如 123 只收 JSON、阿里必须完整 JSON）。
+     */
+    static JSONObject storeCredential(String site, String cookieRaw) throws Exception {
         Pan p = pan(site);
         if (p == null) {
-            Api.sendError(ex, 400, "未知网盘：" + site);
-            return;
+            return new JSONObject().put("ok", false).put("msg", "未知网盘：" + site);
         }
-        if ("cloud123".equals(p.id) && !cookie.trim().startsWith("{")) {
+        String cookie = cookieRaw == null ? "" : cookieRaw.trim();
+        if ("cloud123".equals(p.id) && !cookie.startsWith("{")) {
             // 整段 JSON 是从 Android/TV 端导出的 .cloud123.txt，允许直接落盘复用
-            Api.sendError(ex, 400, p.name + " 可扫码或手机号 + 密码登录；"
-                    + "若要从别的端搬登录态，粘贴完整的 token JSON");
-            return;
+            return new JSONObject().put("ok", false).put("msg", p.name
+                    + " 可扫码或手机号 + 密码登录；若要从别的端搬登录态，粘贴完整的 token JSON");
         }
         if (!p.supports("cookie") && !p.supports("token") && !p.supports("password")) {
-            Api.sendError(ex, 400, p.hint);
-            return;
+            return new JSONObject().put("ok", false).put("msg", p.hint);
         }
         if (cookie.length() < 8) {
-            Api.sendError(ex, 400, "内容太短，不像有效的凭据");
-            return;
+            return new JSONObject().put("ok", false).put("msg", "内容太短，不像有效的凭据");
         }
         /*
          * 只挡明显填错的内容：
@@ -419,18 +461,358 @@ public final class PanRoutes {
          */
         if (p.supports("cookie") && !p.supports("token") && !cookie.startsWith("{")
                 && !cookie.contains("=")) {
-            Api.sendError(ex, 400, "这不像有效的 Cookie（应形如 BDUSS=xxx; STOKEN=yyy）");
-            return;
+            return new JSONObject().put("ok", false)
+                    .put("msg", "这不像有效的 Cookie（应形如 BDUSS=xxx; STOKEN=yyy）");
         }
         String normalized;
         try {
             normalized = normalizeCredential(p, cookie);
         } catch (IllegalArgumentException e) {
-            Api.sendError(ex, 400, e.getMessage());
-            return;
+            return new JSONObject().put("ok", false).put("msg", e.getMessage());
         }
         saveCookie(site, normalized);
+        return new JSONObject().put("ok", true);
+    }
+
+    // ---------------------------------------------------------------- 手机扫码粘贴页
+
+    private static String pastePlaceholder(Pan p) {
+        if ("ali".equals(p.id)) return "粘贴完整 token JSON（含 oauth.access_token 与 drive.drive_id）";
+        if ("cloud123".equals(p.id)) return "粘贴完整 token JSON";
+        if ("quark".equals(p.id)) return "__pus=...; __puus=...";
+        if ("uc".equals(p.id)) return "__puus=...";
+        if ("baidu".equals(p.id)) return "BDUSS=...; STOKEN=...";
+        if ("pan115".equals(p.id)) return "UID=...; CID=...; SEID=...";
+        if ("cloud189".equals(p.id)) return "COOKIE_LOGIN_USER=...; ...";
+        if ("mobile139".equals(p.id)) return "授权码 / Authorization（可带 Basic 前缀）";
+        if ("xunlei".equals(p.id) || "guangya".equals(p.id)) return "粘贴 Token 或 token JSON";
+        return "粘贴 Cookie / Token";
+    }
+
+    private static String randomToken(int len) {
+        String chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) sb.append(chars.charAt(PASTE_RANDOM.nextInt(chars.length())));
+        return sb.toString();
+    }
+
+    /** POST /api/pan/paste/start {site}：为当前网盘开一次手机粘贴会话并返回二维码 URL。 */
+    public static void handlePasteStart(HttpExchange ex) throws Exception {
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            Api.sendError(ex, 405, "method not allowed");
+            return;
+        }
+        JSONObject body = Api.readJson(ex);
+        String site = body.optString("site", "");
+        Pan p = pan(site);
+        if (p == null || (!p.supports("cookie") && !p.supports("token"))) {
+            Api.sendError(ex, 400, "该网盘不需要手机粘贴页");
+            return;
+        }
+        cleanupPasteSessions();
+        String token = randomToken(20);
+        PASTE_SESSIONS.put(token, new PasteSession(site));
+        int port;
+        try {
+            synchronized (PASTE_LOCK) {
+                ensurePasteServer();
+                port = pastePort;
+            }
+        } catch (Exception e) {
+            PASTE_SESSIONS.remove(token);
+            core.LogBuffer.warn("pan", "手机粘贴页启动失败：" + e.getClass().getSimpleName()
+                    + " — " + String.valueOf(e.getMessage()));
+            Api.sendError(ex, 500, "手机粘贴页启动失败：" + String.valueOf(e.getMessage()));
+            return;
+        }
+        String ip = core.CastLan.pickIp("");
+        if (ip == null || ip.isEmpty()) ip = core.CastLan.defaultRouteIp();
+        if (port <= 0 || ip == null || ip.isEmpty()) {
+            PASTE_SESSIONS.remove(token);
+            stopPasteServerIfIdle();
+            Api.sendError(ex, 503, "未找到局域网地址，请确认设备已连接 Wi-Fi，或直接粘贴到下方输入框");
+            return;
+        }
+        String url = "http://" + ip + ":" + port + "/p/" + token;
+        JSONObject out = new JSONObject()
+                .put("ok", true)
+                .put("token", token)
+                .put("url", url)
+                .put("site", site)
+                .put("siteName", p.name)
+                .put("hint", p.hint)
+                .put("placeholder", pastePlaceholder(p))
+                .put("expiresIn", (int) (PASTE_TTL_MS / 1000));
+        Api.sendJson(ex, 200, out.toString());
+    }
+
+    /** GET /api/pan/paste/status?site=&token=：TV/PC 轮询手机页是否已提交成功。 */
+    public static void handlePasteStatus(HttpExchange ex) throws Exception {
+        Map<String, String> q = Api.query(ex);
+        String site = q.getOrDefault("site", "");
+        String token = q.getOrDefault("token", "");
+        PasteSession s = token.isEmpty() ? null : PASTE_SESSIONS.get(token);
+        String state;
+        String msg = "";
+        JSONObject out = new JSONObject().put("ok", true);
+        if (s == null || !site.equals(s.site) || System.currentTimeMillis() - s.at > PASTE_TTL_MS) {
+            if (s != null && !site.equals(s.site)) {
+                out.put("state", "expired").put("msg", "粘贴页已失效，请重新获取");
+            } else {
+                if (s != null) PASTE_SESSIONS.remove(token);
+                out.put("state", "expired").put("msg", "粘贴页已过期，请重新获取");
+            }
+            Api.sendJson(ex, 200, out.toString());
+            stopPasteServerIfIdle();
+            return;
+        }
+        state = s.state;
+        msg = s.msg;
+        out.put("state", state);
+        if (msg != null && !msg.isEmpty()) out.put("msg", msg);
+        if ("success".equals(state)) PASTE_SESSIONS.remove(token);
+        Api.sendJson(ex, 200, out.toString());
+        if ("success".equals(state) || "expired".equals(state)) stopPasteServerIfIdle();
+    }
+
+    /** POST /api/pan/paste/cancel {site, token}：关闭弹层/切盘时回收此次会话。 */
+    public static void handlePasteCancel(HttpExchange ex) throws Exception {
+        JSONObject body = Api.readJson(ex);
+        String site = body.optString("site", "");
+        String token = body.optString("token", "");
+        PasteSession s = token.isEmpty() ? null : PASTE_SESSIONS.get(token);
+        if (s != null && (site.isEmpty() || site.equals(s.site))) {
+            PASTE_SESSIONS.remove(token);
+        }
         Api.sendJson(ex, 200, new JSONObject().put("ok", true).toString());
+        stopPasteServerIfIdle();
+    }
+
+    private static void ensurePasteServer() throws Exception {
+        if (pasteServer != null && pastePort > 0) return;
+        platform.ServerProvider.autoDetect();
+        platform.HttpServer s = platform.HttpServer.create(new InetSocketAddress("0.0.0.0", 0), 16);
+        s.start(new platform.HttpServer.Handler() {
+            @Override
+            public void handle(HttpExchange exchange) {
+                handlePasteHttp(exchange);
+            }
+        }, 8);
+        pasteServer = s;
+        pastePort = s.getPort();
+        pasteCleaner = new Timer("pan-paste-cleaner", true);
+        pasteCleaner.schedule(new TimerTask() {
+            @Override
+            public void run() {
+                cleanupPasteSessions();
+                stopPasteServerIfIdle();
+            }
+        }, 15_000L, 15_000L);
+    }
+
+    private static void cleanupPasteSessions() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, PasteSession> e : PASTE_SESSIONS.entrySet()) {
+            PasteSession s = e.getValue();
+            long ttl = "success".equals(s.state) ? 60_000L : PASTE_TTL_MS;
+            if (now - s.at > ttl) {
+                if ("pending".equals(s.state)) s.state = "expired";
+                PASTE_SESSIONS.remove(e.getKey(), s);
+            }
+        }
+    }
+
+    private static void stopPasteServerIfIdle() {
+        synchronized (PASTE_LOCK) {
+            for (PasteSession s : PASTE_SESSIONS.values()) {
+                if ("pending".equals(s.state)) return;
+            }
+            if (pasteCleaner != null) {
+                pasteCleaner.cancel();
+                pasteCleaner = null;
+            }
+            if (pasteServer != null) {
+                try {
+                    pasteServer.stop();
+                } catch (Exception ignored) {
+                }
+                pasteServer = null;
+            }
+            pastePort = 0;
+        }
+    }
+
+    private static void handlePasteHttp(HttpExchange ex) {
+        try {
+            ex.getResponseHeaders().set("Cache-Control", "no-store");
+            ex.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+            ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+            String method = ex.getRequestMethod();
+            String path = ex.getRequestURI().getPath();
+            if (path == null || !path.startsWith("/p/")) {
+                Api.sendText(ex, 404, "not found", "text/plain; charset=utf-8");
+                return;
+            }
+            String rest = path.substring(3);
+            int slash = rest.indexOf('/');
+            String token = slash < 0 ? rest : rest.substring(0, slash);
+            String action = slash < 0 ? "" : rest.substring(slash + 1);
+            PasteSession s = token.isEmpty() ? null : PASTE_SESSIONS.get(token);
+            boolean valid = s != null && System.currentTimeMillis() - s.at <= PASTE_TTL_MS;
+            if ("".equals(action) || "/".equals(action)) {
+                if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                    Api.sendText(ex, 405, "method not allowed", "text/plain; charset=utf-8");
+                    return;
+                }
+                sendPastePage(ex, valid ? pan(s.site) : null, token, valid);
+                return;
+            }
+            if ("submit".equals(action)) {
+                if (!"POST".equalsIgnoreCase(method)) {
+                    Api.sendError(ex, 405, "method not allowed");
+                    return;
+                }
+                if (!valid) {
+                    Api.sendJson(ex, 410, "{\"ok\":false,\"msg\":\"粘贴页已过期，请在设备上刷新二维码\"}");
+                    return;
+                }
+                if ("success".equals(s.state)) {
+                    Api.sendJson(ex, 409, "{\"ok\":false,\"msg\":\"这份凭据已经提交过了，无需重复提交\"}");
+                    return;
+                }
+                String rawJson;
+                try {
+                    rawJson = readLimited(ex.getRequestBody(), 256 * 1024);
+                } catch (IOException e) {
+                    Api.sendJson(ex, 413, "{\"ok\":false,\"msg\":\"内容太大，请只粘贴凭据本身\"}");
+                    return;
+                }
+                String cookie = "";
+                try {
+                    cookie = new JSONObject(rawJson).optString("cookie", "");
+                } catch (Exception ignored) {
+                }
+                if (cookie.trim().isEmpty()) {
+                    Api.sendJson(ex, 400, "{\"ok\":false,\"msg\":\"请先粘贴 Cookie / Token\"}");
+                    return;
+                }
+                JSONObject result = storeCredential(s.site, cookie);
+                if (!result.optBoolean("ok", false)) {
+                    Api.sendJson(ex, 400, new JSONObject().put("ok", false)
+                            .put("msg", result.optString("msg", "凭据格式不对")).toString());
+                    return;
+                }
+                s.state = "success";
+                s.msg = "已保存";
+                Api.sendJson(ex, 200, new JSONObject().put("ok", true)
+                        .put("msg", "已提交，请回到设备完成登录").toString());
+                return;
+            }
+            Api.sendText(ex, 404, "not found", "text/plain; charset=utf-8");
+        } catch (Exception e) {
+            try {
+                Api.sendError(ex, 500, "粘贴页内部错误");
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static String readLimited(InputStream in, int max) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            if (out.size() + n > max) throw new IOException("too large");
+            out.write(buf, 0, n);
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static String escHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
+    }
+
+    private static String pasteBadge(String id) {
+        if ("quark".equals(id)) return "夸";
+        if ("uc".equals(id)) return "UC";
+        if ("baidu".equals(id)) return "百";
+        if ("ali".equals(id)) return "阿";
+        if ("cloud123".equals(id)) return "123";
+        if ("pan115".equals(id)) return "115";
+        if ("mobile139".equals(id)) return "139";
+        if ("xunlei".equals(id)) return "迅";
+        if ("guangya".equals(id)) return "光";
+        if ("cloud189".equals(id)) return "天";
+        return "盘";
+    }
+
+    private static void sendPastePage(HttpExchange ex, Pan p, String token, boolean valid) throws IOException {
+        String head = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
+                + "<title>粘贴登录凭据 - 猫窝</title><style>"
+                + "*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:20px 14px;"
+                + "font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",\"PingFang SC\",\"Microsoft YaHei\",sans-serif;"
+                + "background:#0f1115;color:#e8eaf0;display:flex;align-items:flex-start;justify-content:center}"
+                + ".card{width:100%;max-width:560px;background:#181b22;border:1px solid #2a2f3a;border-radius:18px;padding:20px}"
+                + ".badge{display:inline-grid;place-items:center;min-width:38px;height:38px;padding:0 8px;"
+                + "border-radius:11px;background:rgba(124,140,255,.18);color:#aeb8ff;font-weight:600;font-size:14px}"
+                + "h1{font-size:20px;margin:12px 0 6px}.hint{font-size:13px;line-height:1.6;color:#9aa3b2;margin:0 0 14px}"
+                + ".steps{font-size:12px;line-height:1.75;color:#8c95a5;background:#12151b;border:1px solid #242934;"
+                + "border-radius:12px;padding:10px 12px;margin-bottom:14px}.steps b{color:#cbd2df}"
+                + "label{display:block;font-size:13px;font-weight:600;margin-bottom:6px}"
+                + "textarea{width:100%;min-height:150px;resize:vertical;border-radius:12px;border:1px solid #303645;"
+                + "background:#101318;color:#e8eaf0;padding:12px;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;"
+                + "outline:none}textarea:focus{border-color:#7c8cff}"
+                + "button{width:100%;margin-top:12px;border:0;border-radius:12px;background:#6f7fff;color:#fff;"
+                + "font-size:15px;font-weight:600;padding:13px 16px}button:disabled{opacity:.45}"
+                + ".msg{min-height:20px;margin:10px 0 0;font-size:13px;color:#ff8f8f}.foot{font-size:11px;color:#6f7786;"
+                + "line-height:1.6;margin:12px 0 0}.ok{display:none;text-align:center;padding:18px 4px}.ok .tick{font-size:34px}"
+                + ".ok h2{font-size:18px;margin:10px 0 6px}.ok p{font-size:13px;color:#9aa3b2;line-height:1.6;margin:0}"
+                + "</style></head><body><main class=\"card\">";
+        if (!valid || p == null) {
+            String html = head + "<h1>粘贴页已失效</h1>"
+                    + "<p class=\"hint\">二维码只有 4 分钟有效，且提交成功后会立即回收。请回到电视/电脑上重新打开登录弹层，刷新二维码后再扫。</p>"
+                    + "</main></body></html>";
+            Api.sendText(ex, 410, html, "text/html; charset=utf-8");
+            return;
+        }
+        String siteName = escHtml(p.name);
+        String hint = escHtml(p.hint);
+        String placeholder = escHtml(pastePlaceholder(p));
+        String tokenJs = JSONObject.quote(token);
+        String html = head
+                + "<div class=\"badge\">" + escHtml(pasteBadge(p.id)) + "</div>"
+                + "<h1>" + siteName + " · 粘贴登录凭据</h1>"
+                + "<p class=\"hint\">" + hint + "</p>"
+                + "<div class=\"steps\"><b>1.</b> 在手机或电脑浏览器登录该网盘网页版，复制 Cookie / Token / JSON。<br>"
+                + "<b>2.</b> 粘贴到下方输入框，点「提交到设备」。<br>"
+                + "<b>3.</b> 提交成功后回到电视/电脑，登录状态会自动刷新。</div>"
+                + "<form id=\"f\"><label for=\"c\">Cookie / Token / JSON</label>"
+                + "<textarea id=\"c\" spellcheck=\"false\" autocomplete=\"off\" autocapitalize=\"off\" "
+                + "placeholder=\"" + placeholder + "\"></textarea>"
+                + "<button id=\"b\" type=\"submit\">提交到设备</button>"
+                + "<p id=\"m\" class=\"msg\"></p></form>"
+                + "<div id=\"ok\" class=\"ok\"><div class=\"tick\">✓</div><h2>已提交</h2>"
+                + "<p>请回到电视/电脑，登录完成后会自动关闭弹层。这个页面可以关掉了。</p></div>"
+                + "<p class=\"foot\">凭据只写入你家里这台设备上的猫窝后端，不经过第三方服务器。</p>"
+                + "<script>(function(){"
+                + "var token=" + tokenJs + ";"
+                + "var f=document.getElementById('f'),c=document.getElementById('c'),b=document.getElementById('b'),"
+                + "m=document.getElementById('m'),ok=document.getElementById('ok');"
+                + "f.addEventListener('submit',function(e){e.preventDefault();"
+                + "var v=c.value.trim();if(!v){m.textContent='请先粘贴 Cookie / Token';return;}"
+                + "m.textContent='';b.disabled=true;b.textContent='提交中…';"
+                + "fetch('/p/'+encodeURIComponent(token)+'/submit',{method:'POST',"
+                + "headers:{'Content-Type':'application/json'},body:JSON.stringify({cookie:v})})"
+                + ".then(function(r){return r.json().catch(function(){return {ok:false,msg:'HTTP '+r.status};});})"
+                + ".then(function(j){if(j&&j.ok){f.style.display='none';ok.style.display='block';}"
+                + "else{m.textContent=(j&&j.msg)||'提交失败';b.disabled=false;b.textContent='提交到设备';}})"
+                + ".catch(function(){m.textContent='网络不通，请确认手机和电视在同一个 Wi-Fi 后重试';"
+                + "b.disabled=false;b.textContent='提交到设备';});});})();</script>"
+                + "</main></body></html>";
+        Api.sendText(ex, 200, html, "text/html; charset=utf-8");
     }
 
     /**

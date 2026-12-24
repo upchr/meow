@@ -94,6 +94,46 @@ export function savePanCookie(site: string, cookie: string): Promise<{ ok: boole
   })
 }
 
+/**
+ * 手机扫码粘贴页（TV/PC 上不方便输入 Cookie/Token 时用）。
+ * 后端开一个局域网随机端口 + 一次性 token 的旁路，只服务这一次粘贴。
+ */
+export interface PanPasteSession {
+  ok: boolean
+  token: string
+  url: string
+  site: string
+  siteName?: string
+  hint?: string
+  placeholder?: string
+  expiresIn?: number
+}
+
+export function startPanPaste(site: string): Promise<PanPasteSession> {
+  return req('/api/pan/paste/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site }),
+  })
+}
+
+export function pollPanPaste(
+  site: string,
+  token: string,
+): Promise<{ ok: boolean; state: 'pending' | 'success' | 'expired'; msg?: string }> {
+  const q = new URLSearchParams({ site, token })
+  return req(`/api/pan/paste/status?${q}`)
+}
+
+/** 弹层关闭/切盘时回收粘贴会话；失败不阻塞界面。 */
+export function cancelPanPaste(site: string, token: string): Promise<{ ok: boolean }> {
+  return req('/api/pan/paste/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site, token }),
+  })
+}
+
 /** 账号密码登录（123 云盘）：服务端直连 login.123pan.com 换 Token。 */
 export function loginPanPassword(
   site: string,

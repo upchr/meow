@@ -21,11 +21,14 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  cancelPanPaste,
   createPanQr,
   fetchPanStatus,
   loginPanPassword,
+  pollPanPaste,
   pollPanQr,
   savePanCookie,
+  startPanPaste,
   type PanKind,
   type PanSiteStatus,
 } from '@/api/pan'
@@ -62,13 +65,23 @@ const manualCookie = ref('')
 const busy = ref(false)
 const passport = ref('')
 const password = ref('')
+const pasteToken = ref('')
+const pasteUrl = ref('')
+const pasteQrHtml = ref('')
+const pastePhase = ref<'idle' | 'loading' | 'ready' | 'expired' | 'unavailable'>('idle')
+const pasteMsg = ref('')
+const pasteSeconds = ref(0)
 const firstBtn = ref<HTMLElement>()
 const dialogEl = ref<HTMLElement>()
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
+let pastePollTimer: ReturnType<typeof setInterval> | null = null
+let pasteCountdownTimer: ReturnType<typeof setInterval> | null = null
 let polling = false
 let pollEpoch = 0
+let pastePolling = false
+let pasteEpoch = 0
 
 const active = computed(() => sites.value.find((s) => s.id === activeId.value) || null)
 const methods = computed<PanKind[]>(() => {
@@ -80,6 +93,7 @@ const methods = computed<PanKind[]>(() => {
   return [a.kind]
 })
 const isQr = computed(() => method.value === 'qr')
+const isPaste = computed(() => method.value === 'cookie' || method.value === 'token')
 const canGoQr = computed(() => methods.value.includes('qr'))
 const pastePlaceholder = computed(() => {
   if (method.value !== 'cookie') return '粘贴 Token 或 JSON'
@@ -243,9 +257,95 @@ async function refreshQr(): Promise<void> {
   }
 }
 
+/** 停掉手机粘贴页轮询/倒计时，并按需通知后端回收一次性会话。 */
+function stopPaste(cancel = false): void {
+  if (pastePollTimer) clearInterval(pastePollTimer)
+  if (pasteCountdownTimer) clearInterval(pasteCountdownTimer)
+  pastePollTimer = null
+  pasteCountdownTimer = null
+  pastePolling = false
+  pasteEpoch += 1
+  const site = activeId.value
+  const tk = pasteToken.value
+  pasteToken.value = ''
+  pasteUrl.value = ''
+  pasteQrHtml.value = ''
+  pasteSeconds.value = 0
+  if (cancel && tk && site) {
+    void cancelPanPaste(site, tk).catch(() => {
+      /* 关闭/切盘时回收失败不影响主流程，后端按 TTL 自动过期 */
+    })
+  }
+}
+
+function startPasteCountdown(totalSeconds = 240): void {
+  pasteSeconds.value = Math.max(30, Math.min(totalSeconds || 240, 600))
+  pasteCountdownTimer = setInterval(() => {
+    pasteSeconds.value = Math.max(0, pasteSeconds.value - 1)
+    if (pasteSeconds.value <= 0) {
+      stopPaste(false)
+      pastePhase.value = 'expired'
+      pasteMsg.value = '粘贴页已过期，请重新获取'
+    }
+  }, 1000)
+}
+
+function startPastePoll(site: string, pasteTk: string): void {
+  const myEpoch = pasteEpoch
+  pastePollTimer = setInterval(async () => {
+    if (pastePolling || myEpoch !== pasteEpoch) return
+    pastePolling = true
+    try {
+      const r = await pollPanPaste(site, pasteTk)
+      if (myEpoch !== pasteEpoch) return
+      if (r.state === 'success') {
+        stopPaste(false)
+        emit('success')
+        emit('close')
+      } else if (r.state === 'expired') {
+        stopPaste(false)
+        pastePhase.value = 'expired'
+        pasteMsg.value = r.msg || '粘贴页已过期，请重新获取'
+      }
+    } catch {
+      // 单次轮询失败不打断：手机页面提交可能刚好在此时发生
+    } finally {
+      if (myEpoch === pasteEpoch) pastePolling = false
+    }
+  }, 2000)
+}
+
+async function refreshPaste(): Promise<void> {
+  if (!isPaste.value || !active.value) return
+  stopPaste(true)
+  pastePhase.value = 'loading'
+  pasteMsg.value = ''
+  const site = activeId.value
+  try {
+    const r = await startPanPaste(site)
+    if (!isPaste.value || activeId.value !== site) return
+    if (!r.ok || !r.url) {
+      pastePhase.value = 'unavailable'
+      pasteMsg.value = (r as { msg?: string }).msg || '手机粘贴页暂不可用，请直接用下方输入框粘贴'
+      return
+    }
+    pasteToken.value = r.token
+    pasteUrl.value = r.url
+    pasteQrHtml.value = qrSvg(r.url, 168)
+    pastePhase.value = 'ready'
+    startPasteCountdown(r.expiresIn || 240)
+    startPastePoll(site, r.token)
+  } catch (e) {
+    if (!isPaste.value || activeId.value !== site) return
+    pastePhase.value = 'unavailable'
+    pasteMsg.value = (e instanceof Error ? e.message : String(e)) || '手机粘贴页启动失败，请直接用下方输入框粘贴'
+  }
+}
+
 /** 切到另一个网盘：清掉上一个的二维码与输入，别串味。 */
 async function selectSite(id: string): Promise<void> {
   stopTimers()
+  stopPaste(true)
   activeId.value = id
   manualCookie.value = ''
   passport.value = ''
@@ -256,22 +356,29 @@ async function selectSite(id: string): Promise<void> {
   qrImageSrc.value = ''
   tip.value = ''
   baseTip.value = ''
+  pastePhase.value = 'idle'
+  pasteMsg.value = ''
   phase.value = 'idle'
   method.value = methods.value[0] || 'qr'
   if (method.value === 'qr') await refreshQr()
+  else if (isPaste.value) await refreshPaste()
   keepFocusInDialog()
 }
 
 async function switchMethod(m: PanKind): Promise<void> {
   if (m === method.value) return
   stopTimers()
+  stopPaste(true)
   method.value = m
   error.value = ''
   expiredMsg.value = ''
   qrHtml.value = ''
   qrImageSrc.value = ''
+  pastePhase.value = 'idle'
+  pasteMsg.value = ''
   phase.value = 'idle'
   if (m === 'qr') await refreshQr()
+  else if (isPaste.value) await refreshPaste()
   keepFocusInDialog()
 }
 
@@ -283,6 +390,7 @@ async function saveCredential(): Promise<void> {
   try {
     const r = await savePanCookie(active.value.id, v)
     if (r.ok) {
+      stopPaste(true)
       await reloadStatus()
       emit('success')
       emit('close')
@@ -327,6 +435,7 @@ async function reloadStatus(): Promise<void> {
 
 function close(): void {
   stopTimers()
+  stopPaste(true)
   emit('close')
 }
 
@@ -354,6 +463,7 @@ watch(
   async (v) => {
     if (!v) {
       stopTimers()
+      stopPaste(true)
       releaseBackKey()
       return
     }
@@ -377,6 +487,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onEsc)
   releaseBackKey()
   stopTimers()
+  stopPaste(true)
 })
 </script>
 
@@ -497,7 +608,7 @@ onBeforeUnmount(() => {
               <div v-if="isQr" class="flex flex-col items-center">
                 <div
                   v-if="phase === 'ready'"
-                  class="flex h-[240px] w-[240px] items-center justify-center overflow-hidden bg-white"
+                  class="flex h-[240px] w-[240px] items-center justify-center overflow-hidden rounded-2xl bg-white p-2"
                 >
                   <img
                     v-if="qrImageKind === 'image'"
@@ -583,7 +694,76 @@ onBeforeUnmount(() => {
               </div>
 
               <!-- 粘贴 Cookie / Token -->
-              <div v-else-if="method === 'cookie' || method === 'token'" class="space-y-2">
+              <div v-else-if="isPaste" class="space-y-2">
+                <!-- 手机扫码粘贴页：TV/遥控器不方便输入时，用手机扫码粘贴后自动完成 -->
+                <div class="rounded-xl border border-line bg-field/30 p-2.5">
+                  <div class="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
+                    <div class="shrink-0">
+                      <div
+                        v-if="pastePhase === 'ready'"
+                        class="flex h-[168px] w-[168px] items-center justify-center overflow-hidden rounded-2xl bg-white p-2"
+                      >
+                        <div class="h-full w-full [&>svg]:block [&>svg]:h-full [&>svg]:w-full" v-html="pasteQrHtml"></div>
+                      </div>
+                      <div
+                        v-else-if="pastePhase === 'loading'"
+                        class="flex h-[168px] w-[168px] flex-col items-center justify-center gap-2 rounded-2xl border border-line bg-field/40 px-3 text-center text-[11px] text-ink-3"
+                      >
+                        <span class="inline-block h-4 w-4 animate-spin rounded-full border-2 border-line border-t-accent"></span>
+                        正在生成二维码…
+                      </div>
+                      <div
+                        v-else
+                        class="flex h-[168px] w-[168px] flex-col items-center justify-center gap-1 rounded-2xl border border-line bg-field/40 px-3 text-center text-[11px] text-ink-3"
+                      >
+                        <span>{{
+                          pastePhase === 'expired'
+                            ? '粘贴页已过期'
+                            : pastePhase === 'idle'
+                              ? '准备手机粘贴页…'
+                              : '手机粘贴页不可用'
+                        }}</span>
+                      </div>
+                    </div>
+                    <div class="min-w-0 flex-1 text-center sm:text-left">
+                      <div class="text-xs font-medium text-ink">手机扫码粘贴</div>
+                      <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
+                        手机连同一个 Wi-Fi，扫码打开页面粘贴后，这里会自动完成登录；不用在电视上输入。
+                      </p>
+                      <template v-if="pastePhase === 'ready'">
+                        <p class="mt-1.5 break-all text-[10px] leading-relaxed text-ink-4">{{ pasteUrl }}</p>
+                        <p class="mt-1 text-[10px] text-ink-4">
+                          剩余 {{ Math.floor(pasteSeconds / 60) }}:{{ String(pasteSeconds % 60).padStart(2, '0') }}
+                        </p>
+                        <button
+                          type="button"
+                          class="mt-2 shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+                          @click="refreshPaste()"
+                        >
+                          刷新粘贴页
+                        </button>
+                      </template>
+                      <template v-else>
+                        <p
+                          v-if="pasteMsg"
+                          class="mt-1.5 text-[11px] leading-relaxed"
+                          :class="pastePhase === 'unavailable' ? 'text-warn' : 'text-ink-3'"
+                        >
+                          {{ pasteMsg }}
+                        </p>
+                        <button
+                          type="button"
+                          class="mt-2 shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+                          :disabled="pastePhase === 'loading'"
+                          @click="refreshPaste()"
+                        >
+                          {{ pastePhase === 'loading' ? '生成中…' : '重新生成二维码' }}
+                        </button>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+                <p class="text-[11px] text-ink-4">也可以在电脑上复制后直接粘贴到下面：</p>
                 <textarea
                   v-model="manualCookie"
                   rows="4"

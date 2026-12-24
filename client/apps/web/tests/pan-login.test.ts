@@ -116,6 +116,15 @@ function stubPanApi(): void {
     if (url.includes('/api/pan/qrcode/poll')) return json({ ok: true, state: 'pending' })
     if (url.includes('/api/pan/qrcode'))
       return json({ ok: true, site: 'quark', token: 'tk', qr: 'https://x', tip: '用夸克扫' })
+    if (url.includes('/api/pan/paste/start'))
+      return json({
+        ok: true,
+        token: 'ptk',
+        url: 'http://192.168.1.10:45678/p/ptk',
+        site: 'baidu',
+        expiresIn: 240,
+      })
+    if (url.includes('/api/pan/paste/status')) return json({ ok: true, state: 'pending' })
     return json({ ok: true })
   }) as unknown as typeof fetch
 }
@@ -162,6 +171,9 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
   it('Cookie/Token 型是粘贴框，夸克额外提供扫码与手动粘贴互切', async () => {
     const cookieW = await openAt('baidu')
     expect(document.querySelector('textarea')).not.toBeNull()
+    // Cookie/Token 方式同时给出手机扫码粘贴页入口
+    expect(document.body.textContent || '').toContain('手机扫码粘贴')
+    expect(document.body.textContent || '').toContain('http://192.168.1.10:45678/p/ptk')
     cookieW.unmount()
 
     const qrW = await openAt('quark')
@@ -172,8 +184,10 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
       (b.textContent || '').includes('手动粘贴 Cookie'),
     ) as HTMLButtonElement
     btn.click()
+    await new Promise((r) => setTimeout(r, 10))
     await qrW.vm.$nextTick()
     expect(document.querySelector('textarea')).not.toBeNull()
+    expect(document.body.textContent || '').toContain('手机扫码粘贴')
     qrW.unmount()
   })
 })

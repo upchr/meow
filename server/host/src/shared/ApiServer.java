@@ -2669,6 +2669,19 @@ public class ApiServer {
                 routes.PanRoutes.handleCookie(ex);
                 return;
             }
+            // 手机扫码粘贴页：TV/PC 上录入 Cookie/Token 时用，页面走独立局域网旁路
+            if ("/api/pan/paste/start".equals(path)) {
+                routes.PanRoutes.handlePasteStart(ex);
+                return;
+            }
+            if ("/api/pan/paste/status".equals(path)) {
+                routes.PanRoutes.handlePasteStatus(ex);
+                return;
+            }
+            if ("/api/pan/paste/cancel".equals(path)) {
+                routes.PanRoutes.handlePasteCancel(ex);
+                return;
+            }
             // 账号密码登录（123 云盘）：服务端直连 login.123pan.com 换 Token
             if ("/api/pan/login".equals(path)) {
                 routes.PanRoutes.handleLogin(ex);

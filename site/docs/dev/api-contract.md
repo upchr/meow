@@ -717,7 +717,7 @@ id 由我们自己的 `/list` 或 `/search` 生成，不依赖上游临时地址
 | 源 | POST / GET | `/api/source/refresh`、`/api/source/check-update` | 刷新源 / 检查源更新 |
 | 搜索 | POST | `/api/search/cancel` | 取消异步搜索任务，body `{taskId}` |
 | 豆瓣 | GET | `/api/douban/credits` | 豆瓣 Credits 接口 |
-| 网盘 | GET / POST | `/api/pan/status`、`/api/pan/qrcode`、`/api/pan/qrcode/poll`、`/api/pan/cookie` | 网盘登录态 / 扫码创建 / 扫码轮询 / cookie 写入 |
+| 网盘 | GET / POST | `/api/pan/status`、`/api/pan/qrcode`、`/api/pan/qrcode/poll`、`/api/pan/cookie`、`/api/pan/paste/start`、`/api/pan/paste/status`、`/api/pan/paste/cancel` | 网盘登录态 / 扫码创建 / 扫码轮询 / cookie 写入 / 手机扫码粘贴页会话（独立局域网随机端口 + 一次性 token，4 分钟过期） |
 | 调试 | GET | `/api/debug/jvm-log`、`/api/debug/trace`、`/api/debug/guard-breaker`、`/api/_debug/lan` | JVM 日志 / 搜索面包屑 / 熔断状态与操作 / 局域网调试 |
 | 状态 | POST | `/api/state/player-events` | 播放事件上报 |
 | 选线 | GET / POST | `/api/line/probe` | 线路测速（测速选线） |
