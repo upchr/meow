@@ -228,6 +228,8 @@ public class ApiServer {
         } catch (Throwable t) {
             System.err.println("[trace] 初始化落盘失败：" + t);
         }
+        // 凭据已迁移到加密账号中心；旧 jar 兼容明文副本只在旧链路播放前按需重写。
+        routes.PanRoutes.cleanupLegacyCopies();
         /*
          * 诊断包里的健康快照：由主类注入，routes 不反向依赖 ApiServer。
          * 用 lambda 捕获静态方法，取的是**打包当时的实时值**。
@@ -2669,9 +2671,26 @@ public class ApiServer {
                 routes.PanRoutes.handleCookie(ex);
                 return;
             }
+            // 手机扫码粘贴页：TV/PC 上录入 Cookie/Token 时用，页面走独立局域网旁路
+            if ("/api/pan/paste/start".equals(path)) {
+                routes.PanRoutes.handlePasteStart(ex);
+                return;
+            }
+            if ("/api/pan/paste/status".equals(path)) {
+                routes.PanRoutes.handlePasteStatus(ex);
+                return;
+            }
+            if ("/api/pan/paste/cancel".equals(path)) {
+                routes.PanRoutes.handlePasteCancel(ex);
+                return;
+            }
             // 账号密码登录（123 云盘）：服务端直连 login.123pan.com 换 Token
             if ("/api/pan/login".equals(path)) {
                 routes.PanRoutes.handleLogin(ex);
+                return;
+            }
+            if ("/api/pan/refresh".equals(path)) {
+                routes.PanRoutes.handleRefresh(ex);
                 return;
             }
             if ("/api/webdav".equals(path)) {
@@ -2686,6 +2705,10 @@ public class ApiServer {
             }
             if ("/api/library/stream".equals(path)) {
                 routes.LibraryRoutes.handleLibraryStream(ex);
+                return;
+            }
+            if ("/api/library/prewarm".equals(path)) {
+                routes.LibraryRoutes.handleLibraryPrewarm(ex);
                 return;
             }
             if (path.startsWith("/api/library/")) {
@@ -2830,6 +2853,14 @@ public class ApiServer {
                 return;
             }
             // 刮削：按片名补海报/年份/豆瓣 id
+            if ("/api/scrape/search".equals(path)) {
+                handleScrapeSearch(ex);
+                return;
+            }
+            if ("/api/scrape/bind".equals(path)) {
+                handleScrapeBind(ex);
+                return;
+            }
             if ("/api/scrape".equals(path)) {
                 handleScrape(ex);
                 return;
@@ -19410,6 +19441,32 @@ public class ApiServer {
         }
         boolean refresh = "1".equals(q.get("refresh")) || "true".equalsIgnoreCase(q.get("refresh"));
         sendJson(ex, 200, core.Scrape.lookup(lib, title, year, refresh).toString());
+    }
+
+    /** 手动选豆瓣条目：GET /api/scrape/search?title=... 返回候选列表（不写缓存）。 */
+    private static void handleScrapeSearch(HttpExchange ex) throws Exception {
+        if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
+            sendJson(ex, 405, "{\"code\":-1,\"msg\":\"method not allowed\"}");
+            return;
+        }
+        Map<String, String> q = query(ex);
+        String title = trimToEmpty(q.get("title"));
+        sendJson(ex, 200, core.Scrape.searchCandidates(title).toString());
+    }
+
+    /** 手动选豆瓣条目：POST /api/scrape/bind {lib,title,year,candidate} 写入手动绑定。 */
+    private static void handleScrapeBind(HttpExchange ex) throws Exception {
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            sendJson(ex, 405, "{\"code\":-1,\"msg\":\"method not allowed\"}");
+            return;
+        }
+        String body = read(ex.getRequestBody());
+        JSONObject in = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
+        String lib = trimToEmpty(in.optString("lib", ""));
+        String title = trimToEmpty(in.optString("title", ""));
+        int year = in.optInt("year", 0);
+        JSONObject candidate = in.optJSONObject("candidate");
+        sendJson(ex, 200, core.Scrape.bindManual(lib, title, year, candidate).toString());
     }
 
     // ---------------------------------------------------------------- transcode

@@ -105,9 +105,10 @@ public final class Library {
         for (int i = 0; prev != null && i < prev.length(); i++) {
             JSONObject x = prev.optJSONObject(i);
             if (x == null) continue;
-            oldPass.put(x.optString("id", ""), x.optString("pass", ""));
-            oldToken.put(x.optString("id", ""), x.optString("token", ""));
-            oldDirPass.put(x.optString("id", ""), x.optString("dirPass", ""));
+            String pid = x.optString("id", "");
+            oldPass.put(pid, x.optString("pass", ""));
+            oldToken.put(pid, x.optString("token", ""));
+            oldDirPass.put(pid, x.optString("dirPass", ""));
         }
         // 只保留认识的字段，避免前端把无关东西写进磁盘
         JSONArray clean = new JSONArray();
@@ -116,12 +117,18 @@ public final class Library {
             JSONObject x = arr.optJSONObject(i);
             if (x == null) continue;
             String id = safeId(x.optString("id", ""));
+            String type = x.optString("type", "webdav");
+            String provider = x.optString("provider", "").trim().toLowerCase(java.util.Locale.ROOT);
             String base = x.optString("base", "").trim();
+            if ("pan".equals(type)) {
+                if (!core.PanLibrary.isProvider(provider)) continue;
+                if (base.isEmpty()) base = "pan://" + provider;
+            }
             if (id.isEmpty() || base.isEmpty()) continue;
             JSONObject o = new JSONObject();
             o.put("id", id);
             o.put("name", x.optString("name", id));
-            o.put("type", x.optString("type", "webdav"));
+            o.put("type", type);
             o.put("base", base.endsWith("/") ? base : base + "/");
             o.put("user", x.optString("user", ""));
             // 空密码表示「不改」：前端编辑既有条目时不会回传密码。
@@ -137,6 +144,11 @@ public final class Library {
             String dirPass = x.optString("dirPass", "");
             if (dirPass.isEmpty()) dirPass = oldDirPass.getOrDefault(id, "");
             if (!dirPass.isEmpty()) o.put("dirPass", dirPass);
+            // 网盘片库只引用全局账号（设置 → 网盘登录），library.json 不再保存任何
+            // 网盘 Cookie/Token；凭据由 PanAccounts 在浏览/播放时按 provider 注入。
+            if ("pan".equals(type)) {
+                o.put("provider", provider);
+            }
             o.put("root", normalizeRoot(x.optString("root", "")));
             if (x.has("domain")) o.put("domain", x.optString("domain", ""));
             else o.put("domain", "");
@@ -234,6 +246,11 @@ public final class Library {
             o.put("hasPass", !x.optString("pass", "").isEmpty());
             o.put("hasToken", !x.optString("token", "").isEmpty());
             o.put("hasDirPass", !x.optString("dirPass", "").isEmpty());
+            if ("pan".equals(x.optString("type", ""))) {
+                String provider = x.optString("provider", "");
+                o.put("provider", provider);
+                o.put("loggedIn", core.PanAccounts.isLoggedIn(provider));
+            }
             o.put("root", x.optString("root", ""));
             o.put("domain", x.optString("domain", ""));
             out.put(o);
@@ -261,6 +278,14 @@ public final class Library {
             }
             if (out.optString("token", "").isEmpty() && !saved.optString("token", "").isEmpty()) {
                 out.put("token", saved.optString("token", ""));
+            }
+            if (out.optString("dirPass", "").isEmpty() && !saved.optString("dirPass", "").isEmpty()) {
+                out.put("dirPass", saved.optString("dirPass", ""));
+            }
+            String prov = out.optString("provider", "").trim().toLowerCase(java.util.Locale.ROOT);
+            String savedProv = saved.optString("provider", "").trim().toLowerCase(java.util.Locale.ROOT);
+            if (prov.isEmpty() && !savedProv.isEmpty()) {
+                out.put("provider", savedProv);
             }
             return out;
         } catch (Exception e) {
@@ -333,6 +358,7 @@ public final class Library {
             return smbHasShare(lib) ? listSmb(lib, rel) : listSmbShares(lib);
         }
         if ("alist".equals(type)) return listAlist(lib, rel);
+        if ("pan".equals(type)) return core.PanLibrary.browse(lib, rel);
         return listWebdav(lib, rel);
     }
 
@@ -387,6 +413,12 @@ public final class Library {
         }
         if (low.contains("logon_failure") || low.contains("logon failure")
                 || low.contains("smbauth") || low.contains("401") || low.contains("unauthorized")) {
+            // 网盘片库的 401 是上游（夸克/阿里等）登录失效或限权，不是 SMB 域账号问题
+            if (low.contains("网盘") || low.contains("夸克") || low.contains("quark")
+                    || low.contains("baidu") || low.contains("aliyun") || low.contains("ucpro")) {
+                String one = String.valueOf(t.getMessage());
+                return one.length() > 200 ? one.substring(0, 200) + "…" : one;
+            }
             return "账号或密码不对（域账号要把域名填「域」）";
         }
         if (low.contains("access_denied") || low.contains("access denied")

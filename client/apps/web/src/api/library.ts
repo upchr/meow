@@ -21,8 +21,10 @@ export interface LibraryEntry {
 export interface LibraryInfo {
   id: string
   name: string
-  /** webdav | smb | local | alist（alist = Alist / OpenList，走 JSON 接口） */
+  /** webdav | smb | local | alist | pan（pan = 应用原生直连网盘） */
   type: string
+  /** 仅 type=pan：baidu / quark / uc / aliyun / pan115 / pan123 / tianyi / mobile139 / thunder / guangya */
+  provider?: string
   base: string
   user: string
   hasPass: boolean
@@ -30,6 +32,8 @@ export interface LibraryInfo {
   hasToken?: boolean
   /** Alist/OpenList 是否已保存加密目录密码（真值不回显） */
   hasDirPass?: boolean
+  /** 仅 type=pan：该网盘在「设置 → 网盘登录」的全局账号是否已登录 */
+  loggedIn?: boolean
   /** 仅在保存/测试/浏览的表单里提交；后端不回显 */
   token?: string
   /** Alist/OpenList 加密目录密码；仅在表单里提交，后端不回显 */
@@ -172,6 +176,21 @@ export async function browseLibrary(
 export function libraryStream(lib: string, path: string): string {
   const q = new URLSearchParams({ lib, path })
   return `${apiBase()}/api/library/stream?${q}`
+}
+
+/**
+ * 详情页预取网盘直链：点击播放前先把逐级列目录/换链做完并放进后端短缓存。
+ * fire-and-forget，失败静默；与 stream 首个 Range 并发时后端会合并同一次取链。
+ */
+export async function prewarmLibrary(lib: string, path: string): Promise<{ ok: boolean }> {
+  try {
+    const q = new URLSearchParams({ lib, path })
+    const r = await fetch(`${apiBase()}/api/library/prewarm?${q}`)
+    if (!r.ok) return { ok: false }
+    return (await r.json()) as { ok: boolean }
+  } catch {
+    return { ok: false }
+  }
 }
 
 /** 这一条是不是 `.strm` 直链（#6）。 */
@@ -438,13 +457,28 @@ export function parseVideoName(fileName: string): ParsedName {
         out.episode = Number(m[1])
         s = s.replace(m[0], ' ')
       } else {
+        // 课程/教程常见命名：`001第一章 基础知识01.mp4`
+        // 编号后面直接贴章节名，没有空格/点号分隔（实测 78 集汇编教程因为
+        // 这里识别不到，整目录刷出 78 张单片卡、每张都被拿去豆瓣乱刮）。
+        // 只在「编号 + 第N章/课/讲/节/回/集」这种明确课程结构时认成集号，
+        // 避免把 `9号秘事.mp4` 这类片名开头的数字误当集号。
+        const chapter = s.match(
+          /^(\d{1,4})(?=(?:第\s*[0-9一二三四五六七八九十百零两]+\s*(?:章|课|讲|节|回|集|话|話))|实验)/,
+        )
+        if (chapter) {
+          const n = Number(chapter[1])
+          if (n > 0 && !YEAR_LIKE.test(chapter[1])) {
+            out.episode = n
+            s = s.replace(/^\d{1,4}\s*/, ' ')
+          }
+        }
         // `01 _ 标题` / `02 - 标题` / `03.标题`：数字在最前，紧跟分隔符
-        const hm = s.match(/^(\d{1,4})[._\-\s]+/)
+        const hm = out.episode === 0 ? s.match(/^(\d{1,4})[._\-\s]+/) : null
         const num = hm ? Number(hm[1]) : 0
         if (hm && num > 0 && !YEAR_LIKE.test(hm[1])) {
           out.episode = num
           s = s.replace(/^\d{1,4}[._\-\s]+/, ' ')
-        } else {
+        } else if (out.episode === 0) {
           // `01.mp4`：剥掉扩展名后整个名字就是 `01`，没有分隔符可跟。
           // 实测踩过——毛骗S01/01.mp4 这种季目录不认就刷出 20 张"影片"卡。
           // 4 位只放行非年份：`1917.mp4` / `2012.mkv` 仍是片名（YEAR_LIKE）。
@@ -497,7 +531,7 @@ export function parseVideoName(fileName: string): ParsedName {
 
   // 清掉画质/编码/发布组这些噪音
   const noise =
-    /^(2160p|1080p|720p|480p|4k|uhd|hdr|web-?dl|webrip|bluray|bdrip|remux|hdtv|x264|x265|h264|h265|hevc|avc|aac|ac3|dts|ddp?5?\.?1|atmos|10bit|8bit|hdr10|fltth|mp4ba|chs|cht|eng|english|chinese)$/i
+    /^(2160p|1080p|720p|480p|4k|uhd|hdr|(19|20)\d{2}\d{3,4}p|web-?dl|webrip|bluray|bdrip|remux|hdtv|x264|x265|h264|h265|hevc|avc|aac|ac3|dts|ddp?5?\.?1|atmos|10bit|8bit|hdr10|fltth|mp4ba|chs|cht|eng|english|chinese)$/i
   const keep: string[] = []
   for (const seg of firstSeg) {
     if (noise.test(seg)) break // 一旦进入画质段，后面的都是发布信息
@@ -602,6 +636,23 @@ function partBaseName(folderTitle: string, parentName: string): string {
   return ''
 }
 
+/**
+ * 单文件目录的片名：网盘里经常把单个电影/剧集放在 `tvtemp`、`新建文件夹` 这类
+ * 临时目录里，目录名不是片名；此时文件名通常带完整片名（如
+ * `The.East.Palace.S01E01...mkv`）。解析不出真片名（`01.mp4` / `S01E01.mkv`）
+ * 时返回空串，继续用目录名，避免把集号当标题。
+ */
+function singleFileTitle(f: { name: string }, p: { title: string }): string {
+  const t = (p.title || '').trim()
+  if (!t || PART_ONLY.test(t)) return ''
+  const bare = f.name.replace(VIDEO_EXT, '')
+  // 文件名只有集号/季集标记时，parseVideoName 会原样退回，不能当片名
+  if (/^(?:s\d{1,2})?(?:e(?:p)?\d{1,4})?$/i.test(t.replace(/[\s._-]/g, ''))) return ''
+  if (/^(?:s\d{1,2}e\d{1,4}|e\d{1,4}|\d{1,4})$/i.test(t)) return ''
+  if (t === bare && /^[\d\s._-]+$/.test(t)) return ''
+  return t
+}
+
 export function groupByTitle(files: LibraryEntry[], folderName = '', parentName = ''): TitleGroup[] {
   const videos = files.filter((f) => isVideoFile(f.name))
   const parsed = videos.map((f) => ({ f, p: parseVideoName(f.name) }))
@@ -609,7 +660,9 @@ export function groupByTitle(files: LibraryEntry[], folderName = '', parentName 
   // （文件夹名剥掉季标记；纯季目录名则退回上一层，见 parseFolderName）
   const folderTitle = parseFolderName(folderName).title || parentName || folderName
   const withEp = parsed.filter((x) => x.p.episode > 0).length
-  const episodic = !!folderTitle && withEp > 0 && withEp * 2 >= parsed.length
+  const onlyTitle = parsed.length === 1 ? singleFileTitle(parsed[0].f, parsed[0].p) : ''
+  // 单文件目录优先用文件名片名（临时目录名不是片名）；多集目录才按文件夹名归剧
+  const episodic = !onlyTitle && !!folderTitle && withEp > 0 && withEp * 2 >= parsed.length
 
   const map = new Map<string, TitleGroup>()
   for (const { f, p } of parsed) {
@@ -618,7 +671,7 @@ export function groupByTitle(files: LibraryEntry[], folderName = '', parentName 
     //   教父三部曲挂着封神海报）。年份天然区分各部（1972/1974/1990）。
     const partOnly = !episodic && PART_ONLY.test(p.title)
     const partBase = partOnly ? partBaseName(folderTitle, parentName) : ''
-    const title = partOnly && partBase ? `${partBase} ${p.title}` : episodic ? folderTitle : p.title
+    const title = partOnly && partBase ? `${partBase} ${p.title}` : episodic ? folderTitle : (onlyTitle || p.title)
     const year = episodic ? 0 : p.year
     const key = `${title}|${year}`
     let g = map.get(key)
@@ -636,8 +689,10 @@ export function groupByTitle(files: LibraryEntry[], folderName = '', parentName 
   }
   for (const g of map.values()) {
     g.files.sort((a, b) => {
-      const x = a.episode || a.part
-      const y = b.episode || b.part
+      // 没有集号/部号的加料文件（如教程里的「王爽-…问题解析」）排到正片之后，
+      // 否则 0 会排在最前面，选集第一条看起来像乱入的未知文件。
+      const x = a.episode || a.part || Number.MAX_SAFE_INTEGER
+      const y = b.episode || b.part || Number.MAX_SAFE_INTEGER
       if (x !== y) return x - y
       return a.name.localeCompare(b.name)
     })
@@ -1198,6 +1253,69 @@ export interface ScrapedMeta {
    * 复核一次，不沾亲就回退到剧名。
    */
   matchedTitle?: string
+  /** 用户手动绑定的条目：自动刮削不会覆盖 */
+  manual?: boolean
+}
+
+/** 手动选豆瓣条目时的候选项（字段与豆瓣 subject_suggest 对齐）。 */
+export interface ScrapeCandidate {
+  title: string
+  year?: number
+  poster?: string
+  id?: string
+  url?: string
+  type?: string
+  episodes?: number
+}
+
+export interface ScrapeCandidateResult {
+  ok: boolean
+  items: ScrapeCandidate[]
+  msg?: string
+}
+
+/** 手动输入片名检索豆瓣候选；不写缓存、不影响自动刮削绑定。 */
+export async function searchScrapeCandidates(title: string): Promise<ScrapeCandidateResult> {
+  const q = new URLSearchParams({ title })
+  try {
+    const r = await fetch(`${apiBase()}/api/scrape/search?${q}`)
+    if (!r.ok) return { ok: false, items: [], msg: `搜索失败（HTTP ${r.status}）` }
+    const j = (await r.json()) as {
+      ok?: boolean
+      items?: ScrapeCandidate[]
+      msg?: string
+    }
+    return { ok: !!j.ok, items: j.items || [], ...(j.msg ? { msg: j.msg } : {}) }
+  } catch {
+    return { ok: false, items: [], msg: '连不上后端，搜索失败' }
+  }
+}
+
+/**
+ * 把用户选中的豆瓣条目绑定到「原片名 + 年份」。
+ *
+ * key 仍用原片名：之后自动刮削/海报读取走同一个 key，返回的 meta.poster
+ * 就是选中条目对应的海报；后端会标 manual=true，自动刮削不会覆盖。
+ */
+export async function bindScrapeCandidate(
+  lib: string,
+  title: string,
+  year: number,
+  candidate: ScrapeCandidate,
+): Promise<(ScrapedMeta & { msg?: string }) | null> {
+  try {
+    const r = await fetch(`${apiBase()}/api/scrape/bind`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lib, title, year, candidate }),
+    })
+    if (!r.ok) return null
+    const j = (await r.json()) as { ok?: boolean; meta?: ScrapedMeta; msg?: string }
+    if (!j.ok) return j.msg ? { ok: false, msg: j.msg } : null
+    return { ...(j.meta || { ok: true }), ok: true }
+  } catch {
+    return null
+  }
 }
 
 /**

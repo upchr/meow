@@ -154,6 +154,25 @@ describe('按片名归组', () => {
     expect(groups.length, '每集各成一组 —— 四位数集号没被识别').toBe(1)
     expect(groups[0].files.map((f) => f.episode)).toEqual([1000, 1001, 1002])
   })
+  it('单文件临时目录：用文件名里的片名，不用 tvtemp 这种目录名', () => {
+    const name = 'The.East.Palace.S01E01.20261080p.NF.WEB-DL.x264.DDP5.1.Atmos.mkv'
+    const groups = groupByTitle(
+      [{ path: `tvtemp/${name}`, name, dir: false, size: 2603979981 }],
+      'tvtemp',
+    )
+    expect(groups.length).toBe(1)
+    expect(groups[0].title).toBe('The East Palace')
+    expect(groups[0].files[0].name).toBe(name)
+  })
+
+  it('单文件但文件名只有集号时仍用目录名（不能把 S01E01 当片名）', () => {
+    const groups = groupByTitle(
+      [{ path: '瑞克和莫蒂/S01E01.mkv', name: 'S01E01.mkv', dir: false, size: 1 }],
+      '瑞克和莫蒂',
+    )
+    expect(groups[0].title).toBe('瑞克和莫蒂')
+  })
+
 })
 
 /**
@@ -178,6 +197,35 @@ describe('纯数字开头的集号（国产剧命名）', () => {
     expect(parseVideoName('07.某集标题.mkv').episode).toBe(7)
     expect(parseVideoName('08 - 某集标题.mp4').episode).toBe(8)
     expect(parseVideoName('09_某集标题.mkv').episode).toBe(9)
+  })
+
+  it('课程编号紧贴章节（001第一章...）也认成集号，整目录归成一部剧', () => {
+    const names = [
+      '001第一章 基础知识01.mp4',
+      '002第一章 基础知识02.mp4',
+      '003第二章 寄存器（CPU工作原理）01.mp4',
+      '042实验七 寻址方式在结构化数据访问中的应用.mp4',
+      '王爽-汇编语言-实验三-问题解析.mp4',
+    ]
+    expect(parseVideoName(names[0]).episode).toBe(1)
+    expect(parseVideoName(names[1]).episode).toBe(2)
+    expect(parseVideoName(names[2]).episode).toBe(3)
+    expect(parseVideoName(names[3]).episode).toBe(42)
+    const folder = '汇编语言视频教程-(小甲鱼主讲全套77讲)'
+    const groups = groupByTitle(
+      names.map((n, i) => ({ path: `${folder}/${n}`, name: n, dir: false, size: (i + 1) * 100 })),
+      folder,
+    )
+    expect(groups.length, '每集各成一组 —— 课程编号没被识别成集号').toBe(1)
+    expect(groups[0].title).toBe(folder)
+    expect(groups[0].files.map((f) => f.episode)).toEqual([1, 2, 3, 42, 0])
+    // 无集号的加料视频排在正片之后，不能抢在 1 集前面
+    expect(groups[0].files[groups[0].files.length - 1].name).toContain('王爽-汇编语言')
+    expect(dirKindOf([], names.map((n) => ({ path: n, name: n, dir: false, size: 1 })))).toBe('series')
+  })
+
+  it('片名开头的数字不因紧贴中文就被误当集号', () => {
+    expect(parseVideoName('9号秘事.mp4').episode).toBe(0)
   })
 
   it('片名本身就是数字（1917）不当集号', () => {

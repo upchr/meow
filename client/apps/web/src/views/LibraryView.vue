@@ -20,6 +20,8 @@ import { apiBase, backendIsLocal } from '@/api'
 import { haptic } from '@/utils/haptic'
 import CachePanel from '@/components/library/CachePanel.vue'
 import LibraryAddDialog from '@/components/library/LibraryAddDialog.vue'
+import PanLibraryDialog from '@/components/library/PanLibraryDialog.vue'
+import ScrapeMatchDialog from '@/components/library/ScrapeMatchDialog.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
@@ -47,6 +49,7 @@ import {
   libraryDanmakuTitle,
   libraryEpisodeLabel,
   libraryStream,
+  prewarmLibrary,
   parseFolderName,
   posterBig,
   posterUrl,
@@ -60,9 +63,12 @@ import {
   type LibraryEntry,
   type LibraryOverview,
   type LibraryTop,
+  type ScrapeCandidate,
+  type ScrapedMeta,
   type TitleGroup,
 } from '@/api/library'
 import { useReturnRestore } from '@/composables/useReturnRestore'
+import { loadExpandedTops, toggleExpandedTop } from '@/utils/libraryCollapse'
 import { confirmDialog } from '@/composables/useConfirm'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
@@ -71,9 +77,10 @@ useReturnRestore('library')
 const route = useRoute()
 const router = useRouter()
 
-/** 页签：片库 / 缓存。缓存原先是本页下方的一块，把片库挤到屏幕外 */
-type Tab = 'lib' | 'cache'
-const tab = ref<Tab>('lib')
+/** 页签：本地片库 / 网盘片库 / 缓存。缓存原先是本页下方的一块，把片库挤到屏幕外 */
+type Tab = 'lib' | 'pan' | 'cache'
+const initialTab = String(route.query.tab || '')
+const tab = ref<Tab>(initialTab === 'cache' ? 'cache' : initialTab === 'pan' ? 'pan' : 'lib')
 /**
  * 片库页签的文案：片库的 base 是**后端那台机器**上的路径，连远程后端时
  * 叫「本地片库」会让用户以为是自己手里这台设备的目录（实测这么误会过）。
@@ -82,6 +89,29 @@ const libTabLabel = backendIsLocal() ? '本地片库' : '服务器片库'
 
 const loading = ref(true)
 const overview = ref<LibraryOverview | null>(null)
+
+/** 本地片库页签只看非原生网盘；网盘片库页签只看 type=pan。 */
+const visibleTops = computed(() => (overview.value?.tops || []).filter((t) => {
+  const l = (overview.value?.libs || []).find((x) => x.id === t.id)
+  const pan = l?.type === 'pan'
+  return tab.value === 'pan' ? pan : !pan
+}))
+
+/**
+ * 片库分类（每个 top 区块）展开状态：默认全部收缩，只记住「已展开」的 id。
+ * 用单独 key 持久化，新增片库天然处于收缩态；删除片库留下的旧 id 不影响显示。
+ */
+const expandedTops = ref<Record<string, boolean>>(loadExpandedTops())
+function isTopExpanded(id: string): boolean {
+  return !!expandedTops.value[id]
+}
+function toggleTop(id: string): void {
+  expandedTops.value = toggleExpandedTop(expandedTops.value, id)
+}
+const visibleLibs = computed(() => (overview.value?.libs || []).filter((l) => {
+  const pan = l.type === 'pan'
+  return tab.value === 'pan' ? pan : !pan
+}))
 /**
  * 各片库根目录直接放的影片文件（按片名归组）。
  *
@@ -262,7 +292,8 @@ const posters = ref<Record<string, string>>({})
  * 前缀剥掉、按当前 apiBase 重新拼（PC 端口会顺延，写死绝对地址会全裂）。
  * 超过 30 天或超过 4000 条就丢弃/截断，localStorage 只有几 MB。
  */
-const POSTER_STORE_KEY = 'meow.library.posters.v1'
+// v2：严格标题匹配上线后清一次旧错配海报（后端会按新规则重查，可信缓存仍可即时回填）
+const POSTER_STORE_KEY = 'meow.library.posters.v2'
 const POSTER_STORE_TTL = 30 * 24 * 3600_000
 const POSTER_STORE_MAX = 4000
 let posterSaveTimer: number | undefined
@@ -361,8 +392,10 @@ async function loadRoot() {
   error.value = ''
   try {
     overview.value = await fetchLibrary()
-    if (!overview.value.libs.length) {
-      error.value = '还没有配置片库。点右上角「添加片库」配置一个即可。'
+    if (!visibleLibs.value.length) {
+      error.value = tab.value === 'pan'
+        ? '还没有配置网盘片库。点右上角「添加网盘」配置一个即可。'
+        : '还没有配置片库。点右上角「添加片库」配置一个即可。'
       return
     }
     // 根层封面：逐个库探一层（取每个分类目录里第一个视频的片名去刮）。
@@ -386,6 +419,20 @@ async function loadRoot() {
     loading.value = false
   }
 }
+
+// 在「本地片库」与「网盘片库」之间切换时回到对应页签的根层：否则会把上一页签的
+// trail/搜索态带过来，看起来像网盘里打开了一个不存在的目录。经过「我的缓存」时
+// 保留原状态（缓存页返回片库仍停在刚才的目录）。
+watch(tab, (t, prev) => {
+  if (t === 'cache' || prev === 'cache') return
+  resetSearch()
+  trail.value = []
+  activeGroup.value = null
+  dirs.value = []
+  groups.value = []
+  error.value = ''
+  void loadRoot()
+})
 
 /** 进入某目录（lib + 相对路径）。hist=false 只用于深链重建，不再压历史。 */
 async function open(lib: string, path: string, name: string, hist = true) {
@@ -427,8 +474,8 @@ async function open(lib: string, path: string, name: string, hist = true) {
     //   后退，此前全链路只用 replace，整个片库在历史栈里只占一条 → 手势一次
     //   直接退出到进入前的页面。push 之后系统返回先弹回上一层目录 query，
     //   由 route.query 的 watch 翻译成「逐级返回」。深链重建传 hist=false。
-    if (hist) router.push({ query: { lib, path } })
-    else router.replace({ query: { lib, path } })
+    if (hist) router.push({ query: { lib, path, ...(tab.value === 'pan' ? { tab: 'pan' } : {}) } })
+    else router.replace({ query: { lib, path, ...(tab.value === 'pan' ? { tab: 'pan' } : {}) } })
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -711,7 +758,7 @@ async function runScrapeDirs(
   items.forEach((m, i) => {
     const c = candidates[i]
     if (!c) return
-    const kin = !c.fallback || !m.matchedTitle || titleKin(m.matchedTitle, c.fallback)
+    const kin = !!m.manual || !c.fallback || !m.matchedTitle || titleKin(m.matchedTitle, c.fallback)
     if (m.poster && kin) {
       next[dirKey(lib, c.dir.path)] = posterUrl(m.poster, 'm')
       mirrored.push(m)
@@ -923,18 +970,18 @@ const scrapeMsgOk = ref(true)
  * 必须带 refresh：后端命中缓存会直接返回旧结果，
  * 不带就变成"点了没反应"（缓存里存的就是旧海报）。
  */
-async function rescrapeGroup(g: TitleGroup) {
+async function rescrapeGroup(g: TitleGroup, lib = currentLib.value) {
   if (scrapeBusy.value) return
   scrapeBusy.value = true
   scrapeMsg.value = ''
   try {
     // 刮削名（不是卡片名）：`教父 第1部` 要重搜「教父」，否则又会搜成《封神第一部》
     const want = scrapeTitleOf(g)
-    const m = await scrapeOne(want, g.year, true, currentLib.value)
+    const m = await scrapeOne(want, g.year, true, lib)
     if (m.ok && m.poster) {
       posters.value = {
         ...posters.value,
-        [posterKey(currentLib.value, want, g.year)]: posterUrl(m.poster, 'm'),
+        [posterKey(lib, want, g.year)]: posterUrl(m.poster, 'm'),
       }
       scrapeMsgOk.value = true
       scrapeMsg.value = `已匹配到「${m.title || want}」${m.year ? `（${m.year}）` : ''}`
@@ -957,7 +1004,7 @@ async function rescrapeActive() {
 }
 
 /** 解除某一部的刮削绑定（详情页与卡片浮层共用） */
-async function unbindGroup(g: TitleGroup) {
+async function unbindGroup(g: TitleGroup, lib = currentLib.value) {
   if (scrapeBusy.value) return
   if (
     !(await confirmDialog(
@@ -970,9 +1017,9 @@ async function unbindGroup(g: TitleGroup) {
   try {
     // 后端缓存 key 用的是刮削名，解除绑定也必须用同一个名字
     const want = scrapeTitleOf(g)
-    const ok = await unbindScrape(want, g.year, currentLib.value)
+    const ok = await unbindScrape(want, g.year, lib)
     const next = { ...posters.value }
-    delete next[posterKey(currentLib.value, want, g.year)]
+    delete next[posterKey(lib, want, g.year)]
     posters.value = next
     scrapeMsgOk.value = ok
     // 解除后清掉"这个位置刮过了"的记录，否则再进同一目录不会重刮
@@ -990,36 +1037,133 @@ async function unbindActive() {
   if (g) await unbindGroup(g)
 }
 
+// ------------------------------------------------------------ 手动选豆瓣条目
+//
+// 自动刮削兜不住时（别名 / 课程文件名 / 同名错配），用户可手动输入片名检索
+// 并从豆瓣候选里选一个。绑定写回后端 scrape 缓存并标 manual=true；之后自动
+// 刮削只读不改，直到解除绑定或用户主动重新搜刮。
+
+interface MatchTarget {
+  kind: 'group' | 'dir'
+  lib: string
+  bindTitle: string
+  bindYear: number
+  initialTitle: string
+  targetName: string
+  group?: TitleGroup
+  dir?: LibraryEntry
+}
+
+const matchTarget = ref<MatchTarget | null>(null)
+
+function openMatchForGroup(g: TitleGroup, lib = currentLib.value) {
+  scrapeMsg.value = ''
+  matchTarget.value = {
+    kind: 'group',
+    lib,
+    bindTitle: scrapeTitleOf(g),
+    bindYear: g.year || 0,
+    initialTitle: scrapeTitleOf(g),
+    targetName: g.title,
+    group: g,
+  }
+}
+
+async function openMatchForDir(lib: string, d: LibraryEntry, ancestors: string[] = []) {
+  if (scrapeBusy.value) return
+  scrapeBusy.value = true
+  scrapeMsg.value = ''
+  try {
+    let title = ''
+    try {
+      title = (await coverTitleByProbe(lib, d, ancestors)).title
+    } catch {
+      /* 探测失败时仍允许按目录名手动搜 */
+    }
+    matchTarget.value = {
+      kind: 'dir',
+      lib,
+      bindTitle: title || d.name,
+      bindYear: 0,
+      initialTitle: title || d.name,
+      targetName: d.name,
+      dir: d,
+    }
+  } finally {
+    scrapeBusy.value = false
+  }
+}
+
+function closeMatch() {
+  matchTarget.value = null
+}
+
+function onManualPicked(meta: ScrapedMeta, candidate: ScrapeCandidate) {
+  const t = matchTarget.value
+  if (!t) return
+  const pic = meta.poster ? posterUrl(meta.poster, 'm') : ''
+  if (pic) {
+    const key =
+      t.kind === 'group'
+        ? posterKey(t.lib, t.bindTitle, t.bindYear)
+        : dirKey(t.lib, t.dir?.path || '')
+    posters.value = { ...posters.value, [key]: pic }
+    if (meta.poster) void doMirror([{ poster: meta.poster }])
+  }
+  scrapeMsgOk.value = !!pic
+  scrapeMsg.value = pic
+    ? `已选择豆瓣条目「${meta.title || candidate.title}」${meta.year ? `（${meta.year}）` : ''}`
+    : '已绑定条目，但它没有海报图'
+  matchTarget.value = null
+}
+
 // ------------------------------------------------------------ 卡片浮层
 //
 // 以前「重新搜刮 / 解除绑定」只有进详情页才能点，而错配一眼就能在卡片墙上
 // 看出来（整排《封神》）。卡片上给同一组操作：长按（触屏/TV 遥控没有右键）
 // 或右键唤出，浮层**贴着被长按的那张卡**出现，不做固定角标。
 
-const cardMenu = ref<{ g: TitleGroup; x: number; y: number } | null>(null)
+type CardMenu =
+  | { kind: 'group'; g: TitleGroup; lib: string; x: number; y: number }
+  | { kind: 'dir'; d: LibraryEntry; lib: string; ancestors: string[]; x: number; y: number }
+
+const cardMenu = ref<CardMenu | null>(null)
 let pressTimer: ReturnType<typeof setTimeout> | undefined
 
-function openCardMenu(g: TitleGroup, x: number, y: number) {
-  const w = 200
-  const h = 110
-  cardMenu.value = {
-    g,
-    x: Math.max(8, Math.min(x, window.innerWidth - w - 8)),
+function clampMenuPos(x: number, y: number, h: number): { x: number; y: number } {
+  return {
+    x: Math.max(8, Math.min(x, window.innerWidth - 200 - 8)),
     y: Math.max(8, Math.min(y, window.innerHeight - h - 8)),
   }
+}
+
+function openCardMenu(g: TitleGroup, x: number, y: number, lib = currentLib.value) {
+  cardMenu.value = { kind: 'group', g, lib, ...clampMenuPos(x, y, 150) }
+}
+
+function openDirMenu(d: LibraryEntry, lib: string, ancestors: string[], x: number, y: number) {
+  cardMenu.value = { kind: 'dir', d, lib, ancestors, ...clampMenuPos(x, y, 90) }
 }
 
 function closeCardMenu() {
   cardMenu.value = null
 }
 
-function startCardPress(g: TitleGroup, e: PointerEvent) {
+function startCardPress(g: TitleGroup, e: PointerEvent, lib = currentLib.value) {
   stopCardPress()
   // 右键走 contextmenu，不启动长按计时
   if (e.pointerType === 'mouse' && e.button !== 0) return
   const x = e.clientX
   const y = e.clientY
-  pressTimer = setTimeout(() => openCardMenu(g, x, y), 650)
+  pressTimer = setTimeout(() => openCardMenu(g, x, y, lib), 650)
+}
+
+function startDirPress(d: LibraryEntry, lib: string, ancestors: string[], e: PointerEvent) {
+  stopCardPress()
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  const x = e.clientX
+  const y = e.clientY
+  pressTimer = setTimeout(() => openDirMenu(d, lib, ancestors, x, y), 650)
 }
 
 function stopCardPress() {
@@ -1029,14 +1173,19 @@ function stopCardPress() {
   }
 }
 
-/** 浮层里的两个动作（关掉浮层再执行，避免确认框被浮层盖住） */
-async function cardAct(kind: 'rescrape' | 'unbind') {
+/** 浮层里的动作（关掉浮层再执行，避免确认框/弹框被浮层盖住） */
+async function cardAct(kind: 'rescrape' | 'unbind' | 'match') {
   const m = cardMenu.value
   if (!m) return
-  const g = m.g
   closeCardMenu()
-  if (kind === 'rescrape') await rescrapeGroup(g)
-  else await unbindGroup(g)
+  if (kind === 'match') {
+    if (m.kind === 'group') openMatchForGroup(m.g, m.lib)
+    else void openMatchForDir(m.lib, m.d, m.ancestors)
+    return
+  }
+  if (m.kind !== 'group') return
+  if (kind === 'rescrape') await rescrapeGroup(m.g, m.lib)
+  else await unbindGroup(m.g, m.lib)
 }
 
 /** TV 壳：清空本机的海报副本（后端不可达时就没得回退了，所以要先确认）。 */
@@ -1151,6 +1300,7 @@ async function removeLib(id: string, name: string) {
         id: x.id,
         name: x.name,
         type: x.type,
+        ...(x.provider ? { provider: x.provider } : {}),
         base: x.base,
         user: x.user,
         root: x.root,
@@ -1211,7 +1361,16 @@ watch(
   ([lib, path]) => {
     const cur = trail.value[trail.value.length - 1]
     const same = cur ? cur.lib === lib && cur.path === path : !lib && !path
-    if (same) return
+    if (same) {
+      // 从播放页/深链返回时 onMounted 因带 lib/path 跳过了 loadRoot；back()/popTrail()
+      // 在 replace 空 query 前先清空 trail，watch 这里会算出 same=true 而提前 return，
+      // 导致 overview 永远是 null → 片库显示为空（刷新才恢复）。根层缺概览时补拉一次。
+      if (!lib && !path) {
+        activeGroup.value = null
+        if (!overview.value) void loadRoot()
+      }
+      return
+    }
     activeGroup.value = null
     if (!lib && !path) {
       // 后退到片库根（没有 lib/path）
@@ -1240,6 +1399,7 @@ function popTrail() {
   trail.value = next
   const t = next[next.length - 1]
   if (!t) {
+    activeGroup.value = null
     router.replace({ query: {} })
     return
   }
@@ -1390,12 +1550,25 @@ const activeEp = ref('')
  * @param auto true = 目录本身就是一部剧，前端自动进来（不是用户点卡片）。
  *   只为了让返回键区别对待（见 back()）。
  */
+let warmTimer: ReturnType<typeof setTimeout> | null = null
+/** 详情页打开时提前换直链：把 2~3 秒的逐级解析挪到点击播放之前。 */
+function warmPanEpisode(path: string): void {
+  if (tab.value !== 'pan' || !path || !currentLib.value) return
+  if (warmTimer) clearTimeout(warmTimer)
+  const lib = currentLib.value
+  warmTimer = setTimeout(() => {
+    warmTimer = null
+    void prewarmLibrary(lib, path)
+  }, 200)
+}
+
 function openGroup(g: TitleGroup, auto = false) {
   activeGroup.value = g
   autoEntered.value = auto
   activeEp.value = g.files[0]?.path || ''
   // 上一部片的搜刮结果不能带到这一部（否则会看到别人的"已匹配到…"）
   scrapeMsg.value = ''
+  warmPanEpisode(activeEp.value)
 }
 
 /**
@@ -1450,7 +1623,7 @@ function handleTvBackHere(): boolean {
    * 会把 ?tab=cache 从地址栏抹掉。
    * 缓存页签自己的详情层由 CachePanel 的 consume 处理，这里直接放行。
    */
-  if (tab.value !== 'lib') return false
+  if (tab.value === 'cache') return false
   if (!trail.value.length && !activeGroup.value) return false
   back()
   return true
@@ -1468,8 +1641,10 @@ onMounted(async () => {
    */
   window.dispatchEvent(new Event('meow:tv-pageback'))
   const q = route.query
-  // 深链直达缓存页签（原 /offline 路由会带 ?tab=cache）
-  if (String(q.tab || '') === 'cache') tab.value = 'cache'
+  // 深链直达缓存 / 网盘页签
+  const qt = String(q.tab || '')
+  if (qt === 'cache') tab.value = 'cache'
+  else if (qt === 'pan') tab.value = 'pan'
   const lib = String(q.lib || '')
   const path = String(q.path || '')
   // 有 lib+path 时**不要先 loadRoot**：根列表对目录层没用，只会让
@@ -1523,6 +1698,7 @@ onBeforeUnmount(() => {
         <button
           v-for="t in [
             { id: 'lib', label: libTabLabel },
+            { id: 'pan', label: '网盘片库' },
             { id: 'cache', label: '我的缓存' },
           ]"
           :key="t.id"
@@ -1555,7 +1731,7 @@ onBeforeUnmount(() => {
             返回
           </button>
           <h1 class="truncate text-lg font-medium">
-            {{ activeGroup ? activeGroup.title : libTabLabel }}
+            {{ activeGroup ? activeGroup.title : tab === 'pan' ? '网盘片库' : libTabLabel }}
             <span v-if="trail.length && !activeGroup" class="ml-2 text-sm text-ink-3">
               <template v-for="(c, ci) in crumb" :key="ci">
                 <span v-if="ci" class="mx-1 opacity-50">›</span>{{ c }}
@@ -1584,7 +1760,7 @@ onBeforeUnmount(() => {
             class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover max-sm:px-3 max-sm:py-1.5"
             @click="goAdd($event)"
           >
-            添加片库
+            {{ tab === 'pan' ? '添加网盘' : '添加片库' }}
           </button>
           <button
             class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover max-sm:px-3 max-sm:py-1.5"
@@ -1596,7 +1772,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 片库搜索：只在库内目录显示；结果替换下方卡片墙 -->
-      <div v-if="tab === 'lib' && trail.length && !activeGroup" class="mt-3 flex items-center gap-2">
+      <div v-if="trail.length && !activeGroup" class="mt-3 flex items-center gap-2">
         <input
           v-model="searchW"
           type="search"
@@ -1685,6 +1861,12 @@ onBeforeUnmount(() => {
           <div class="min-w-0 flex-1">
             <h2 class="detail-title font-semibold">{{ activeGroup.title }}</h2>
             <div class="mt-2 text-sm text-ink-3 max-sm:mt-1 max-sm:text-[13px]">{{ groupMeta }}</div>
+            <p
+              v-if="activeGroup.files.length === 1"
+              class="mt-1 break-all text-[11px] leading-relaxed text-ink-4"
+            >
+              {{ activeGroup.files[0].name }}
+            </p>
             <p class="mt-3 text-[11px] leading-relaxed text-ink-3">
               来自片库
               <code class="rounded bg-field px-1">{{ currentLib }}</code>
@@ -1719,6 +1901,18 @@ onBeforeUnmount(() => {
                 {{ scrapeBusy ? '搜刮中…' : '重新搜刮' }}
               </button>
               <button
+                class="flex items-center gap-1.5 rounded-full bg-card px-4 py-2.5 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40 max-sm:px-3 max-sm:py-2 max-sm:text-[13px]"
+                :disabled="scrapeBusy"
+                title="手动输入片名检索豆瓣，从候选里选一个条目"
+                @click="openMatchForGroup(activeGroup)"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.2-3.2" />
+                </svg>
+                选择豆瓣条目
+              </button>
+              <button
                 v-if="boundPoster"
                 class="flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm text-ink-3 transition hover:bg-card-hover hover:text-hot disabled:opacity-40 max-sm:px-3 max-sm:py-2 max-sm:text-[13px]"
                 :disabled="scrapeBusy"
@@ -1744,7 +1938,7 @@ onBeforeUnmount(() => {
                 {{ scrapeMsg }}
               </span>
               <span v-else-if="!boundPoster" class="text-ink-3">
-                海报按片名「{{ activeGroup.title }}」匹配；搜不到可以改文件夹名再试。
+                未匹配到目录名「{{ activeGroup.title }}」；可点「选择豆瓣条目」手动搜一个。
               </span>
               <!-- TV 壳才有本地副本（Web/PC 上 hasMetaMirror() 为 false，不渲染） -->
               <button
@@ -1870,7 +2064,7 @@ onBeforeUnmount(() => {
       <template v-else>
         <!-- 根：每个库的顶层目录（编辑/删除挂在各自区块标题右侧，见下） -->
         <template v-if="!trail.length">
-          <div v-for="top in overview?.tops || []" :key="top.id" class="mt-6">
+          <div v-for="top in visibleTops" :key="top.id" class="mt-6">
             <!--
               片库的编辑/删除跟着**它自己的区块**走（2026-12-10 用户口径）：
               原来顶部有一条「已配置」列表重复列出所有库，与下方内容两张皮。
@@ -1881,6 +2075,27 @@ onBeforeUnmount(() => {
                 <span v-if="top.error" class="ml-2 break-words text-hot">{{ top.error }}</span>
               </div>
               <div class="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-0.5 rounded-md bg-card px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink max-sm:px-2.5 max-sm:py-1"
+                  :aria-expanded="isTopExpanded(top.id)"
+                  :title="isTopExpanded(top.id) ? '收起该分类' : '展开该分类'"
+                  :data-tv-key="'top-toggle-' + top.id"
+                  @click="toggleTop(top.id)"
+                >
+                  <svg
+                    class="h-3 w-3 transition"
+                    :class="isTopExpanded(top.id) ? 'rotate-180' : ''"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    aria-hidden="true"
+                  >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                  {{ isTopExpanded(top.id) ? '收起' : '展开' }}
+                </button>
                 <button
                   type="button"
                   class="rounded-md bg-card px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink max-sm:px-2.5 max-sm:py-1"
@@ -1897,7 +2112,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-            <div v-if="(top.dirs || []).length" class="poster-grid" :style="colsStyle(cols)">
+            <div v-if="isTopExpanded(top.id) && (top.dirs || []).length" class="poster-grid" :style="colsStyle(cols)">
               <!-- 目录也做成海报卡：只写名字会退化成一片灰块，与首页观感差太远。
                    封面取「目录里第一个影视」的刮削结果（dirPosterOf），
                    不是目录名去搜——分类名搜出来的是不相干的片子。 -->
@@ -1906,6 +2121,11 @@ onBeforeUnmount(() => {
                 :key="d.path"
                 class="group block w-full text-left"
                 @click="open(top.id, d.path, d.name)"
+                @contextmenu.prevent="openDirMenu(d, top.id, [], $event.clientX, $event.clientY)"
+                @pointerdown="startDirPress(d, top.id, [], $event)"
+                @pointerup="stopCardPress"
+                @pointerleave="stopCardPress"
+                @pointercancel="stopCardPress"
               >
                 <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
                   <img
@@ -1953,7 +2173,7 @@ onBeforeUnmount(() => {
 
             <!-- 片库根目录直接放的影片（没有子目录的片库也要能显示） -->
             <div
-              v-if="(rootGroups[top.id] || []).length"
+              v-if="isTopExpanded(top.id) && (rootGroups[top.id] || []).length"
               class="poster-grid mt-5" :style="colsStyle(cols)"
             >
               <button
@@ -1961,6 +2181,11 @@ onBeforeUnmount(() => {
                 :key="groupKey(g)"
                 class="group block w-full text-left"
                 @click="openRootGroup(top, g)"
+                @contextmenu.prevent="openCardMenu(g, $event.clientX, $event.clientY, top.id)"
+                @pointerdown="startCardPress(g, $event, top.id)"
+                @pointerup="stopCardPress"
+                @pointerleave="stopCardPress"
+                @pointercancel="stopCardPress"
               >
                 <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
                   <img
@@ -2008,8 +2233,8 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
-          <p v-if="!(overview?.tops || []).length && !error" class="mt-16 text-center text-sm text-ink-3">
-            片库为空。点右上角「添加片库」配置一个即可。
+          <p v-if="!visibleTops.length && !error" class="mt-16 text-center text-sm text-ink-3">
+            {{ tab === 'pan' ? '网盘片库为空。点右上角「添加网盘」配置一个即可。' : '片库为空。点右上角「添加片库」配置一个即可。' }}
           </p>
         </template>
 
@@ -2021,6 +2246,11 @@ onBeforeUnmount(() => {
               :key="d.path"
               class="group block w-full text-left"
               @click="open(currentLib, d.path, d.name)"
+              @contextmenu.prevent="openDirMenu(d, currentLib, trail.map((t) => t.name), $event.clientX, $event.clientY)"
+              @pointerdown="startDirPress(d, currentLib, trail.map((t) => t.name), $event)"
+              @pointerup="stopCardPress"
+              @pointerleave="stopCardPress"
+              @pointercancel="stopCardPress"
             >
               <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
                 <img
@@ -2146,26 +2376,53 @@ onBeforeUnmount(() => {
         :style="{ left: cardMenu.x + 'px', top: cardMenu.y + 'px' }"
       >
         <div class="truncate px-3 py-1 text-[length:var(--fs-mini)] text-ink-3">
-          {{ cardMenu.g.title }}
+          {{ cardMenu.kind === 'group' ? cardMenu.g.title : cardMenu.d.name }}
         </div>
         <button
           class="block w-full px-3 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
-          @click="cardAct('rescrape')"
+          @click="cardAct('match')"
         >
-          重新搜刮
+          选择豆瓣条目
         </button>
-        <button
-          class="block w-full px-3 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-hot"
-          @click="cardAct('unbind')"
-        >
-          解除绑定
-        </button>
+        <template v-if="cardMenu.kind === 'group'">
+          <button
+            class="block w-full px-3 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            @click="cardAct('rescrape')"
+          >
+            重新搜刮
+          </button>
+          <button
+            class="block w-full px-3 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-hot"
+            @click="cardAct('unbind')"
+          >
+            解除绑定
+          </button>
+        </template>
       </div>
     </template>
 
+    <!-- 手动选豆瓣条目：详情页按钮、影片卡浮层、目录卡浮层共用 -->
+    <ScrapeMatchDialog
+      v-if="matchTarget"
+      :key="`${matchTarget.lib}|${matchTarget.bindTitle}|${matchTarget.bindYear}|${matchTarget.kind === 'dir' ? matchTarget.dir?.path : matchTarget.targetName}`"
+      :lib="matchTarget.lib"
+      :bind-title="matchTarget.bindTitle"
+      :bind-year="matchTarget.bindYear"
+      :initial-title="matchTarget.initialTitle"
+      :target-name="matchTarget.targetName"
+      @close="closeMatch"
+      @picked="onManualPicked"
+    />
+
     <!-- 添加 / 编辑片库：原位弹框（不跳路由，关掉不刷新本页） -->
+    <PanLibraryDialog
+      v-if="addOpen && tab === 'pan'"
+      :edit-id="addEditId"
+      @close="closeAdd"
+      @saved="onLibSaved"
+    />
     <LibraryAddDialog
-      v-if="addOpen"
+      v-else-if="addOpen"
       :edit-id="addEditId"
       @close="closeAdd"
       @saved="onLibSaved"

@@ -259,7 +259,7 @@ public final class LibraryRoutes {
                     Api.sendJson(ex, 403, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
                     return;
                 }
-            } else if ("smb".equals(ptype) || "alist".equals(ptype)) {
+            } else if ("smb".equals(ptype) || "alist".equals(ptype) || "pan".equals(ptype)) {
                 int gwPort = core.Transcode.apiPort;
                 if (gwPort <= 0) {
                     Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":\"api port unknown\"}");
@@ -471,6 +471,48 @@ public final class LibraryRoutes {
         }
     }
 
+    /**
+     * GET /api/library/prewarm?lib=&path=：详情页打开时提前解析网盘直链并放进短缓存。
+     *
+     * <p>播放器起播的第一个 Range 不用再等逐级列目录 + 换直链（实测 2~3 秒）；
+     * 与紧接着的 /stream 并发时由 PanLibrary.link 的 in-flight 合并共享同一次取链。
+     * 预取失败不影响页面，只返回 ok=false 供调试。
+     */
+    public static void handleLibraryPrewarm(HttpExchange ex) throws IOException {
+        Map<String, String> q = Api.query(ex);
+        String libId = Api.trimToEmpty(q.get("lib"));
+        String path = Api.trimToEmpty(q.get("path"));
+        if (libId.isEmpty() || path.isEmpty()) {
+            Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"lib and path required\"}");
+            return;
+        }
+        if (hasDotDotSegment(path)) {
+            Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"path must not contain '..'\"}");
+            return;
+        }
+        JSONObject lib;
+        try {
+            lib = core.Library.findLib(libId);
+        } catch (Exception e) {
+            lib = null;
+        }
+        if (lib == null) {
+            Api.sendJson(ex, 404, "{\"code\":-1,\"msg\":\"unknown library\"}");
+            return;
+        }
+        if (!"pan".equals(lib.optString("type", ""))) {
+            Api.sendJson(ex, 200, "{\"ok\":true,\"warm\":false}");
+            return;
+        }
+        try {
+            core.PanLibrary.link(lib, path);
+            Api.sendJson(ex, 200, "{\"ok\":true,\"warm\":true}");
+        } catch (Exception e) {
+            Api.sendJson(ex, 200, "{\"ok\":false,\"msg\":"
+                    + JSONObject.quote(core.Library.explain(e)) + "}");
+        }
+    }
+
     public static void handleLibraryStream(HttpExchange ex) throws IOException {
         Map<String, String> q = Api.query(ex);
         String libId = Api.trimToEmpty(q.get("lib"));
@@ -541,6 +583,10 @@ public final class LibraryRoutes {
             sendAlistLibraryFile(ex, lib, path);
             return;
         }
+        if ("pan".equals(libType)) {
+            sendPanLibraryFile(ex, lib, path);
+            return;
+        }
         String url;
         try {
             url = core.Library.joinUrl(lib.optString("base", ""),
@@ -587,6 +633,11 @@ public final class LibraryRoutes {
             Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
             return;
         }
+        pipeUpstreamResponse(ex, resp);
+    }
+
+    /** 把已经拿到的上游响应流式转发给客户端（不关闭上游连接由 finally 处理）。 */
+    private static void pipeUpstreamResponse(HttpExchange ex, okhttp3.Response resp) throws IOException {
         int code = resp.code();
         Headers out = ex.getResponseHeaders();
         Api.cors(ex);
@@ -646,6 +697,58 @@ public final class LibraryRoutes {
         }
         pipeUpstreamHttp(ex, rb);
     }
+
+    /**
+     * 原生网盘片库文件流：后端现取网盘签名地址，再带上网盘要求的请求头代理
+     * 并透传 Range。地址每次现取，避免签名过期后前端缓存旧链接。
+     */
+    public static void sendPanLibraryFile(HttpExchange ex, JSONObject lib, String rel)
+            throws IOException {
+        String range = ex.getRequestHeaders().getFirst("Range");
+        for (int attempt = 0; attempt < 2; attempt++) {
+            core.PanLibrary.Link link;
+            try {
+                link = core.PanLibrary.link(lib, rel);
+            } catch (Exception e) {
+                String raw = String.valueOf(e.getMessage());
+                if (raw.length() > 400) raw = raw.substring(0, 400) + "…";
+                core.LogBuffer.warn("library", "pan stream link failed: " + raw);
+                Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":"
+                        + JSONObject.quote(raw.isEmpty() ? core.Library.explain(e) : raw) + "}");
+                return;
+            }
+            okhttp3.Request.Builder rb;
+            try {
+                rb = new okhttp3.Request.Builder().url(link.url).get();
+            } catch (Exception e) {
+                Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"bad url\"}");
+                return;
+            }
+            for (java.util.Map.Entry<String, String> h : link.headers.entrySet()) {
+                if (h.getKey() != null && h.getValue() != null) rb.header(h.getKey(), h.getValue());
+            }
+            if (range != null && !range.isEmpty()) rb.header("Range", range);
+            okhttp3.Response resp;
+            try {
+                resp = LIBRARY_CLIENT.newBuilder()
+                        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                        .build().newCall(rb.build()).execute();
+            } catch (Exception e) {
+                Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
+                return;
+            }
+            int code = resp.code();
+            // 短缓存里的签名链接可能刚好过期（上游 401/403/404/410）：丢掉后再取一次。
+            if (attempt == 0 && (code == 401 || code == 403 || code == 404 || code == 410)) {
+                resp.close();
+                core.PanLibrary.forgetLink(lib, rel);
+                continue;
+            }
+            pipeUpstreamResponse(ex, resp);
+            return;
+        }
+    }
+
     /**
      * 本地目录里的文件。
      *
@@ -1051,6 +1154,15 @@ public final class LibraryRoutes {
         } else if ("alist".equals(type)) {
             // Alist 的 /d/ 地址要现取 sign、且可能 302 到网盘；交给内部回环流统一代理
             //（Range 原样转发，ffmpeg seek 才有效），不把 token/sign 暴露给 ffmpeg 命令行。
+            int p = core.Transcode.apiPort;
+            if (p <= 0) {
+                Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":\"api port unknown\"}");
+                return;
+            }
+            source = "http://127.0.0.1:" + p + "/api/library/stream?lib="
+                    + urlEnc(libId) + "&path=" + urlEnc(libPath);
+        } else if ("pan".equals(type)) {
+            // 原生网盘直链同样现取并带请求头，交给内部回环流代理（Range 透传，ffmpeg seek 才有效）
             int p = core.Transcode.apiPort;
             if (p <= 0) {
                 Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":\"api port unknown\"}");

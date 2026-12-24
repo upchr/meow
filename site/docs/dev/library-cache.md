@@ -67,6 +67,22 @@
 - **令牌同密码语义**：`token` 缺失或为空串沿用旧值，`publicConfig` 只回 `hasToken` 不回真值；
   编辑态表单里密码/令牌留空时，`fillSecrets()` 按 `id` 回填已保存的密钥，
   让「测试连接 / 浏览目录」与保存后的行为一致（否则编辑页测连必然假装 401）。
+- **网盘片库凭据**：全局 `pan-cookies.json` 由 `PanVault` 做 AES-256-GCM 静态加密，
+  密钥单独放 `pan-cookies.key`，两文件与 jar 兼容副本（数据目录/Android 外存 `TVBox`）
+  都限制为仅属主可读写；JVM stub 的外部存储映射到数据目录，不再往进程工作目录写明文副本。
+  jar 兼容副本只在旧 jar 播放链路调用 `ensureInjected()` 前按需写入；启动、登录、刷新后会
+  清理对应盘的旧副本，避免明文长期驻留。
+- **Token 自动刷新与失效标记**：阿里 / 百度 / 迅雷 / 光鸭 / 115（Token JSON 模式）的刷新协议
+  统一在 `PanAccounts`，手动刷新与片库自动刷新共用同一套实现和 per-provider 单飞锁
+  （`refresh_token` 会轮换，并发重复提交旧值会被上游拒绝）。片库 `PanLibrary.browse/link`
+  前先经 `PanAccounts.apply()`：Token 临期（120s 内）、已过期或缺失 accessToken 时自动刷新
+  并写回加密 vault；上游返回 401/403/业务码明确鉴权失败时，带 `canRefresh` 的盘会强制刷新
+  重试一次，仍失败或 Cookie 盘直接鉴权失败则把失效原因写入 vault 的 `_invalid` 保留键，
+  `/api/pan/status` 返回 `invalid/invalidReason/invalidAt`，前端提示「已失效，请重新登录」。
+  登录、手动刷新成功或退出登录时清除失效标记；网络错误 / 5xx 不会误标失效。
+  115 的纯 Cookie 串仍走网页端接口，开放平台 Token JSON（含 accessToken/refreshToken）
+  走开放 API 并支持刷新；Cookie 类网盘（夸克 / UC / 123 / 移动 / 天翼）无 refresh_token，
+  只在请求明确鉴权失败时标记失效。
 
 ### 1.3 WebDAV：PROPFIND + 手写切片
 
@@ -217,16 +233,22 @@ WebDAV 靠"只接受相对路径"防穿越；本地目录天生是绝对路径�
 - **命中永久保留，未命中只记 10 分钟**（`Scrape.java:49`、`:59`）。踩过的坑：把"没查到"
   也按长 TTL 缓存，一次豆瓣抖动会让一批片名永远没有海报；且失败**不许覆盖已有成功记录**，
   只更新 `missAt`（`Scrape.java:325-333`）。
-- 逐级降级：全名搜不到 → 中文片段 → 第一个词（`Scrape.java:299-315`），
-  解决「白夜追凶 Day and Night」这类中英混排。
+- 逐级降级：全名搜不到 → 中文片段 → 第一个词（`Scrape.java` 的 `lookup`），
+  解决「白夜追凶 Day and Night」这类中英混排；`pick` 只接受标题沾亲（相等/前缀/包含）
+  的候选，绝不能拿“一条都不匹配”时的第一条建议兜底（否则教程文件名会被匹配成热门动画）。
 - 批量走 `POST /api/scrape`（body `{groups, lib}`），后端串行 + 间隔
-  （`LIMIT_STREAK=4`、`GAP_MS=900`，`Scrape.java:486-488`）。连续失败 4 条判定限流，
-  剩余条目原样返回并在末尾附哨兵 `{"__meta":{"rateLimited":true}}`（`Scrape.java:530-562`），
-  前端负责过滤（`library.ts:585-613`）。
+  （`LIMIT_STREAK=4`、`GAP_MS=900`，见 `Scrape.java`）。只有上游真的失败
+  （非 200 / 网络异常）才计入连续失败；豆瓣正常返回 `200 []` 只是没匹配，不算限流。
+  连续失败 4 条判定限流，剩余条目原样返回并在末尾附哨兵 `{"__meta":{"rateLimited":true}}`，
+  前端负责过滤。
 - 解除绑定用 `DELETE /api/scrape?title&year&lib`（`Scrape.unbind`，`Scrape.java:678-693`），
   会连带清掉旧的全局条目（`ApiServer.java:10878-10886`）。海报必须经 `/api/proxy/image`
   带豆瓣 Referer 取（`library.ts:626-631`），且该端点会**先查本地海报缓存**再发网络
   （`ApiServer.java:11176-11180`）。
+- 手动选条目：`GET /api/scrape/search?title=` 返回豆瓣候选；`POST /api/scrape/bind`
+  `{lib,title,year,candidate}` 写入绑定并标 `manual=true`。自动刮削只读手动绑定，
+  需要用户解除绑定或主动「重新搜刮」才会换；旧缓存里的自动成功记录若命中标题与
+  查询标题不沾亲，会当作未命中重查，避免严格匹配上线前的错配海报永久残留。
 
 ### 1.9 转码兜底
 

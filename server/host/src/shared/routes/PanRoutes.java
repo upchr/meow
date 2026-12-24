@@ -4,13 +4,20 @@ import core.DataPaths;
 import org.json.JSONObject;
 import platform.HttpExchange;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -40,17 +47,17 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>文件真实路径：jar 走 {@code merge.m.C0511k.b(name)} =
  * {@code Environment.getExternalStorageDirectory()/TVBox/} + (name 不以 "." 开头时补一个 ".")。
- * JVM 的 android stub 把 external storage 映射成相对 "."（进程工作目录），所以这里
- * <b>两个位置都写</b>：stub 报的目录 + {@link DataPaths#root()}/TVBox。哪个被 jar
- * 读到都能用，多写一个几十字节的文件不影响什么。
+ * JVM 的 android stub 把 external storage 映射成数据目录，所以这里写两个位置：
+ * stub 报的目录 + {@link DataPaths#root()}/TVBox（JVM 上两者是同一个）；不再往进程
+ * 工作目录写明文副本。
  *
- * <p>夸克二维码协议按反编译的 {@code a0.w}/{@code a0.q} 复刻（唯一实测可用的
- * 扫码链路）；其余网盘在 jar 里本来就是「设置 Cookie / 设置 Token / 账号密码」，
- * 本类提供同等的输入入口。
+ * <p>夸克 / UC / 百度 / 123 / 115 走各家网页或开放平台的纯后端扫码轮询链路
+ * （不依赖浏览器回调，PC / Web / TV / iOS 共用）；阿里、天翼、迅雷、光鸭、
+ * 移动云盘等仍保留 Cookie / Token / 账号密码入口。
  */
 public final class PanRoutes {
 
-    private static final String FILE = "pan-cookies.json";
+    private static final String FILE = core.PanAccounts.FILE;
     /** 二维码有效期：夸克侧约 5 分钟；留 1 分钟余量给网络慢的情况。 */
     private static final long QR_TTL_MS = 4L * 60_000L;
 
@@ -73,11 +80,65 @@ public final class PanRoutes {
             .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .build();
 
-    /** token → 创建时间。只用于本地判断过期，不参与夸克侧状态。 */
-    private static final Map<String, Long> QR_SESSIONS = new ConcurrentHashMap<>();
+    /**
+     * 115 / 百度网页扫码状态接口是长轮询（约 30s 才返回一次），普通 10s 超时
+     * 会把一次合法等待打成网络错误。给这两家单独放宽读超时，前端同一时间只会
+     * 有一个轮询请求在飞，不会因为 1.5s 间隔并发占满线程。
+     */
+    private static final okhttp3.OkHttpClient LONG_CLIENT = new okhttp3.OkHttpClient.Builder()
+            .proxySelector(core.Outbound.selector())
+            .proxyAuthenticator(core.Outbound.okAuthenticator())
+            .dns(core.SafeDns.INSTANCE)
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(42, java.util.concurrent.TimeUnit.SECONDS)
+            .build();
+
+    /**
+     * 本地不透明 token → 扫码会话。provider 状态（夸克 token、115 uid/sign、
+     * 百度 cookie、123 uniID）只留在服务端，前端只拿到一次性本地 token，
+     * 既不会把第三方 token 暴露到页面，也方便统一按 TTL 清理。
+     */
+    private static final Map<String, QrSession> QR_SESSIONS = new ConcurrentHashMap<>();
+
+    private static final class QrSession {
+        final String site;
+        final long at;
+        final JSONObject state;
+
+        QrSession(String site, JSONObject state) {
+            this.site = site;
+            this.at = System.currentTimeMillis();
+            this.state = state == null ? new JSONObject() : state;
+        }
+    }
     /** 已经写入 jar 存储的凭据指纹；进程内避免每次播放都清 SP/写文件。 */
     private static volatile String INJECTED_SIG = "";
     private static final Object INJECT_LOCK = new Object();
+
+    /*
+     * 手机扫码粘贴页（TV/PC 上没有键盘时的 Cookie/Token 录入）：
+     * 只开一个随机端口 + 随机 token 的只写旁路，主 API 仍绑 127.0.0.1。
+     * 页面只接受 token 对应的那一个网盘，提交成功由前端轮询完成登录。
+     */
+    private static final long PASTE_TTL_MS = 4L * 60_000L;
+    private static final Map<String, PasteSession> PASTE_SESSIONS = new ConcurrentHashMap<>();
+    private static final Object PASTE_LOCK = new Object();
+    private static final SecureRandom PASTE_RANDOM = new SecureRandom();
+    private static platform.HttpServer pasteServer;
+    private static volatile int pastePort = 0;
+    private static Timer pasteCleaner;
+
+    private static final class PasteSession {
+        final String site;
+        final long at;
+        volatile String state = "pending";
+        volatile String msg = "";
+
+        PasteSession(String site) {
+            this.site = site;
+            this.at = System.currentTimeMillis();
+        }
+    }
 
     private PanRoutes() {
     }
@@ -87,7 +148,7 @@ public final class PanRoutes {
      *
      * <p>{@code kind}：
      * <ul>
-     *   <li>{@code qr} —— 有实测可用的扫码链路（目前只有夸克）；</li>
+     *   <li>{@code qr} —— 有后端轮询的扫码链路（夸克 / UC / 百度 / 123 / 115）；</li>
      *   <li>{@code cookie} —— 粘贴 Cookie 串；</li>
      *   <li>{@code token} —— 粘贴 Token / JSON（原样落盘，jar 自己解析）；</li>
      *   <li>{@code password} —— 本端直连登录接口换 Token（123）；</li>
@@ -99,16 +160,27 @@ public final class PanRoutes {
         final String name;
         /** jar 读的文件名，带前导点（与 C0511k.b 的行为对齐）。 */
         final String file;
+        /** 主登录方式，保留给旧前端；新前端按 methods 渲染可切换的方式。 */
         final String kind;
+        /** 本端支持的登录方式（主方式排第一），例如 123 = qr/password/token。 */
+        final String[] methods;
         /** 前端提示语：告诉用户去哪儿拿这个凭据。 */
         final String hint;
 
-        Pan(String id, String name, String file, String kind, String hint) {
+        Pan(String id, String name, String file, String kind, String[] methods, String hint) {
             this.id = id;
             this.name = name;
             this.file = file;
             this.kind = kind;
+            this.methods = methods == null || methods.length == 0 ? new String[]{kind} : methods;
             this.hint = hint;
+        }
+
+        boolean supports(String method) {
+            for (String m : methods) {
+                if (m.equals(method)) return true;
+            }
+            return false;
         }
     }
 
@@ -122,22 +194,36 @@ public final class PanRoutes {
      */
     private static final Pan[] PANS = new Pan[]{
             new Pan("quark", "夸克网盘", ".quark_cookie.txt", "qr",
+                    new String[]{"qr", "cookie"},
                     "点「扫码登录」，用手机夸克 APP 扫；也可粘贴含 __pus 的 Cookie"),
-            new Pan("uc", "UC 网盘", ".uc_cookie.txt", "cookie",
-                    "浏览器登录 drive.uc.cn 后，从开发者工具复制 Cookie（含 __puus）"),
-            new Pan("baidu", "百度网盘", ".baidu.txt", "cookie",
-                    "浏览器登录 pan.baidu.com 后复制 Cookie（含 BDUSS、STOKEN）"),
+            new Pan("uc", "UC 网盘", ".uc_cookie.txt", "qr",
+                    new String[]{"qr", "cookie"},
+                    "点「扫码登录」，用 UC APP 扫；也可粘贴含 __puus 的 Cookie"),
+            new Pan("baidu", "百度网盘", ".baidu.txt", "qr",
+                    new String[]{"qr", "cookie"},
+                    "点「扫码登录」，用百度网盘 APP 扫；也可粘贴含 BDUSS、STOKEN 的 Cookie"),
             new Pan("ali", "阿里云盘", ".aliyun.txt", "token",
+                    new String[]{"token"},
                     "粘贴完整的阿里 token JSON（含 oauth.access_token 与 drive.drive_id，"
                             + "可从 Android/TV 端的数据目录导出）"),
-            new Pan("cloud123", "123 云盘", ".cloud123.txt", "password",
-                    "填 123 云盘手机号 + 密码由服务端登录；也可粘贴 Android 端导出的 token JSON"),
+            new Pan("cloud123", "123 云盘", ".cloud123.txt", "qr",
+                    new String[]{"qr", "password", "token"},
+                    "点「扫码登录」，用 123 云盘 APP 或微信扫码；也可填手机号 + 密码或粘贴 token JSON"),
+            new Pan("pan115", "115 网盘", ".pan115.txt", "qr",
+                    new String[]{"qr", "cookie"},
+                    "点「扫码登录」，用 115 APP 扫；也可粘贴含 UID、CID、SEID 的 Cookie"),
+            new Pan("mobile139", "中国移动云盘", ".mobile139.txt", "token",
+                    new String[]{"token"},
+                    "粘贴移动云盘 Authorization（可带 Basic 前缀）"),
             new Pan("xunlei", "迅雷网盘", ".xunlei.txt", "token",
+                    new String[]{"token"},
                     "粘贴迅雷登录返回的 token JSON；只给 access_token 也能用（自动补 deviceid）"),
             new Pan("guangya", "光鸭网盘", ".guangya.txt", "token",
+                    new String[]{"token"},
                     "粘贴光鸭登录返回的 token JSON；只给 access_token 也能用（自动补 deviceid）"),
-            new Pan("cloud189", "天翼云盘", ".cloud189.txt", "unsupported",
-                    "天翼登录要图形验证码，本端做不了；在 Android/TV 端登录后把 .cloud189.txt 拷过来"),
+            new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie",
+                    new String[]{"cookie"},
+                    "浏览器登录 cloud.189.cn 后复制完整 Cookie（供网盘片库直连使用）"),
     };
 
     private static Pan pan(String id) {
@@ -145,6 +231,28 @@ public final class PanRoutes {
             if (p.id.equals(id)) return p;
         }
         return null;
+    }
+
+    /**
+     * 登录凭据状态：从账号中心的 Cookie/Token 里能确定多少就报多少。
+     * 浏览器 Cookie 本身没有过期时间，不能瞎猜；带 expires_at 的 JSON 才标过期，
+     * 只有明确含 refresh_token 的网盘才标「可自动刷新」。
+     */
+    private static JSONObject credentialMeta(String site, String raw, long now) throws Exception {
+        long expiresAt = core.PanAccounts.expiresAt(raw);
+        boolean hasRefresh = core.PanAccounts.hasRefreshToken(site, raw);
+        JSONObject out = new JSONObject();
+        out.put("expiresAt", expiresAt);
+        out.put("expired", expiresAt > 0L && expiresAt <= now);
+        out.put("hasRefreshToken", hasRefresh);
+        out.put("canRefresh", core.PanAccounts.canRefresh(site, raw));
+        JSONObject invalid = core.PanAccounts.invalidInfo(site);
+        out.put("invalid", invalid != null);
+        if (invalid != null) {
+            out.put("invalidReason", invalid.optString("reason", ""));
+            out.put("invalidAt", invalid.optLong("at", 0L));
+        }
+        return out;
     }
 
     // ---------------------------------------------------------------- 路由
@@ -156,59 +264,113 @@ public final class PanRoutes {
         for (Pan p : PANS) {
             JSONObject one = root.optJSONObject(p.id);
             boolean stored = one != null && !one.optString("cookie", "").isEmpty();
+            String legacy = stored ? "" : readJarFile(p);
+            boolean loggedIn = stored || !legacy.isEmpty();
+            String raw = stored ? one.optString("cookie", "") : legacy;
+            long savedAt = stored ? one.optLong("at", 0L) : 0L;
+            JSONObject meta = credentialMeta(p.id, raw, System.currentTimeMillis());
             JSONObject item = new JSONObject();
             item.put("id", p.id);
             item.put("name", p.name);
             item.put("kind", p.kind);
+            org.json.JSONArray methods = new org.json.JSONArray();
+            for (String m : p.methods) methods.put(m);
+            item.put("methods", methods);
             item.put("hint", p.hint);
             /* 以文件为准：用户可能直接在 Android 端登录过（同一 data 目录），
                这种"没经过本端接口"的登录状态也必须显示成已登录。 */
-            item.put("loggedIn", stored || !readJarFile(p).isEmpty());
+            item.put("loggedIn", loggedIn);
+            item.put("savedAt", savedAt);
+            item.put("expiresAt", meta.optLong("expiresAt", 0L));
+            item.put("expired", meta.optBoolean("expired", false));
+            item.put("hasRefreshToken", meta.optBoolean("hasRefreshToken", false));
+            item.put("canRefresh", meta.optBoolean("canRefresh", false));
+            item.put("invalid", meta.optBoolean("invalid", false));
+            if (meta.optBoolean("invalid", false)) {
+                item.put("invalidReason", meta.optString("invalidReason", ""));
+                item.put("invalidAt", meta.optLong("invalidAt", 0L));
+            }
             sites.put(item);
         }
         Api.sendJson(ex, 200, new JSONObject().put("ok", true).put("sites", sites).toString());
     }
 
-    /** POST /api/pan/qrcode {site:"quark"}：申请二维码（只有夸克有扫码链路）。 */
+    /** 扫码服务所在的第三方域名，只用于错误提示，避免把网络问题笼统说成"检查网络"。 */
+    private static String loginHost(Pan p) {
+        if ("quark".equals(p.id)) return "uop.quark.cn";
+        if ("uc".equals(p.id)) return "api.open.uc.cn";
+        if ("baidu".equals(p.id)) return "passport.baidu.com";
+        if ("cloud123".equals(p.id)) return "login.123pan.com";
+        if ("pan115".equals(p.id)) return "qrcodeapi.115.com";
+        return p.name;
+    }
+
+    private static void pruneQrSessions() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, QrSession> e : QR_SESSIONS.entrySet()) {
+            if (now - e.getValue().at > QR_TTL_MS) QR_SESSIONS.remove(e.getKey());
+        }
+    }
+
+    /** POST /api/pan/qrcode {site,shell}：申请二维码。所有端统一走后端轮询，不依赖浏览器回调。 */
     public static void handleQrCreate(HttpExchange ex) throws Exception {
         JSONObject body = Api.readJson(ex);
         String site = body.optString("site", "quark");
+        String shell = body.optString("shell", "web").trim();
         Pan p = pan(site);
         if (p == null) {
             Api.sendError(ex, 400, "未知网盘：" + site);
             return;
         }
-        if (!"qr".equals(p.kind)) {
-            Api.sendError(ex, 400, p.name + " 没有扫码登录，请用「粘贴" + p.kind + "」方式");
+        if (!p.supports("qr")) {
+            Api.sendError(ex, 400, p.name + " 没有扫码登录，请用「" + p.hint + "」方式");
             return;
         }
         try {
-            JSONObject qr = quarkCreate();
-            String token = qr.optString("token", "");
-            QR_SESSIONS.put(token, System.currentTimeMillis());
-            Api.sendJson(ex, 200, new JSONObject()
+            JSONObject qr;
+            if ("quark".equals(site)) {
+                qr = quarkCreate();
+            } else if ("uc".equals(site)) {
+                qr = ucCreate();
+            } else if ("baidu".equals(site)) {
+                qr = baiduCreate();
+            } else if ("cloud123".equals(site)) {
+                qr = cloud123Create();
+            } else if ("pan115".equals(site)) {
+                qr = pan115Create(shell);
+            } else {
+                Api.sendError(ex, 400, p.name + " 暂不支持扫码登录");
+                return;
+            }
+            pruneQrSessions();
+            String localToken = java.util.UUID.randomUUID().toString().replace("-", "");
+            QR_SESSIONS.put(localToken, new QrSession(site, qr.optJSONObject("state")));
+            JSONObject out = new JSONObject()
                     .put("ok", true)
                     .put("site", site)
-                    .put("token", token)
-                    .put("qr", qr.optString("url", ""))
-                    .put("tip", "请使用夸克 APP 扫码登录")
-                    .toString());
+                    .put("token", localToken)
+                    .put("qr", qr.optString("qr", qr.optString("url", "")))
+                    .put("qrType", qr.optString("qrType", "text"))
+                    .put("tip", qr.optString("tip", "请使用 " + p.name + " APP 扫码登录"))
+                    .put("expiresIn", qr.optInt("expiresIn", 240));
+            Api.sendJson(ex, 200, out.toString());
         } catch (Exception e) {
             core.LogBuffer.warn("pan", "二维码申请失败：" + e.getClass().getSimpleName()
                     + " — " + String.valueOf(e.getMessage()));
             /*
-             * 错误要能区分"网络不通"和"夸克那边抽风"：真机上最常见的其实是
+             * 错误要能区分"网络不通"和"网盘那边抽风"：真机上最常见的其实是
              * UnknownHostException（代理/分流下直连域名解析不到），笼统报
              * "请检查网络"用户根本不知道该去改设置里的代理。
              */
+            String host = loginHost(p);
             String why = "请检查网络后重试";
             for (Throwable c = e; c != null; c = c.getCause()) {
                 if (c instanceof java.net.UnknownHostException) {
-                    why = "域名解析失败（uop.quark.cn 不可达），若开了代理/分流请确认该域名走代理";
+                    why = "域名解析失败（" + host + " 不可达），若开了代理/分流请确认该域名走代理";
                     break;
                 }
                 if (c instanceof java.net.SocketTimeoutException) {
-                    why = "连接超时（夸克登录接口没响应），稍后重试或检查代理";
+                    why = "连接超时（" + p.name + "登录接口没响应），稍后重试或检查代理";
                     break;
                 }
             }
@@ -216,31 +378,58 @@ public final class PanRoutes {
         }
     }
 
-    /** GET /api/pan/qrcode/poll?site=quark&token=...：轮询扫码结果。 */
+    /** GET /api/pan/qrcode/poll?site=...&token=...：轮询扫码结果（成功时写入全局账号）。 */
     public static void handleQrPoll(HttpExchange ex) throws Exception {
         Map<String, String> q = Api.query(ex);
         String site = q.getOrDefault("site", "quark");
         String token = q.getOrDefault("token", "");
         Pan p = pan(site);
-        if (p == null || !"qr".equals(p.kind) || token.isEmpty()) {
+        if (p == null || !p.supports("qr") || token.isEmpty()) {
             Api.sendError(ex, 400, "参数不完整");
             return;
         }
-        Long at = QR_SESSIONS.get(token);
-        if (at != null && System.currentTimeMillis() - at > QR_TTL_MS) {
+        QrSession session = QR_SESSIONS.get(token);
+        if (session == null || !site.equals(session.site)) {
+            Api.sendJson(ex, 200, new JSONObject().put("ok", true)
+                    .put("state", "expired").put("msg", "二维码已失效，请重新获取").toString());
+            return;
+        }
+        if (System.currentTimeMillis() - session.at > QR_TTL_MS) {
             QR_SESSIONS.remove(token);
-            Api.sendJson(ex, 200, new JSONObject().put("ok", true).put("state", "expired").toString());
+            Api.sendJson(ex, 200, new JSONObject().put("ok", true)
+                    .put("state", "expired").put("msg", "二维码已过期，请重新获取").toString());
             return;
         }
         try {
-            JSONObject r = quarkPoll(token);
-            if ("success".equals(r.optString("state"))) {
-                String cookie = r.optString("cookie", "");
-                saveCookie(site, cookie);
+            JSONObject r;
+            if ("quark".equals(site)) {
+                r = quarkPoll(session.state.optString("providerToken", ""));
+            } else if ("uc".equals(site)) {
+                r = ucPoll(session.state.optString("providerToken", ""));
+            } else if ("baidu".equals(site)) {
+                r = baiduPoll(session.state);
+            } else if ("cloud123".equals(site)) {
+                r = cloud123Poll(session.state);
+            } else if ("pan115".equals(site)) {
+                r = pan115Poll(session.state);
+            } else {
+                r = new JSONObject().put("state", "expired");
+            }
+            String state = r.optString("state", "pending");
+            if ("success".equals(state)) {
+                String credential = r.optString("cookie", "");
+                if (credential.isEmpty()) {
+                    state = "pending";
+                } else {
+                    saveCookie(site, credential);
+                    QR_SESSIONS.remove(token);
+                }
+            } else if ("expired".equals(state) || "canceled".equals(state)) {
                 QR_SESSIONS.remove(token);
             }
-            Api.sendJson(ex, 200, new JSONObject().put("ok", true)
-                    .put("state", r.optString("state", "pending")).toString());
+            JSONObject out = new JSONObject().put("ok", true).put("state", state);
+            if (r.has("msg")) out.put("msg", r.optString("msg", ""));
+            Api.sendJson(ex, 200, out.toString());
         } catch (Exception e) {
             core.LogBuffer.warn("pan", "扫码轮询失败：" + e.getClass().getSimpleName()
                     + " — " + String.valueOf(e.getMessage()));
@@ -265,53 +454,476 @@ public final class PanRoutes {
             JSONObject root = load();
             root.remove(site);
             save(root);
+            core.PanAccounts.clearInvalid(site);
             clearJar(site);
             Api.sendJson(ex, 200, new JSONObject().put("ok", true).toString());
             return;
         }
         JSONObject body = Api.readJson(ex);
         String site = body.optString("site", "quark");
-        String cookie = body.optString("cookie", "").trim();
+        String cookie = body.optString("cookie", "");
+        JSONObject result = storeCredential(site, cookie);
+        if (!result.optBoolean("ok", false)) {
+            Api.sendError(ex, 400, result.optString("msg", "凭据格式不对"));
+            return;
+        }
+        Api.sendJson(ex, 200, new JSONObject().put("ok", true).toString());
+    }
+
+    /**
+     * 校验、规范化并保存一份粘贴凭据。HTTP 入口与手机扫码粘贴页共用同一套规则，
+     * 避免两个入口对同一份凭据给出不同结论（例如 123 只收 JSON、阿里必须完整 JSON）。
+     */
+    static JSONObject storeCredential(String site, String cookieRaw) throws Exception {
         Pan p = pan(site);
         if (p == null) {
-            Api.sendError(ex, 400, "未知网盘：" + site);
-            return;
+            return new JSONObject().put("ok", false).put("msg", "未知网盘：" + site);
         }
-        if ("password".equals(p.kind)) {
+        String cookie = cookieRaw == null ? "" : cookieRaw.trim();
+        if ("cloud123".equals(p.id) && !cookie.startsWith("{")) {
             // 整段 JSON 是从 Android/TV 端导出的 .cloud123.txt，允许直接落盘复用
-            if (!cookie.trim().startsWith("{")) {
-                Api.sendError(ex, 400, p.name + " 请用手机号 + 密码登录；"
-                        + "若要从别的端搬登录态，粘贴完整的 token JSON");
-                return;
-            }
+            return new JSONObject().put("ok", false).put("msg", p.name
+                    + " 可扫码或手机号 + 密码登录；若要从别的端搬登录态，粘贴完整的 token JSON");
         }
-        if ("unsupported".equals(p.kind)) {
-            Api.sendError(ex, 400, p.hint);
-            return;
+        if (!p.supports("cookie") && !p.supports("token") && !p.supports("password")) {
+            return new JSONObject().put("ok", false).put("msg", p.hint);
         }
         if (cookie.length() < 8) {
-            Api.sendError(ex, 400, "内容太短，不像有效的凭据");
-            return;
+            return new JSONObject().put("ok", false).put("msg", "内容太短，不像有效的凭据");
         }
         /*
          * 只挡明显填错的内容：
-         *   · Cookie 类：必须含 "="（BDUSS=…、__pus=…）；
+         *   · 纯 Cookie 方式（没有别的扫码/JSON 入口时）：必须含 "="（BDUSS=…、__pus=…）；
          *   · token/JSON 类：要么是 JSON，要么是长串 token，不做强校验 ——
          *     各家 token 形态不一样，误挡比放过更糟。
          */
-        if ("cookie".equals(p.kind) && !cookie.contains("=")) {
-            Api.sendError(ex, 400, "这不像有效的 Cookie（应形如 BDUSS=xxx; STOKEN=yyy）");
-            return;
+        if (p.supports("cookie") && !p.supports("token") && !cookie.startsWith("{")
+                && !cookie.contains("=")) {
+            return new JSONObject().put("ok", false)
+                    .put("msg", "这不像有效的 Cookie（应形如 BDUSS=xxx; STOKEN=yyy）");
         }
         String normalized;
         try {
             normalized = normalizeCredential(p, cookie);
         } catch (IllegalArgumentException e) {
-            Api.sendError(ex, 400, e.getMessage());
-            return;
+            return new JSONObject().put("ok", false).put("msg", e.getMessage());
         }
         saveCookie(site, normalized);
+        return new JSONObject().put("ok", true);
+    }
+
+    // ---------------------------------------------------------------- Token 刷新
+
+    /**
+     * POST /api/pan/refresh {site}：真正调用网盘刷新接口换新 access_token 并写回账号中心。
+     *
+     * <p>以前只是把 refresh_token 显示成「含刷新令牌」，并未实际使用；现在按钮点击会
+     * 走各家的 token 端点，更新 pan-cookies.json（加密）和 jar 兼容文件。Cookie 登录的
+     * 网盘没有 refresh_token，返回明确提示而不是假装成功。
+     */
+    public static void handleRefresh(HttpExchange ex) throws Exception {
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            Api.sendError(ex, 405, "method not allowed");
+            return;
+        }
+        JSONObject body = Api.readJson(ex);
+        String site = body.optString("site", "").trim();
+        JSONObject out = refreshCredential(site);
+        if (!out.optBoolean("ok", false)) {
+            Api.sendError(ex, 400, out.optString("msg", "刷新失败"));
+            return;
+        }
+        Api.sendJson(ex, 200, out.toString());
+    }
+
+    private static JSONObject refreshCredential(String site) throws Exception {
+        JSONObject out = new JSONObject();
+        Pan p = pan(site);
+        if (p == null) {
+            return out.put("ok", false).put("msg", "未知网盘：" + site);
+        }
+        JSONObject root = load();
+        JSONObject one = root.optJSONObject(site);
+        String raw = one == null ? "" : one.optString("cookie", "").trim();
+        boolean inVault = !raw.isEmpty();
+        if (!inVault) raw = readJarFile(p);
+        if (raw.isEmpty()) {
+            return out.put("ok", false).put("msg", "请先登录" + p.name);
+        }
+        try {
+            String updated;
+            if (inVault) {
+                // 与片库自动刷新共用同一套协议、单飞与加密写回。
+                updated = core.PanAccounts.refreshAndStore(site);
+            } else {
+                updated = core.PanAccounts.refreshRaw(site, raw);
+                JSONObject stored = new JSONObject()
+                        .put("cookie", updated)
+                        .put("at", System.currentTimeMillis())
+                        .put("refreshedAt", System.currentTimeMillis());
+                root.put(site, stored);
+                if (!save(root)) {
+                    return out.put("ok", false).put("msg", "令牌已刷新但写入凭据失败，请检查数据目录权限");
+                }
+                core.PanAccounts.clearInvalid(site);
+            }
+            deleteLegacyFiles(p);
+            INJECTED_SIG = "";
+            JSONObject meta = credentialMeta(site, updated, System.currentTimeMillis());
+            core.LogBuffer.info("pan", p.name + " Token 已刷新");
+            return out.put("ok", true).put("refreshed", true).put("msg", "Token 已刷新")
+                    .put("expiresAt", meta.optLong("expiresAt", 0L))
+                    .put("expired", meta.optBoolean("expired", false))
+                    .put("hasRefreshToken", meta.optBoolean("hasRefreshToken", false))
+                    .put("canRefresh", meta.optBoolean("canRefresh", false));
+        } catch (IllegalArgumentException e) {
+            return out.put("ok", false).put("msg", e.getMessage());
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            if (msg == null || msg.trim().isEmpty()) msg = "刷新失败，请稍后重试";
+            return out.put("ok", false).put("msg", msg);
+        }
+    }
+
+    // ---------------------------------------------------------------- 手机扫码粘贴页
+
+    private static String pastePlaceholder(Pan p) {
+        if ("ali".equals(p.id)) return "粘贴完整 token JSON（含 oauth.access_token 与 drive.drive_id）";
+        if ("cloud123".equals(p.id)) return "粘贴完整 token JSON";
+        if ("quark".equals(p.id)) return "__pus=...; __puus=...";
+        if ("uc".equals(p.id)) return "__puus=...";
+        if ("baidu".equals(p.id)) return "BDUSS=...; STOKEN=...";
+        if ("pan115".equals(p.id)) return "UID=...; CID=...; SEID=...";
+        if ("cloud189".equals(p.id)) return "COOKIE_LOGIN_USER=...; ...";
+        if ("mobile139".equals(p.id)) return "授权码 / Authorization（可带 Basic 前缀）";
+        if ("xunlei".equals(p.id) || "guangya".equals(p.id)) return "粘贴 Token 或 token JSON";
+        return "粘贴 Cookie / Token";
+    }
+
+    private static String randomToken(int len) {
+        String chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) sb.append(chars.charAt(PASTE_RANDOM.nextInt(chars.length())));
+        return sb.toString();
+    }
+
+    /** POST /api/pan/paste/start {site}：为当前网盘开一次手机粘贴会话并返回二维码 URL。 */
+    public static void handlePasteStart(HttpExchange ex) throws Exception {
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            Api.sendError(ex, 405, "method not allowed");
+            return;
+        }
+        JSONObject body = Api.readJson(ex);
+        String site = body.optString("site", "");
+        Pan p = pan(site);
+        if (p == null || (!p.supports("cookie") && !p.supports("token"))) {
+            Api.sendError(ex, 400, "该网盘不需要手机粘贴页");
+            return;
+        }
+        cleanupPasteSessions();
+        String token = randomToken(20);
+        PASTE_SESSIONS.put(token, new PasteSession(site));
+        int port;
+        try {
+            synchronized (PASTE_LOCK) {
+                ensurePasteServer();
+                port = pastePort;
+            }
+        } catch (Exception e) {
+            PASTE_SESSIONS.remove(token);
+            core.LogBuffer.warn("pan", "手机粘贴页启动失败：" + e.getClass().getSimpleName()
+                    + " — " + String.valueOf(e.getMessage()));
+            Api.sendError(ex, 500, "手机粘贴页启动失败：" + String.valueOf(e.getMessage()));
+            return;
+        }
+        String ip = core.CastLan.pickIp("");
+        if (ip == null || ip.isEmpty()) ip = core.CastLan.defaultRouteIp();
+        if (port <= 0 || ip == null || ip.isEmpty()) {
+            PASTE_SESSIONS.remove(token);
+            stopPasteServerIfIdle();
+            Api.sendError(ex, 503, "未找到局域网地址，请确认设备已连接 Wi-Fi，或直接粘贴到下方输入框");
+            return;
+        }
+        String url = "http://" + ip + ":" + port + "/p/" + token;
+        JSONObject out = new JSONObject()
+                .put("ok", true)
+                .put("token", token)
+                .put("url", url)
+                .put("site", site)
+                .put("siteName", p.name)
+                .put("hint", p.hint)
+                .put("placeholder", pastePlaceholder(p))
+                .put("expiresIn", (int) (PASTE_TTL_MS / 1000));
+        Api.sendJson(ex, 200, out.toString());
+    }
+
+    /** GET /api/pan/paste/status?site=&token=：TV/PC 轮询手机页是否已提交成功。 */
+    public static void handlePasteStatus(HttpExchange ex) throws Exception {
+        Map<String, String> q = Api.query(ex);
+        String site = q.getOrDefault("site", "");
+        String token = q.getOrDefault("token", "");
+        PasteSession s = token.isEmpty() ? null : PASTE_SESSIONS.get(token);
+        String state;
+        String msg = "";
+        JSONObject out = new JSONObject().put("ok", true);
+        if (s == null || !site.equals(s.site) || System.currentTimeMillis() - s.at > PASTE_TTL_MS) {
+            if (s != null && !site.equals(s.site)) {
+                out.put("state", "expired").put("msg", "粘贴页已失效，请重新获取");
+            } else {
+                if (s != null) PASTE_SESSIONS.remove(token);
+                out.put("state", "expired").put("msg", "粘贴页已过期，请重新获取");
+            }
+            Api.sendJson(ex, 200, out.toString());
+            stopPasteServerIfIdle();
+            return;
+        }
+        state = s.state;
+        msg = s.msg;
+        out.put("state", state);
+        if (msg != null && !msg.isEmpty()) out.put("msg", msg);
+        if ("success".equals(state)) PASTE_SESSIONS.remove(token);
+        Api.sendJson(ex, 200, out.toString());
+        if ("success".equals(state) || "expired".equals(state)) stopPasteServerIfIdle();
+    }
+
+    /** POST /api/pan/paste/cancel {site, token}：关闭弹层/切盘时回收此次会话。 */
+    public static void handlePasteCancel(HttpExchange ex) throws Exception {
+        JSONObject body = Api.readJson(ex);
+        String site = body.optString("site", "");
+        String token = body.optString("token", "");
+        PasteSession s = token.isEmpty() ? null : PASTE_SESSIONS.get(token);
+        if (s != null && (site.isEmpty() || site.equals(s.site))) {
+            PASTE_SESSIONS.remove(token);
+        }
         Api.sendJson(ex, 200, new JSONObject().put("ok", true).toString());
+        stopPasteServerIfIdle();
+    }
+
+    private static void ensurePasteServer() throws Exception {
+        if (pasteServer != null && pastePort > 0) return;
+        platform.ServerProvider.autoDetect();
+        platform.HttpServer s = platform.HttpServer.create(new InetSocketAddress("0.0.0.0", 0), 16);
+        s.start(new platform.HttpServer.Handler() {
+            @Override
+            public void handle(HttpExchange exchange) {
+                handlePasteHttp(exchange);
+            }
+        }, 8);
+        pasteServer = s;
+        pastePort = s.getPort();
+        pasteCleaner = new Timer("pan-paste-cleaner", true);
+        pasteCleaner.schedule(new TimerTask() {
+            @Override
+            public void run() {
+                cleanupPasteSessions();
+                stopPasteServerIfIdle();
+            }
+        }, 15_000L, 15_000L);
+    }
+
+    private static void cleanupPasteSessions() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, PasteSession> e : PASTE_SESSIONS.entrySet()) {
+            PasteSession s = e.getValue();
+            long ttl = "success".equals(s.state) ? 60_000L : PASTE_TTL_MS;
+            if (now - s.at > ttl) {
+                if ("pending".equals(s.state)) s.state = "expired";
+                PASTE_SESSIONS.remove(e.getKey(), s);
+            }
+        }
+    }
+
+    private static void stopPasteServerIfIdle() {
+        synchronized (PASTE_LOCK) {
+            for (PasteSession s : PASTE_SESSIONS.values()) {
+                if ("pending".equals(s.state)) return;
+            }
+            if (pasteCleaner != null) {
+                pasteCleaner.cancel();
+                pasteCleaner = null;
+            }
+            if (pasteServer != null) {
+                try {
+                    pasteServer.stop();
+                } catch (Exception ignored) {
+                }
+                pasteServer = null;
+            }
+            pastePort = 0;
+        }
+    }
+
+    private static void handlePasteHttp(HttpExchange ex) {
+        try {
+            ex.getResponseHeaders().set("Cache-Control", "no-store");
+            ex.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+            ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+            String method = ex.getRequestMethod();
+            String path = ex.getRequestURI().getPath();
+            if (path == null || !path.startsWith("/p/")) {
+                Api.sendText(ex, 404, "not found", "text/plain; charset=utf-8");
+                return;
+            }
+            String rest = path.substring(3);
+            int slash = rest.indexOf('/');
+            String token = slash < 0 ? rest : rest.substring(0, slash);
+            String action = slash < 0 ? "" : rest.substring(slash + 1);
+            PasteSession s = token.isEmpty() ? null : PASTE_SESSIONS.get(token);
+            boolean valid = s != null && System.currentTimeMillis() - s.at <= PASTE_TTL_MS;
+            if ("".equals(action) || "/".equals(action)) {
+                if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                    Api.sendText(ex, 405, "method not allowed", "text/plain; charset=utf-8");
+                    return;
+                }
+                sendPastePage(ex, valid ? pan(s.site) : null, token, valid);
+                return;
+            }
+            if ("submit".equals(action)) {
+                if (!"POST".equalsIgnoreCase(method)) {
+                    Api.sendError(ex, 405, "method not allowed");
+                    return;
+                }
+                if (!valid) {
+                    Api.sendJson(ex, 410, "{\"ok\":false,\"msg\":\"粘贴页已过期，请在设备上刷新二维码\"}");
+                    return;
+                }
+                if ("success".equals(s.state)) {
+                    Api.sendJson(ex, 409, "{\"ok\":false,\"msg\":\"这份凭据已经提交过了，无需重复提交\"}");
+                    return;
+                }
+                String rawJson;
+                try {
+                    rawJson = readLimited(ex.getRequestBody(), 256 * 1024);
+                } catch (IOException e) {
+                    Api.sendJson(ex, 413, "{\"ok\":false,\"msg\":\"内容太大，请只粘贴凭据本身\"}");
+                    return;
+                }
+                String cookie = "";
+                try {
+                    cookie = new JSONObject(rawJson).optString("cookie", "");
+                } catch (Exception ignored) {
+                }
+                if (cookie.trim().isEmpty()) {
+                    Api.sendJson(ex, 400, "{\"ok\":false,\"msg\":\"请先粘贴 Cookie / Token\"}");
+                    return;
+                }
+                JSONObject result = storeCredential(s.site, cookie);
+                if (!result.optBoolean("ok", false)) {
+                    Api.sendJson(ex, 400, new JSONObject().put("ok", false)
+                            .put("msg", result.optString("msg", "凭据格式不对")).toString());
+                    return;
+                }
+                s.state = "success";
+                s.msg = "已保存";
+                Api.sendJson(ex, 200, new JSONObject().put("ok", true)
+                        .put("msg", "已提交，请回到设备完成登录").toString());
+                return;
+            }
+            Api.sendText(ex, 404, "not found", "text/plain; charset=utf-8");
+        } catch (Exception e) {
+            try {
+                Api.sendError(ex, 500, "粘贴页内部错误");
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static String readLimited(InputStream in, int max) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            if (out.size() + n > max) throw new IOException("too large");
+            out.write(buf, 0, n);
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static String escHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
+    }
+
+    private static String pasteBadge(String id) {
+        if ("quark".equals(id)) return "夸";
+        if ("uc".equals(id)) return "UC";
+        if ("baidu".equals(id)) return "百";
+        if ("ali".equals(id)) return "阿";
+        if ("cloud123".equals(id)) return "123";
+        if ("pan115".equals(id)) return "115";
+        if ("mobile139".equals(id)) return "139";
+        if ("xunlei".equals(id)) return "迅";
+        if ("guangya".equals(id)) return "光";
+        if ("cloud189".equals(id)) return "天";
+        return "盘";
+    }
+
+    private static void sendPastePage(HttpExchange ex, Pan p, String token, boolean valid) throws IOException {
+        String head = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
+                + "<title>粘贴登录凭据 - 猫窝</title><style>"
+                + "*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:20px 14px;"
+                + "font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",\"PingFang SC\",\"Microsoft YaHei\",sans-serif;"
+                + "background:#0f1115;color:#e8eaf0;display:flex;align-items:flex-start;justify-content:center}"
+                + ".card{width:100%;max-width:560px;background:#181b22;border:1px solid #2a2f3a;border-radius:18px;padding:20px}"
+                + ".badge{display:inline-grid;place-items:center;min-width:38px;height:38px;padding:0 8px;"
+                + "border-radius:11px;background:rgba(124,140,255,.18);color:#aeb8ff;font-weight:600;font-size:14px}"
+                + "h1{font-size:20px;margin:12px 0 6px}.hint{font-size:13px;line-height:1.6;color:#9aa3b2;margin:0 0 14px}"
+                + ".steps{font-size:12px;line-height:1.75;color:#8c95a5;background:#12151b;border:1px solid #242934;"
+                + "border-radius:12px;padding:10px 12px;margin-bottom:14px}.steps b{color:#cbd2df}"
+                + "label{display:block;font-size:13px;font-weight:600;margin-bottom:6px}"
+                + "textarea{width:100%;min-height:150px;resize:vertical;border-radius:12px;border:1px solid #303645;"
+                + "background:#101318;color:#e8eaf0;padding:12px;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;"
+                + "outline:none}textarea:focus{border-color:#7c8cff}"
+                + "button{width:100%;margin-top:12px;border:0;border-radius:12px;background:#6f7fff;color:#fff;"
+                + "font-size:15px;font-weight:600;padding:13px 16px}button:disabled{opacity:.45}"
+                + ".msg{min-height:20px;margin:10px 0 0;font-size:13px;color:#ff8f8f}.foot{font-size:11px;color:#6f7786;"
+                + "line-height:1.6;margin:12px 0 0}.ok{display:none;text-align:center;padding:18px 4px}.ok .tick{font-size:34px}"
+                + ".ok h2{font-size:18px;margin:10px 0 6px}.ok p{font-size:13px;color:#9aa3b2;line-height:1.6;margin:0}"
+                + "</style></head><body><main class=\"card\">";
+        if (!valid || p == null) {
+            String html = head + "<h1>粘贴页已失效</h1>"
+                    + "<p class=\"hint\">二维码只有 4 分钟有效，且提交成功后会立即回收。请回到电视/电脑上重新打开登录弹层，刷新二维码后再扫。</p>"
+                    + "</main></body></html>";
+            Api.sendText(ex, 410, html, "text/html; charset=utf-8");
+            return;
+        }
+        String siteName = escHtml(p.name);
+        String hint = escHtml(p.hint);
+        String placeholder = escHtml(pastePlaceholder(p));
+        String tokenJs = JSONObject.quote(token);
+        String html = head
+                + "<div class=\"badge\">" + escHtml(pasteBadge(p.id)) + "</div>"
+                + "<h1>" + siteName + " · 粘贴登录凭据</h1>"
+                + "<p class=\"hint\">" + hint + "</p>"
+                + "<div class=\"steps\"><b>1.</b> 在手机或电脑浏览器登录该网盘网页版，复制 Cookie / Token / JSON。<br>"
+                + "<b>2.</b> 粘贴到下方输入框，点「提交到设备」。<br>"
+                + "<b>3.</b> 提交成功后回到电视/电脑，登录状态会自动刷新。</div>"
+                + "<form id=\"f\"><label for=\"c\">Cookie / Token / JSON</label>"
+                + "<textarea id=\"c\" spellcheck=\"false\" autocomplete=\"off\" autocapitalize=\"off\" "
+                + "placeholder=\"" + placeholder + "\"></textarea>"
+                + "<button id=\"b\" type=\"submit\">提交到设备</button>"
+                + "<p id=\"m\" class=\"msg\"></p></form>"
+                + "<div id=\"ok\" class=\"ok\"><div class=\"tick\">✓</div><h2>已提交</h2>"
+                + "<p>请回到电视/电脑，登录完成后会自动关闭弹层。这个页面可以关掉了。</p></div>"
+                + "<p class=\"foot\">凭据只写入你家里这台设备上的猫窝后端，不经过第三方服务器。</p>"
+                + "<script>(function(){"
+                + "var token=" + tokenJs + ";"
+                + "var f=document.getElementById('f'),c=document.getElementById('c'),b=document.getElementById('b'),"
+                + "m=document.getElementById('m'),ok=document.getElementById('ok');"
+                + "f.addEventListener('submit',function(e){e.preventDefault();"
+                + "var v=c.value.trim();if(!v){m.textContent='请先粘贴 Cookie / Token';return;}"
+                + "m.textContent='';b.disabled=true;b.textContent='提交中…';"
+                + "fetch('/p/'+encodeURIComponent(token)+'/submit',{method:'POST',"
+                + "headers:{'Content-Type':'application/json'},body:JSON.stringify({cookie:v})})"
+                + ".then(function(r){return r.json().catch(function(){return {ok:false,msg:'HTTP '+r.status};});})"
+                + ".then(function(j){if(j&&j.ok){f.style.display='none';ok.style.display='block';}"
+                + "else{m.textContent=(j&&j.msg)||'提交失败';b.disabled=false;b.textContent='提交到设备';}})"
+                + ".catch(function(){m.textContent='网络不通，请确认手机和电视在同一个 Wi-Fi 后重试';"
+                + "b.disabled=false;b.textContent='提交到设备';});});})();</script>"
+                + "</main></body></html>";
+        Api.sendText(ex, 200, html, "text/html; charset=utf-8");
     }
 
     /**
@@ -413,7 +1025,7 @@ public final class PanRoutes {
         String passport = body.optString("passport", "").trim();
         String password = body.optString("password", "");
         Pan p = pan(site);
-        if (p == null || !"password".equals(p.kind)) {
+        if (p == null || !p.supports("password")) {
             Api.sendError(ex, 400, "该网盘不支持账号密码登录");
             return;
         }
@@ -479,15 +1091,27 @@ public final class PanRoutes {
         }
     }
 
-    // ---------------------------------------------------------------- 夸克协议
+    // ---------------------------------------------------------------- 夸克 / UC 协议
+
+    private static final String UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+    private static final String UA_QUARK = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.0.1 "
+            + "Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 "
+            + "Channel/pckk_other_ch";
+
+    private static String enc(String s) {
+        try {
+            return java.net.URLEncoder.encode(s == null ? "" : s, "UTF-8");
+        } catch (Exception e) {
+            return s == null ? "" : s;
+        }
+    }
 
     private static JSONObject quarkCreate() throws Exception {
         okhttp3.Request req = new okhttp3.Request.Builder()
                 .url("https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=532&v=1.2")
-                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                        + "AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.0.1 "
-                        + "Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 "
-                        + "Channel/pckk_other_ch")
+                .header("User-Agent", UA_QUARK)
                 .build();
         String body = exec(req);
         JSONObject j = new JSONObject(body);
@@ -495,16 +1119,21 @@ public final class PanRoutes {
                 : j.optJSONObject("data").optJSONObject("members") == null ? ""
                 : j.optJSONObject("data").optJSONObject("members").optString("token", "");
         if (token.isEmpty()) throw new IllegalStateException("token empty");
-        String url = "https://su.quark.cn/4_eMHBJ?token=" + token
+        String url = "https://su.quark.cn/4_eMHBJ?token=" + enc(token)
                 + "&client_id=532&ssb=weblogin&uc_param_str=&uc_biz_str="
                 + "S%3Acustom%7COPT%3ASAREA%400%7COPT%3AIMMERSIVE%401%7COPT%3ABACK_BTN_STYLE%400";
-        return new JSONObject().put("token", token).put("url", url);
+        return new JSONObject()
+                .put("qr", url)
+                .put("tip", "请使用夸克 APP 扫码登录")
+                .put("expiresIn", 240)
+                .put("state", new JSONObject().put("providerToken", token));
     }
 
     private static JSONObject quarkPoll(String token) throws Exception {
         okhttp3.Request req = new okhttp3.Request.Builder()
                 .url("https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken?client_id=532&v=1.2&token="
-                        + token)
+                        + enc(token))
+                .header("User-Agent", UA_QUARK)
                 .build();
         String body = exec(req);
         JSONObject j = new JSONObject(body);
@@ -517,7 +1146,7 @@ public final class PanRoutes {
         if (ticket.isEmpty()) return new JSONObject().put("state", "pending");
 
         okhttp3.Request info = new okhttp3.Request.Builder()
-                .url("https://pan.quark.cn/account/info?st=" + ticket + "&lw=scan")
+                .url("https://pan.quark.cn/account/info?st=" + enc(ticket) + "&lw=scan")
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 "
                         + "(KHTML, like Gecko) Chrome/38.0.2125.122 Safari/537.36 SE 2.X MetaSr 1.0")
                 .header("Accept", "application/json, text/plain, */*")
@@ -525,12 +1154,93 @@ public final class PanRoutes {
                 .build();
         okhttp3.Response resp = CLIENT.newCall(info).execute();
         try {
-            String cookie = "";
-            for (String c : resp.headers("set-cookie")) {
-                if (!c.contains("__pus=")) continue;
-                cookie = c.split(";")[0].trim();
-                break;
+            String cookie = pickCookies(resp, "__pus", "__puus");
+            if (cookie.isEmpty()) return new JSONObject().put("state", "pending");
+            return new JSONObject().put("state", "success").put("cookie", cookie);
+        } finally {
+            resp.close();
+        }
+    }
+
+    /**
+     * 从响应头里只挑需要的 Cookie，按 name=value 拼成 Cookie 头。
+     * 夸克登录会同时下发 __pus 和 __puus：列表接口只认 __pus，但 CDN 依赖 __puus；
+     * UC 同理需要 __puus，不能只留第一条。
+     */
+    private static String pickCookies(okhttp3.Response resp, String... names) {
+        StringBuilder out = new StringBuilder();
+        for (String c : resp.headers("set-cookie")) {
+            String kv = c.split(";")[0].trim();
+            int eq = kv.indexOf('=');
+            if (eq <= 0) continue;
+            String name = kv.substring(0, eq);
+            boolean wanted = false;
+            for (String n : names) {
+                if (n.equals(name)) {
+                    wanted = true;
+                    break;
+                }
             }
+            if (!wanted) continue;
+            if (out.indexOf(name + "=") >= 0) continue;
+            if (out.length() > 0) out.append("; ");
+            out.append(kv);
+        }
+        return out.toString();
+    }
+
+    private static JSONObject ucCreate() throws Exception {
+        okhttp3.Request req = new okhttp3.Request.Builder()
+                .url("https://api.open.uc.cn/cas/ajax/getTokenForQrcodeLogin?client_id=381&v=1.2")
+                .header("User-Agent", UA_PC)
+                .header("Referer", "https://drive.uc.cn/")
+                .header("Accept", "application/json, text/plain, */*")
+                .build();
+        JSONObject j = new JSONObject(exec(req));
+        JSONObject data = j.optJSONObject("data");
+        JSONObject members = data == null ? null : data.optJSONObject("members");
+        String token = members == null ? "" : members.optString("token", "");
+        if (token.isEmpty()) throw new IllegalStateException("UC token empty");
+        String url = "https://su.uc.cn/1_n0ZCv?uc_param_str="
+                + "dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt"
+                + "&token=" + enc(token)
+                + "&client_id=381"
+                + "&uc_biz_str=S%3Acustom%7CC%3Atitlebar_fix";
+        return new JSONObject()
+                .put("qr", url)
+                .put("tip", "请使用 UC APP 扫码登录")
+                .put("expiresIn", 240)
+                .put("state", new JSONObject().put("providerToken", token));
+    }
+
+    private static JSONObject ucPoll(String token) throws Exception {
+        okhttp3.Request req = new okhttp3.Request.Builder()
+                .url("https://api.open.uc.cn/cas/ajax/getServiceTicketByQrcodeToken?client_id=381&v=1.2&token="
+                        + enc(token))
+                .header("User-Agent", UA_PC)
+                .header("Referer", "https://drive.uc.cn/")
+                .header("Accept", "application/json, text/plain, */*")
+                .build();
+        JSONObject j = new JSONObject(exec(req));
+        int status = j.optInt("status", 0);
+        if (status == 50004001) return new JSONObject().put("state", "pending");
+        if (status != 2000000) {
+            return new JSONObject().put("state", "expired").put("msg", "二维码已过期，请重新获取");
+        }
+        JSONObject members = j.optJSONObject("data") == null ? null
+                : j.optJSONObject("data").optJSONObject("members");
+        String ticket = members == null ? "" : members.optString("service_ticket", "");
+        if (ticket.isEmpty()) return new JSONObject().put("state", "pending");
+
+        okhttp3.Request info = new okhttp3.Request.Builder()
+                .url("https://drive.uc.cn/account/info?st=" + enc(ticket))
+                .header("User-Agent", UA_PC)
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Referer", "https://drive.uc.cn/")
+                .build();
+        okhttp3.Response resp = CLIENT.newCall(info).execute();
+        try {
+            String cookie = pickCookies(resp, "__puus", "__pus");
             if (cookie.isEmpty()) return new JSONObject().put("state", "pending");
             return new JSONObject().put("state", "success").put("cookie", cookie);
         } finally {
@@ -539,6 +1249,126 @@ public final class PanRoutes {
     }
 
     // ---------------------------------------------------------------- 123 云盘协议
+
+    private static okhttp3.Request pan123QrRequest(String url) {
+        return new okhttp3.Request.Builder()
+                .url(url)
+                .header("platform", "web")
+                .header("Referer", "https://user.123pan.cn/")
+                .header("Origin", "https://user.123pan.cn")
+                .header("User-Agent", UA_PC)
+                .header("Accept", "application/json, text/plain, */*")
+                .build();
+    }
+
+    private static JSONObject cloud123Create() throws Exception {
+        JSONObject j = new JSONObject(exec(pan123QrRequest(
+                "https://login.123pan.com/api/user/qr-code/generate")));
+        JSONObject d = j.optJSONObject("data");
+        String uniID = d == null ? "" : d.optString("uniID", "");
+        String base = d == null ? "" : d.optString("url", "");
+        if (uniID.isEmpty() || base.isEmpty()) throw new IllegalStateException("123 二维码为空");
+        String qr = base + (base.contains("?") ? "&" : "?")
+                + "env=production&uniID=" + enc(uniID) + "&source=123pan&type=login";
+        return new JSONObject()
+                .put("qr", qr)
+                .put("tip", "请使用 123 云盘 APP 或微信扫码登录")
+                .put("expiresIn", 240)
+                .put("state", new JSONObject().put("uniID", uniID));
+    }
+
+    private static String pan123WechatToken(String uniID) throws Exception {
+        JSONObject body = new JSONObject().put("uniID", uniID);
+        okhttp3.Request wxReq = new okhttp3.Request.Builder()
+                .url("https://login.123pan.com/api/user/qr-code/wx_code")
+                .header("platform", "web")
+                .header("Referer", "https://user.123pan.cn/")
+                .header("Origin", "https://user.123pan.cn")
+                .header("User-Agent", UA_PC)
+                .post(okhttp3.RequestBody.create(
+                        okhttp3.MediaType.parse("application/json; charset=utf-8"), body.toString()))
+                .build();
+        JSONObject wx = new JSONObject(exec(wxReq));
+        JSONObject wd = wx.optJSONObject("data");
+        String wxCode = wd == null ? "" : wd.optString("wxCode", "");
+        if (wxCode.isEmpty()) return "";
+        JSONObject sign = new JSONObject()
+                .put("from", "web")
+                .put("wechat_code", wxCode)
+                .put("type", 4)
+                .put("remember", true);
+        okhttp3.Request signReq = new okhttp3.Request.Builder()
+                .url("https://login.123pan.com/api/user/sign_in")
+                .header("platform", "web")
+                .header("Referer", "https://user.123pan.cn/")
+                .header("Origin", "https://user.123pan.cn")
+                .header("User-Agent", UA_PC)
+                .post(okhttp3.RequestBody.create(
+                        okhttp3.MediaType.parse("application/json; charset=utf-8"), sign.toString()))
+                .build();
+        JSONObject sj = new JSONObject(exec(signReq));
+        if (!"success".equals(sj.optString("message", ""))) return "";
+        JSONObject sd = sj.optJSONObject("data");
+        return sd == null ? "" : sd.optString("token", "");
+    }
+
+    private static JSONObject pan123Credential(String token, String fallbackName) throws Exception {
+        JSONObject out = new JSONObject();
+        try {
+            okhttp3.Request info = new okhttp3.Request.Builder()
+                    .url("https://open-api.123pan.com/api/v1/user/info")
+                    .header("Authorization", "Bearer " + token)
+                    .header("platform", "android")
+                    .header("app-version", "3")
+                    .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) openlist-client")
+                    .build();
+            JSONObject u = new JSONObject(exec(info));
+            if ("ok".equals(u.optString("message", "")) && u.optJSONObject("data") != null) {
+                out = u.optJSONObject("data");
+            }
+        } catch (Exception ignored) {
+            // 用户信息拿不到不影响播放：AccessToken 才是关键
+        }
+        out.put("AccessToken", token);
+        if (out.optString("userName", "").isEmpty()) out.put("userName", fallbackName);
+        return out;
+    }
+
+    private static JSONObject cloud123Poll(JSONObject state) throws Exception {
+        String uniID = state.optString("uniID", "");
+        if (uniID.isEmpty()) return new JSONObject().put("state", "expired");
+        JSONObject j = new JSONObject(exec(pan123QrRequest(
+                "https://login.123pan.com/api/user/qr-code/result?uniID=" + enc(uniID)
+                        + "&remember=true&gray=true")));
+        int code = j.optInt("code", 0);
+        JSONObject d = j.optJSONObject("data");
+        if (d == null) return new JSONObject().put("state", "pending");
+
+        // 123 的 code 约定：0 + loginStatus 0/1/2/3/4；200 + data 也表示已允许
+        int loginStatus = d.optInt("loginStatus", -1);
+        if (code == 0) {
+            if (loginStatus == 0) return new JSONObject().put("state", "pending");
+            if (loginStatus == 1) return new JSONObject().put("state", "scanned");
+            if (loginStatus == 2) {
+                return new JSONObject().put("state", "canceled").put("msg", "已拒绝登录，请重新扫码");
+            }
+            if (loginStatus == 4) {
+                return new JSONObject().put("state", "expired").put("msg", "二维码已过期，请重新获取");
+            }
+            if (loginStatus != 3) return new JSONObject().put("state", "pending");
+        } else if (code != 200) {
+            return new JSONObject().put("state", "pending");
+        }
+
+        String token = d.optString("token", "");
+        int platform = d.optInt("scanPlatform", d.optInt("login_type", 0));
+        if (token.isEmpty() && platform == 4) {
+            token = pan123WechatToken(uniID);
+        }
+        if (token.isEmpty()) return new JSONObject().put("state", "pending");
+        JSONObject cred = pan123Credential(token, "扫码登录");
+        return new JSONObject().put("state", "success").put("cookie", cred.toString());
+    }
 
     /** 123 云盘手机号 + 密码换 Token；返回写进 {@code .cloud123.txt} 的那份 JSON。 */
     private static JSONObject pan123Login(String passport, String password) throws Exception {
@@ -595,21 +1425,284 @@ public final class PanRoutes {
         }
     }
 
-    // ---------------------------------------------------------------- 存储与注入
+    // ---------------------------------------------------------------- 115 协议
 
-    private static JSONObject load() {
-        String raw = DataPaths.read(FILE);
-        if (raw == null || raw.trim().isEmpty()) return new JSONObject();
+    private static String jstr(JSONObject o, String key) {
+        if (o == null) return "";
+        Object v = o.opt(key);
+        return v == null || v == JSONObject.NULL ? "" : String.valueOf(v);
+    }
+
+    private static JSONObject pan115Create(String shell) throws Exception {
+        // 115 的 web/android/ios 登录会挤掉同端已有会话；TV 壳用 tv，其余端用
+        // 微信小程序端（115 生活_微信小程序），都不影响用户手机端。
+        String app = "tv".equals(shell) ? "tv" : "wechatmini";
+        okhttp3.Request req = new okhttp3.Request.Builder()
+                .url("https://qrcodeapi.115.com/api/1.0/" + app + "/1.0/token/")
+                .header("User-Agent", UA_PC)
+                .header("Referer", "https://115.com/")
+                .header("Accept", "application/json, text/plain, */*")
+                .build();
+        JSONObject j = new JSONObject(exec(req));
+        JSONObject d = j.optJSONObject("data");
+        String uid = jstr(d, "uid");
+        String time = jstr(d, "time");
+        String sign = jstr(d, "sign");
+        String qrcode = jstr(d, "qrcode");
+        if (uid.isEmpty() || sign.isEmpty()) {
+            throw new IllegalStateException("115 二维码为空：" + j.optString("message", ""));
+        }
+        if (qrcode.isEmpty()) qrcode = "https://115.com/scan/dg-" + uid;
+        return new JSONObject()
+                .put("qr", qrcode)
+                .put("tip", "请使用 115 APP 扫码登录")
+                .put("expiresIn", 240)
+                .put("state", new JSONObject()
+                        .put("uid", uid)
+                        .put("time", time)
+                        .put("sign", sign)
+                        .put("app", app));
+    }
+
+    private static JSONObject pan115Poll(JSONObject state) throws Exception {
+        String uid = state.optString("uid", "");
+        String time = state.optString("time", "");
+        String sign = state.optString("sign", "");
+        String app = state.optString("app", "wechatmini");
+        if (uid.isEmpty() || sign.isEmpty()) return new JSONObject().put("state", "expired");
+
+        String statusUrl = "https://qrcodeapi.115.com/get/status/?uid=" + enc(uid)
+                + "&time=" + enc(time) + "&sign=" + enc(sign);
+        okhttp3.Request statusReq = new okhttp3.Request.Builder()
+                .url(statusUrl)
+                .header("User-Agent", UA_PC)
+                .header("Referer", "https://115.com/")
+                .header("Accept", "application/json, text/plain, */*")
+                .build();
+        // 该接口是长轮询：未扫码时服务端约 30s 后才返回，必须用 LONG_CLIENT
+        JSONObject j = new JSONObject(execLong(statusReq));
+        JSONObject d = j.optJSONObject("data");
+        int status = d == null ? 0 : d.optInt("status", 0);
+        if (status == 0) return new JSONObject().put("state", "pending");
+        if (status == 1) return new JSONObject().put("state", "scanned");
+        if (status == -1) {
+            return new JSONObject().put("state", "expired").put("msg", "二维码已过期，请重新获取");
+        }
+        if (status == -2) {
+            return new JSONObject().put("state", "canceled").put("msg", "已取消登录，请重新扫码");
+        }
+        if (status != 2) return new JSONObject().put("state", "pending");
+
+        okhttp3.Request loginReq = new okhttp3.Request.Builder()
+                .url("https://qrcodeapi.115.com/app/1.0/" + enc(app) + "/1.0/login/qrcode/")
+                .header("User-Agent", UA_PC)
+                .header("Referer", "https://115.com/")
+                .header("Accept", "application/json, text/plain, */*")
+                .post(new okhttp3.FormBody.Builder().add("account", uid).build())
+                .build();
+        JSONObject lj = new JSONObject(exec(loginReq));
+        JSONObject ld = lj.optJSONObject("data");
+        JSONObject cookieObj = ld == null ? null : ld.optJSONObject("cookie");
+        if (cookieObj == null) {
+            throw new IllegalStateException("115 登录未返回 Cookie：" + lj.optString("message", ""));
+        }
+        StringBuilder ck = new StringBuilder();
+        java.util.Iterator<String> it = cookieObj.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            String v = cookieObj.optString(k, "");
+            if (k.isEmpty() || v.isEmpty()) continue;
+            if (ck.length() > 0) ck.append("; ");
+            ck.append(k).append('=').append(v);
+        }
+        if (ck.length() == 0) throw new IllegalStateException("115 登录 Cookie 为空");
+        return new JSONObject().put("state", "success").put("cookie", ck.toString());
+    }
+
+    // ---------------------------------------------------------------- 百度协议
+
+    private static final String UA_BAIDU = "Mozilla/5.0 (Windows NT 10.0; WOW64) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+    private static String mergeCookies(String current, java.util.List<String> setCookies) {
+        java.util.LinkedHashMap<String, String> map = new java.util.LinkedHashMap<>();
+        if (current != null && !current.trim().isEmpty()) {
+            for (String part : current.split(";")) {
+                String kv = part.trim();
+                int eq = kv.indexOf('=');
+                if (eq <= 0) continue;
+                map.put(kv.substring(0, eq), kv);
+            }
+        }
+        if (setCookies != null) {
+            for (String c : setCookies) {
+                String kv = c.split(";")[0].trim();
+                int eq = kv.indexOf('=');
+                if (eq <= 0) continue;
+                map.put(kv.substring(0, eq), kv);
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        for (String kv : map.values()) {
+            if (out.length() > 0) out.append("; ");
+            out.append(kv);
+        }
+        return out.toString();
+    }
+
+    private static JSONObject parseJsonLoose(String body) throws Exception {
+        String t = body == null ? "" : body.trim();
+        int a = t.indexOf('{');
+        int b = t.lastIndexOf('}');
+        if (a < 0 || b < a) throw new IllegalStateException("响应不是 JSON");
+        return new JSONObject(t.substring(a, b + 1));
+    }
+
+    private static JSONObject baiduChannel(JSONObject j) {
+        Object cv = j.opt("channel_v");
+        if (cv instanceof JSONObject) return (JSONObject) cv;
+        if (!(cv instanceof String)) return null;
+        String s = ((String) cv).trim();
         try {
-            return new JSONObject(raw);
-        } catch (Exception e) {
-            // 文件坏了按未登录处理：重新登录比整个接口 500 划算
-            return new JSONObject();
+            return new JSONObject(s);
+        } catch (Exception ignored) {
+        }
+        try {
+            return new JSONObject(s.replace("\\\"", "\""));
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
-    private static void save(JSONObject root) {
-        DataPaths.write(FILE, root.toString());
+    private static okhttp3.Request baiduRequest(String url, String cookies, boolean longPoll) {
+        return new okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", UA_BAIDU)
+                .header("Referer", "https://www.baidu.com/")
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Cookie", cookies == null ? "" : cookies)
+                .build();
+    }
+
+    private static JSONObject baiduCreate() throws Exception {
+        String cookies = "";
+        okhttp3.Response home = CLIENT.newCall(new okhttp3.Request.Builder()
+                .url("https://www.baidu.com/")
+                .header("User-Agent", UA_BAIDU)
+                .build()).execute();
+        try {
+            cookies = mergeCookies(cookies, home.headers("set-cookie"));
+        } finally {
+            home.close();
+        }
+        String gid = java.util.UUID.randomUUID().toString().toUpperCase();
+        long now = System.currentTimeMillis();
+        String qrApi = "https://passport.baidu.com/v2/api/getqrcode?lp=pc&qrloginfrom=pc&gid="
+                + enc(gid) + "&apiver=v3&tt=" + now + "&tpl=mn&_=" + now;
+        okhttp3.Response qrResp = CLIENT.newCall(baiduRequest(qrApi, cookies, false)).execute();
+        String body;
+        try {
+            cookies = mergeCookies(cookies, qrResp.headers("set-cookie"));
+            body = qrResp.body() == null ? "" : qrResp.body().string();
+        } finally {
+            qrResp.close();
+        }
+        JSONObject j = new JSONObject(body);
+        String sign = j.optString("sign", "");
+        String imgUrl = j.optString("imgurl", "");
+        if (sign.isEmpty() || imgUrl.isEmpty()) {
+            throw new IllegalStateException("百度二维码为空：" + body);
+        }
+        if (imgUrl.startsWith("//")) imgUrl = "https:" + imgUrl;
+        else if (!imgUrl.startsWith("http")) imgUrl = "https://" + imgUrl;
+        okhttp3.Response imgResp = CLIENT.newCall(new okhttp3.Request.Builder()
+                .url(imgUrl)
+                .header("User-Agent", UA_BAIDU)
+                .header("Referer", "https://www.baidu.com/")
+                .header("Cookie", cookies)
+                .build()).execute();
+        byte[] bytes;
+        try {
+            bytes = imgResp.body() == null ? new byte[0] : imgResp.body().bytes();
+        } finally {
+            imgResp.close();
+        }
+        if (bytes.length == 0) throw new IllegalStateException("百度二维码图片为空");
+        String mime = bytes.length > 0 && (bytes[0] & 0xFF) == 0x89 ? "image/png" : "image/jpeg";
+        String dataUrl = "data:" + mime + ";base64,"
+                + java.util.Base64.getEncoder().encodeToString(bytes);
+        return new JSONObject()
+                .put("qr", dataUrl)
+                .put("qrType", "image")
+                .put("tip", "请使用百度 APP 扫码登录")
+                .put("expiresIn", 240)
+                .put("state", new JSONObject()
+                        .put("sign", sign)
+                        .put("gid", gid)
+                        .put("cookies", cookies));
+    }
+
+    private static JSONObject baiduPoll(JSONObject state) throws Exception {
+        String sign = state.optString("sign", "");
+        String gid = state.optString("gid", "");
+        String cookies = state.optString("cookies", "");
+        if (sign.isEmpty()) return new JSONObject().put("state", "expired");
+        long now = System.currentTimeMillis();
+        // 百度 channel/unicast 是长轮询（约 30s），未扫码时返回 {"errno":1}
+        String checkUrl = "https://passport.baidu.com/channel/unicast?channel_id=" + enc(sign)
+                + "&tpl=mn&gid=" + enc(gid)
+                + "&callback=tangram_guid_" + now
+                + "&apiver=v3&tt=" + now + "&_=" + (now + 2);
+        JSONObject j = parseJsonLoose(execLong(baiduRequest(checkUrl, cookies, true)));
+        int errno = j.optInt("errno", 1);
+        if (errno == 1) return new JSONObject().put("state", "pending");
+        if (errno != 0) return new JSONObject().put("state", "pending");
+        JSONObject channel = baiduChannel(j);
+        if (channel == null) return new JSONObject().put("state", "pending");
+        int status = channel.optInt("status", -1);
+        if (status == 1) return new JSONObject().put("state", "scanned");
+        if (status != 0) return new JSONObject().put("state", "pending");
+        String bduss = channel.optString("v", "");
+        if (bduss.isEmpty()) return new JSONObject().put("state", "pending");
+
+        long sec = now / 1000;
+        String loginUrl = "https://passport.baidu.com/v3/login/main/qrbdusslogin?bduss=" + enc(bduss)
+                + "&v=" + now
+                + "&u=" + enc("https://www.baidu.com/")
+                + "&loginVersion=v4&qrcode=1&tpl=mn&apiver=v3&tt=" + now
+                + "&traceid=&time=" + sec + "&alg=v3";
+        okhttp3.Response lr = CLIENT.newCall(baiduRequest(loginUrl, cookies, false)).execute();
+        try {
+            String merged = mergeCookies(cookies, lr.headers("set-cookie"));
+            if (!merged.contains("BDUSS=")) {
+                merged = merged.isEmpty() ? "BDUSS=" + bduss : merged + "; BDUSS=" + bduss;
+            }
+            state.put("cookies", merged);
+            return new JSONObject().put("state", "success").put("cookie", merged);
+        } finally {
+            lr.close();
+        }
+    }
+
+    private static String execLong(okhttp3.Request req) throws Exception {
+        okhttp3.Response resp = LONG_CLIENT.newCall(req).execute();
+        try {
+            return resp.body() == null ? "" : resp.body().string();
+        } finally {
+            resp.close();
+        }
+    }
+
+    // ---------------------------------------------------------------- 存储与注入
+
+    private static JSONObject load() {
+        return core.PanVault.read();
+    }
+
+    private static boolean save(JSONObject root) {
+        boolean ok = core.PanVault.write(root);
+        if (!ok) core.LogBuffer.warn("pan", "保存凭据失败：加密写入未成功");
+        return ok;
     }
 
     private static void saveCookie(String site, String cookie) {
@@ -619,12 +1712,53 @@ public final class PanRoutes {
                     .put("cookie", cookie)
                     .put("at", System.currentTimeMillis()));
             save(root);
-            INJECTED_SIG = "";
-            ensureInjected();
+            core.PanAccounts.clearInvalid(site);
+            /*
+             * 只在真正调用旧 jar 播放链路（ensureInjected）时才写兼容明文副本；
+             * 登录/改密/刷新后先删掉该盘的旧副本，避免明文凭据长期驻留。
+             */
             Pan p = pan(site);
+            if (p != null) deleteLegacyFiles(p);
+            INJECTED_SIG = "";
             core.LogBuffer.info("pan", "已保存 " + (p == null ? site : p.name) + " 凭据");
         } catch (Exception e) {
             core.LogBuffer.warn("pan", "保存凭据失败：" + e.getClass().getSimpleName());
+        }
+    }
+
+    /** 启动时清掉「已有加密凭据对应盘」的旧 jar 明文副本；下次旧链路播放会按需重注入。 */
+    public static void cleanupLegacyCopies() {
+        try {
+            JSONObject root = load();
+            for (Pan p : PANS) {
+                JSONObject one = root.optJSONObject(p.id);
+                if (one == null || one.optString("cookie", "").trim().isEmpty()) continue;
+                deleteLegacyFiles(p);
+            }
+            INJECTED_SIG = "";
+        } catch (Throwable t) {
+            core.LogBuffer.warn("pan", "清理旧凭据副本失败：" + t.getClass().getSimpleName());
+        }
+    }
+
+    private static void deleteLegacyFiles(Pan p) {
+        if (p == null) return;
+        try {
+            for (File dir : tvboxDirs()) {
+                for (String name : fileNames(p)) {
+                    File f = new File(dir, name);
+                    if (!f.exists()) continue;
+                    if (!f.delete()) {
+                        try (FileOutputStream out = new FileOutputStream(f)) {
+                            out.write(new byte[0]);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+            File legacy = new File(jarFilesDir(), "." + p.id);
+            if (legacy.exists()) legacy.delete();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -651,8 +1785,8 @@ public final class PanRoutes {
      * <p>两个来源都要写：
      * <ol>
      *   <li>{@code android.os.Environment.getExternalStorageDirectory()/TVBox} ——
-     *       jar 里 {@code C0511k.b(name)} 就是这么拼的；JVM 的 stub 返回相对 "."，
-     *       也就是进程工作目录；</li>
+     *       jar 里 {@code C0511k.b(name)} 就是这么拼的；JVM stub 现在返回数据目录，
+     *       不再把明文凭据落到进程工作目录；</li>
      *   <li>{@code DataPaths.root()/TVBox} —— 本端数据目录，进程工作目录被换掉时
      *       （桌面端从别处启动、iOS 沙盒）这个是稳定的。</li>
      * </ol>
@@ -682,16 +1816,21 @@ public final class PanRoutes {
     }
 
     private static void writeJar(Pan p, String content) {
+        // 天翼的全局 Cookie 只供原生网盘片库使用；jar 的 .cloud189.txt 是另一套 JSON 协议，
+        // 写 Cookie 进去会让旧链路误判已登录，这里跳过文件注入。
+        if ("cloud189".equals(p.id) && !content.trim().startsWith("{")) return;
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
         for (File dir : tvboxDirs()) {
             if (!dir.exists() && !dir.mkdirs()) continue;
             for (String name : fileNames(p)) {
-                try (FileOutputStream out = new FileOutputStream(new File(dir, name))) {
+                File f = new File(dir, name);
+                try (FileOutputStream out = new FileOutputStream(f)) {
                     out.write(bytes);
                     out.flush();
                 } catch (Exception e) {
                     core.LogBuffer.warn("pan", "写 " + name + " 失败：" + e.getClass().getSimpleName());
                 }
+                DataPaths.restrictFile(f);
             }
         }
         /*
@@ -701,11 +1840,13 @@ public final class PanRoutes {
         if ("quark".equals(p.id) || "uc".equals(p.id)) {
             File dir = jarFilesDir();
             if (dir.exists() || dir.mkdirs()) {
-                try (FileOutputStream out = new FileOutputStream(new File(dir, "." + p.id))) {
+                File f = new File(dir, "." + p.id);
+                try (FileOutputStream out = new FileOutputStream(f)) {
                     out.write(bytes);
                     out.flush();
                 } catch (Exception ignored) {
                 }
+                DataPaths.restrictFile(f);
             }
         }
     }
@@ -765,20 +1906,7 @@ public final class PanRoutes {
         Pan p = pan(site);
         if (p == null) return;
         try {
-            for (File dir : tvboxDirs()) {
-                for (String name : fileNames(p)) {
-                    File f = new File(dir, name);
-                    if (!f.exists()) continue;
-                    if (!f.delete()) {
-                        // 删不掉就写空，效果相同
-                        try (FileOutputStream out = new FileOutputStream(f)) {
-                            out.write(new byte[0]);
-                        }
-                    }
-                }
-            }
-            File legacy = new File(jarFilesDir(), "." + p.id);
-            if (legacy.exists()) legacy.delete();
+            deleteLegacyFiles(p);
             clearPreferences(p);
             INJECTED_SIG = "";
         } catch (Throwable ignored) {

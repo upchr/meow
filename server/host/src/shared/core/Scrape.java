@@ -93,6 +93,11 @@ public final class Scrape {
         return s;
     }
 
+    /** 匹配候选时用的更宽归一化：标点差异不应该让「色，戒」和「色戒」失配。 */
+    private static String matchKey(String title) {
+        return normalize(title).replaceAll("[^\\p{L}\\p{N}]+", "");
+    }
+
     /**
      * 缓存 key：`[lib|]归一化片名|年份`。
      *
@@ -108,6 +113,20 @@ public final class Scrape {
         String base = normalize(title) + "|" + (year > 0 ? year : "");
         String l = lib == null ? "" : lib.trim();
         return l.isEmpty() ? base : l + "|" + base;
+    }
+
+    /**
+     * 旧缓存里可能存着严格匹配上线前的错配结果（例如教程文件名被兜底到热门动画）。
+     * 手动绑定直接信任；自动成功记录要求缓存里的命中标题与查询标题沾亲，
+     * 否则当未命中重新查（不改写也不要继续展示错海报）。
+     */
+    private static boolean cacheTrusted(JSONObject hit, String title) {
+        if (hit == null) return false;
+        if (hit.optBoolean("manual", false)) return true;
+        if (!hit.optBoolean("ok", false)) return true;
+        String want = matchKey(title);
+        String got = matchKey(hit.optString("title", ""));
+        return !want.isEmpty() && !got.isEmpty() && relatedTitle(want, got);
     }
 
     /**
@@ -293,7 +312,8 @@ public final class Scrape {
 
         JSONObject c = cache();
         JSONObject hit = c.optJSONObject(key);
-        if (!force && hit != null) {
+        boolean hitTrusted = cacheTrusted(hit, title);
+        if (!force && hitTrusted && hit != null) {
             // 命中的永久保留；未命中的 10 分钟（见 TTL_MISS_MS 的说明）
             long ttl = hit.optBoolean("ok", false) ? KEEP_FOREVER : TTL_MISS_MS;
             if (System.currentTimeMillis() - hit.optLong("at", 0) < ttl) return hit;
@@ -302,20 +322,27 @@ public final class Scrape {
         // 逐级降级：实名搜不到就用中文片段再试。
         // 实测「白夜追凶 Day and Night」搜不到（豆瓣对中英混排不友好），
         // 而「白夜追凶」能命中——文件名解析出来的标题常带英文副标题。
-        JSONArray found = searchDouban(title);
-        JSONObject best = pick(found, title, year);
+        boolean anyUpstreamOk = false;
+        SearchResult first = searchDoubanResult(title, 6_000, 8_000);
+        if (!first.upstreamError) anyUpstreamOk = true;
+        JSONObject best = pick(first.items, title, year);
         if (best == null) {
             String chinese = chinesePart(title);
             if (!chinese.isEmpty() && !chinese.equals(title)) {
-                best = pick(searchDouban(chinese), chinese, year);
+                SearchResult sr = searchDoubanResult(chinese, 6_000, 8_000);
+                if (!sr.upstreamError) anyUpstreamOk = true;
+                best = pick(sr.items, chinese, year);
             }
         }
         if (best == null) {
-            String first = firstToken(title);
-            if (!first.isEmpty() && !first.equals(title)) {
-                best = pick(searchDouban(first), first, year);
+            String firstToken = firstToken(title);
+            if (!firstToken.isEmpty() && !firstToken.equals(title) && !weakFallbackToken(firstToken)) {
+                SearchResult sr = searchDoubanResult(firstToken, 6_000, 8_000);
+                if (!sr.upstreamError) anyUpstreamOk = true;
+                best = pick(sr.items, firstToken, year);
             }
         }
+        boolean upstreamError = !anyUpstreamOk;
         if (best == null) {
             // ★ 刮不到也要记住"查过了"，否则每次列目录都重打一遍外网。
             //   **但绝不能覆盖已有的成功记录**：数据无价，一次抖动不该抹掉
@@ -327,7 +354,7 @@ public final class Scrape {
             //       每次抖动都继续覆盖
             //   现在的做法：成功记录不可被失败覆盖；失败只更新 missAt 供退避用。
             JSONObject prev = c.optJSONObject(key);
-            if (prev != null && prev.optBoolean("ok", false)) {
+            if (prev != null && prev.optBoolean("ok", false) && cacheTrusted(prev, title)) {
                 try {
                     // 只记"最近一次查失败的时间"，不动原有字段
                     prev.put("missAt", System.currentTimeMillis());
@@ -335,6 +362,15 @@ public final class Scrape {
                 } catch (Exception ignored) {
                 }
                 return prev;
+            }
+            if (upstreamError) {
+                // 上游真的不可用（非 200/网络异常）：不要把这次失败写进 10 分钟
+                // 未命中缓存，否则豆瓣恢复后这些片名仍会十分钟没有海报。
+                try {
+                    out.put("upstreamError", true);
+                } catch (Exception ignored) {
+                }
+                return out;
             }
             try {
                 out.put("at", System.currentTimeMillis());
@@ -358,21 +394,65 @@ public final class Scrape {
         return best;
     }
 
-    /** 从候选里挑最像的：年份相同优先，其次片名完全相等，最后取第一个。 */
+    /**
+     * 从候选里挑最像的。
+     *
+     * <p><b>绝不能拿"一条都不匹配"时的第一条建议兜底</b>：subject_suggest
+     * 对任意关键词都可能返回一条热门条目，旧逻辑直接 fallback 第一条 ——
+     * 实测教程文件名 `001第一章 基础知识01` 被匹配成《鬼灭之刃》，整排
+     * 课程视频挂着动画海报。现在只接受标题沾亲（相等/包含）的候选：
+     * 标题完全相等 > 标题包含 + 年份匹配 > 标题包含；都不沾亲就返回 null，
+     * 让页面保持灰块（灰块比错图诚实）。
+     */
     private static JSONObject pick(JSONArray found, String title, int year) {
         if (found == null || found.length() == 0) return null;
-        JSONObject fallback = null;
-        String want = normalize(title);
+        String want = matchKey(title);
+        if (want.isEmpty()) return null;
+        JSONObject exactSameYear = null;
+        JSONObject exactAnyYear = null;
+        JSONObject relatedSameYear = null;
+        JSONObject relatedAnyYear = null;
         for (int i = 0; i < found.length(); i++) {
             JSONObject o = found.optJSONObject(i);
             if (o == null) continue;
-            if (fallback == null) fallback = o;
-            String t = normalize(o.optString("title", ""));
+            String t = matchKey(o.optString("title", ""));
+            if (t.isEmpty()) continue;
             int y = o.optInt("year", 0);
-            if (t.equals(want) && (year <= 0 || y == year)) return o;
-            if (year > 0 && y == year && t.contains(want)) return o;
+            boolean exact = t.equals(want);
+            boolean related = exact || relatedTitle(want, t);
+            if (!related) continue;
+            if (exact && (year <= 0 || y == year)) {
+                exactSameYear = o;
+                break;
+            }
+            if (exact && exactAnyYear == null) exactAnyYear = o;
+            if (year > 0 && y == year && relatedSameYear == null) relatedSameYear = o;
+            if (relatedAnyYear == null) relatedAnyYear = o;
         }
-        return fallback;
+        if (exactSameYear != null) return exactSameYear;
+        if (exactAnyYear != null) return exactAnyYear;
+        if (relatedSameYear != null) return relatedSameYear;
+        return relatedAnyYear;
+    }
+
+    /** 标题沾亲：完全相等、前缀匹配，或较长标题包含较短标题（至少 4 个有效字符）。 */
+    private static boolean relatedTitle(String want, String got) {
+        if (want.equals(got)) return true;
+        int shorter = Math.min(want.length(), got.length());
+        if (shorter < 2) return false;
+        // 实测：The East Palace 被前缀匹配成 2015 年的《The》。
+        // 纯英文短词（the/a/of 之类）不能靠前缀/包含沾亲，否则长英文片名很容易挂错海报。
+        String shorterText = want.length() <= got.length() ? want : got;
+        if (shorter < 4 && isAscii(shorterText)) return false;
+        if (want.startsWith(got) || got.startsWith(want)) return true;
+        return shorter >= 4 && (want.contains(got) || got.contains(want));
+    }
+
+    private static boolean isAscii(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 127) return false;
+        }
+        return true;
     }
 
     /**
@@ -409,11 +489,23 @@ public final class Scrape {
         return searchDouban(title, 800, 900);
     }
 
-    private static JSONArray searchDouban(String title) {
-        return searchDouban(title, 6_000, 8_000);
+    /** 兼容旧调用/测试的 JSONArray 封装；需要区分上游失败时用 searchDoubanResult。 */
+    private static JSONArray searchDouban(String title, int connectMs, int readMs) {
+        return searchDoubanResult(title, connectMs, readMs).items;
     }
 
-    private static JSONArray searchDouban(String title, int connectMs, int readMs) {
+    /** 一次豆瓣 suggest 的结果：区分「正常返回但没有匹配」与「上游请求失败」。 */
+    private static final class SearchResult {
+        final JSONArray items;
+        final boolean upstreamError;
+
+        SearchResult(JSONArray items, boolean upstreamError) {
+            this.items = items;
+            this.upstreamError = upstreamError;
+        }
+    }
+
+    private static SearchResult searchDoubanResult(String title, int connectMs, int readMs) {
         JSONArray out = new JSONArray();
         HttpURLConnection c = null;
         try {
@@ -427,7 +519,10 @@ public final class Scrape {
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                             + "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
             c.setRequestProperty("Referer", "https://movie.douban.com/");
-            if (c.getResponseCode() != 200) return out;
+            int code = c.getResponseCode();
+            // 非 200（403/418/429/5xx）才是上游失败/限流；200 [] 只是没搜到，
+            // 绝不能算限流，否则教程/冷门片会让整批被误标成限流。
+            if (code != 200) return new SearchResult(out, true);
             String text;
             try (InputStream in = c.getInputStream()) {
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -458,10 +553,146 @@ public final class Scrape {
                 if (ep > 0) item.put("episodes", ep);
                 out.put(item);
             }
+            if (out.length() > 0) return new SearchResult(out, false);
+            /*
+             * 2026-12 实测：subject_suggest 会整段返回 200 []（换了 UA / query 仍为空，
+             * 不是「这部片没搜到」而是接口层软限流/降级）。手动选条目和自动刮削都会
+             * 因此变成永远搜不到。此时改走移动端搜索接口兜底；它不依赖 Cookie，
+             * 字段里直接带标题、年份、条目 id 和封面，刚好够我们的卡片用。
+             */
+            return searchDoubanRexxar(q, connectMs, readMs);
         } catch (Throwable t) {
-            // 刮削失败必须静默退化：内网/离线是常态
+            // 刮削失败必须静默退化：内网/离线是常态；这里标记上游失败供限流判定
+            return new SearchResult(out, true);
         } finally {
             if (c != null) c.disconnect();
+        }
+    }
+
+    /** 豆瓣移动端搜索兜底：subject_suggest 返回空数组时用。 */
+    private static SearchResult searchDoubanRexxar(String encodedQuery, int connectMs, int readMs) {
+        JSONArray out = new JSONArray();
+        HttpURLConnection c = null;
+        try {
+            URL u = new URL("https://m.douban.com/rexxar/api/v2/search/subjects?type=movie&start=0&count=8&q="
+                    + encodedQuery);
+            c = httpConnection(u, connectMs, readMs);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                            + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1");
+            c.setRequestProperty("Accept", "application/json, text/plain, */*");
+            c.setRequestProperty("Referer", "https://m.douban.com/");
+            int code = c.getResponseCode();
+            if (code != 200) return new SearchResult(out, true);
+            String text;
+            try (InputStream in = c.getInputStream()) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+                text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            }
+            JSONObject root = new JSONObject(text);
+            JSONObject subjects = root.optJSONObject("subjects");
+            JSONArray items = subjects == null ? null : subjects.optJSONArray("items");
+            if (items == null) return new SearchResult(out, false);
+            for (int i = 0; i < items.length() && out.length() < 8; i++) {
+                JSONObject wrapper = items.optJSONObject(i);
+                JSONObject t = wrapper == null ? null : wrapper.optJSONObject("target");
+                if (t == null) continue;
+                String title = t.optString("title", "").trim();
+                if (title.isEmpty()) continue;
+                String id = t.optString("id", "").trim();
+                if (id.isEmpty()) continue;
+                JSONObject item = new JSONObject();
+                item.put("title", title);
+                item.put("year", parseIntSafe(t.optString("year", "")));
+                item.put("type", "movie");
+                item.put("id", id);
+                item.put("url", "https://movie.douban.com/subject/" + id + "/");
+                String cover = t.optString("cover_url", "");
+                if (!cover.isEmpty()) item.put("poster", bigPoster(cover));
+                out.put(item);
+            }
+            return new SearchResult(out, false);
+        } catch (Throwable t) {
+            return new SearchResult(out, true);
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /**
+     * 手动选择豆瓣条目：返回候选列表（不写缓存、不改已有绑定）。
+     *
+     * <p>和自动刮削不同，这里失败要明确告诉用户是「豆瓣请求失败/限流」，
+     * 不能静默当没搜到；候选里的 poster 已是 l_，前端按卡片尺寸自行换算。
+     */
+    public static JSONObject searchCandidates(String title) {
+        JSONObject out = new JSONObject();
+        try {
+            String q = title == null ? "" : title.trim();
+            if (q.isEmpty()) {
+                out.put("ok", false).put("msg", "请输入片名");
+                return out;
+            }
+            SearchResult sr = searchDoubanResult(q, 6_000, 8_000);
+            if (sr.upstreamError) {
+                out.put("ok", false).put("msg", "豆瓣请求失败或限流，请稍后重试");
+                return out;
+            }
+            out.put("ok", true).put("items", sr.items);
+        } catch (Exception e) {
+            try {
+                out.put("ok", false).put("msg", "搜索失败");
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 手动绑定一个豆瓣条目到查询片名（cache key 仍是「原片名+年份」）。
+     *
+     * <p>记录带 {@code manual:true}：自动刮削（{@code enrich} 走 force=false）
+     * 只读这条缓存，不会覆盖；用户点「重新搜刮」（force=true）才允许重查。
+     * 解除绑定仍走 {@link #unbind}，删的是同一个 key。
+     */
+    public static JSONObject bindManual(String lib, String title, int year, JSONObject candidate) {
+        JSONObject out = new JSONObject();
+        try {
+            String q = title == null ? "" : title.trim();
+            if (q.isEmpty() || candidate == null) {
+                out.put("ok", false).put("msg", "缺少片名或条目");
+                return out;
+            }
+            String ctitle = candidate.optString("title", "").trim();
+            if (ctitle.isEmpty()) ctitle = q;
+            JSONObject meta = new JSONObject();
+            meta.put("title", ctitle);
+            int cy = candidate.optInt("year", 0);
+            meta.put("year", cy > 0 ? cy : Math.max(0, year));
+            String poster = candidate.optString("poster", "");
+            if (!poster.isEmpty()) meta.put("poster", bigPoster(poster));
+            for (String k : new String[]{"id", "url", "type"}) {
+                String v = candidate.optString(k, "");
+                if (!v.isEmpty()) meta.put(k, v);
+            }
+            int eps = candidate.optInt("episodes", 0);
+            if (eps > 0) meta.put("episodes", eps);
+            meta.put("ok", true);
+            meta.put("manual", true);
+            meta.put("at", System.currentTimeMillis());
+            synchronized (Scrape.class) {
+                cache().put(keyOf(lib, q, year), meta);
+                persist();
+            }
+            out.put("ok", true).put("meta", meta);
+        } catch (Exception e) {
+            try {
+                out.put("ok", false).put("msg", "保存绑定失败");
+            } catch (Exception ignored) {
+            }
         }
         return out;
     }
@@ -486,6 +717,22 @@ public final class Scrape {
             if (w.length() >= 2) return w;
         }
         return "";
+    }
+
+    /**
+     * 降级搜索不能拿 "The"/"With" 这类英文虚词当查询词。
+     * 实测 "The East Palace" 退成 "The" 后精确命中了 2015 年的电影《The》，海报整张挂错。
+     */
+    private static boolean weakFallbackToken(String token) {
+        if (token == null) return true;
+        String t = token.trim();
+        if (t.length() < 2) return true;
+        if (!isAscii(t)) return false;
+        if (t.length() < 4) return true;
+        String low = t.toLowerCase();
+        return low.equals("with") || low.equals("from") || low.equals("that") || low.equals("this")
+                || low.equals("into") || low.equals("your") || low.equals("movie") || low.equals("film")
+                || low.equals("season") || low.equals("episode");
     }
 
     private static int parseIntSafe(String s) {
@@ -549,15 +796,21 @@ public final class Scrape {
                 }
                 if (!meta.optString("id", "").isEmpty()) merged.put("doubanId", meta.optString("id", ""));
                 boolean ok = meta.optBoolean("ok", false);
+                boolean upstreamError = meta.optBoolean("upstreamError", false);
                 merged.put("scraped", ok);
                 // 命中的豆瓣条目标题：`pick()` 匹配不上时会退回第一条建议，
                 // 前端拿它复核"这条到底沾不沾亲"（季名刮削用，见 LibraryView.doScrapeDirs）。
                 // 只在命中时回传，刮不到时 title 就是请求名，回传反而会误导。
                 if (ok) merged.put("matchedTitle", meta.optString("title", ""));
+                if (ok && meta.optBoolean("manual", false)) merged.put("manual", true);
+                // 只有上游请求真的失败（非 200/网络异常）才累计限流；
+                // 豆瓣正常返回但没匹配（冷门片/教程/命名怪异）不是限流，
+                // 旧逻辑连续 4 条未命中就标限流，实测把整排教程误判成限流。
                 if (ok) streak = 0;
-                else streak++;
+                else if (upstreamError) streak++;
+                else streak = 0;
                 out.put(merged);
-                // 连续失败太多次：判定限流，剩下的原样返回并打标记，
+                // 连续上游失败太多次：判定限流，剩下的原样返回并打标记，
                 // **不要**写进缓存（lookup 里未命中的写入发生在它自己内部，
                 // 这里只能阻止继续发生）。
                 if (streak >= LIMIT_STREAK) {
@@ -579,7 +832,7 @@ public final class Scrape {
         if (title == null || title.trim().isEmpty()) return false;
         try {
             JSONObject hit = cache().optJSONObject(keyOf(lib, title, year));
-            if (hit == null) return false;
+            if (hit == null || !cacheTrusted(hit, title)) return false;
             long ttl = hit.optBoolean("ok", false) ? KEEP_FOREVER : TTL_MISS_MS;
             return System.currentTimeMillis() - hit.optLong("at", 0) < ttl;
         } catch (Exception e) {

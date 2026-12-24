@@ -99,7 +99,7 @@ describe('返回体感：页面先渲染旧数据，再静默刷新', () => {
 
 describe('片库：海报映射持久化 + 尺寸分档', () => {
   it('posters 映射落 localStorage（按 apiBase 回拼端口）', () => {
-    expect(library).toContain("const POSTER_STORE_KEY = 'meow.library.posters.v1'")
+    expect(library).toContain("const POSTER_STORE_KEY = 'meow.library.posters.v2'")
     expect(library).toContain('function hydratePosters()')
     expect(library).toContain('function savePostersNow()')
     expect(library).toContain('return apiBase() + u.slice(i)')

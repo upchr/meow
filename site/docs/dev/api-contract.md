@@ -598,7 +598,7 @@ id 由我们自己的 `/list` 或 `/search` 生成，不依赖上游临时地址
 
 | 端点 | 作用 | 关键约束 |
 |---|---|---|
-| `GET/POST /api/library`、`GET /api/library/stream` | 片库配置、列目录、流 | `path` 是**相对库根**的路径，服务端拼接；`stream` 必须透传 Range |
+| `GET/POST /api/library`、`GET /api/library/stream`、`GET /api/library/prewarm` | 片库配置、列目录、流、网盘直链预取 | `path` 是**相对库根**的路径，服务端拼接；`stream` 必须透传 Range；`prewarm` 仅对 `type=pan` 提前解析直链进短缓存，失败不影响页面 |
 | `POST /api/webdav` | WebDAV 转发（PUT/GET/DELETE/MKCOL/PROPFIND） | **始终 200** + `{ok,status,body}`；传输失败 `ok:false,status:0,msg`；`PROPFIND` 默认 `Depth: 1`；body 截断 200KB |
 | `/api/cache*`（10+ 条） | 离线缓存：批次、状态、续传、导出 | `GET /api/cache` 带 `cacheDirReloadRequired`、`quotaAuto`；`GET /api/cache?id=` 带弹幕快照字段与 `danmakuCacheUrl`；导出格式由 `X-Meow-Export-Format`（mp4/ts）说明；`export-to` 仅回环可用（当前 UI 无入口） |
 | `POST/GET/DELETE /api/transcode` | MKV/HEVC 现转 HLS | 不带 `src` 回 `{available,bytes}`（探测 ffmpeg）；首次 `state=running` 且清单为空**不能判失败**；状态 JSON 含 `duration`（源真实总时长，秒）/ `readySeconds`（已转出，含 `startOffset`，按清单 EXTINF 求和）/ `startOffset`；`start=N` 从源第 N 秒起转（参与幂等键，status/DELETE 必须带同一个值） |
@@ -690,7 +690,7 @@ id 由我们自己的 `/list` 或 `/search` 生成，不依赖上游临时地址
 | 健康 | GET | `/api/health/state` |
 | 本地 | GET/POST | `/api/library`、`/api/cast` |
 | 投屏 | GET/POST | `/api/cast/health`、`/api/cast/base`、`/api/cast/receiver`、`/api/cast/receiver/pending`、`/api/cast/session`、`/api/cast/command`、`/api/cast/progress` |
-| 本地 | GET | `/api/library/stream`、`/api/dns/resolve`、`/api/transcode/status`、`/api/transcode/{id}/index.m3u8`、`/api/transcode/{id}/{seg}` |
+| 本地 | GET | `/api/library/stream`、`/api/library/prewarm`、`/api/dns/resolve`、`/api/transcode/status`、`/api/transcode/{id}/index.m3u8`、`/api/transcode/{id}/{seg}` |
 | 本地 | POST | `/api/webdav`、`/api/llm/relay` |
 | 本地 | GET/POST/DELETE | `/api/cache`、`/api/transcode`、`/api/scrape` |
 | 本地 | POST/GET | `/api/cache/batch`、`/api/cache/status`、`/api/cache/tasks`、`/api/cache/resume`、`/api/cache/control`、`/api/cache/grouped`、`/api/cache/poster` |
@@ -717,7 +717,7 @@ id 由我们自己的 `/list` 或 `/search` 生成，不依赖上游临时地址
 | 源 | POST / GET | `/api/source/refresh`、`/api/source/check-update` | 刷新源 / 检查源更新 |
 | 搜索 | POST | `/api/search/cancel` | 取消异步搜索任务，body `{taskId}` |
 | 豆瓣 | GET | `/api/douban/credits` | 豆瓣 Credits 接口 |
-| 网盘 | GET / POST | `/api/pan/status`、`/api/pan/qrcode`、`/api/pan/qrcode/poll`、`/api/pan/cookie` | 网盘登录态 / 扫码创建 / 扫码轮询 / cookie 写入 |
+| 网盘 | GET / POST | `/api/pan/status`、`/api/pan/qrcode`、`/api/pan/qrcode/poll`、`/api/pan/cookie`、`/api/pan/login`、`/api/pan/refresh`、`/api/pan/paste/start`、`/api/pan/paste/status`、`/api/pan/paste/cancel` | 网盘登录态（含 `invalid/invalidReason/invalidAt` 失效标记）/ 扫码创建 / 扫码轮询 / cookie 写入 / 123 账号密码登录 / Token 刷新（真正调用上游并写回加密凭据；片库访问临期或遇 401 时自动刷新并重试一次）/ 手机扫码粘贴页会话（独立局域网随机端口 + 一次性 token，4 分钟过期） |
 | 调试 | GET | `/api/debug/jvm-log`、`/api/debug/trace`、`/api/debug/guard-breaker`、`/api/_debug/lan` | JVM 日志 / 搜索面包屑 / 熔断状态与操作 / 局域网调试 |
 | 状态 | POST | `/api/state/player-events` | 播放事件上报 |
 | 选线 | GET / POST | `/api/line/probe` | 线路测速（测速选线） |
