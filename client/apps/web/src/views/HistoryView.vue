@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { clearHistory, listHistory, pushHistory, removeHistory, type HistoryItem } from '@/stores/history'
 import PosterImage from '@/components/common/PosterImage.vue'
 import { fetchDetail } from '@/api'
-import { libraryStream } from '@/api/library'
+import { libraryStream, prewarmLibrary } from '@/api/library'
 import { dailySeries, fmtDuration, overview, summary } from '@/stores/watchStats'
 import type { StatsOverview } from '@/stores/watchStats'
 import WatchStatsPanel from '@/components/common/WatchStatsPanel.vue'
@@ -299,6 +299,9 @@ function open(it: HistoryItem) {
    */
   const l = libraryOf(it)
   if (l && it.ep_url) {
+    // 历史记录直接进播放页，没有片库详情页可预取；在这里提前换直链，
+    // 与播放页首个 Range 并发时由后端 in-flight 合并，冷启动不用再等解析。
+    void prewarmLibrary(l.lib, it.ep_url)
     router.push({
       name: 'play',
       params: { site: '__library__' },

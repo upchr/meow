@@ -118,7 +118,9 @@ public final class DataPaths {
             Files.createDirectories(p.getParent());
             Files.write(tmp, content.getBytes(StandardCharsets.UTF_8));
             Files.move(tmp, p, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            if ("policy.json".equals(name)) restrictToOwner(p);
+            if ("policy.json".equals(name) || PanAccounts.FILE.equals(name) || "pan-cookies.key".equals(name)) {
+                restrictToOwner(p);
+            }
             return true;
         } catch (Exception e) {
             System.out.println("[data] write failed " + p + ": " + e);
@@ -138,8 +140,13 @@ public final class DataPaths {
      * File 的 ownerOnly 参数在 Windows 上是空操作，不会报错。
      */
     private static void restrictToOwner(Path p) {
+        restrictFile(p.toFile());
+    }
+
+    /** 敏感文件（凭据/密钥/jar 兼容副本）落盘后收成仅属主可读写。 */
+    public static void restrictFile(File f) {
+        if (f == null) return;
         try {
-            File f = p.toFile();
             f.setReadable(false, false);
             f.setReadable(true, true);
             f.setWritable(false, false);

@@ -28,6 +28,7 @@ import {
   loginPanPassword,
   pollPanPaste,
   pollPanQr,
+  refreshPanToken,
   savePanCookie,
   startPanPaste,
   type PanKind,
@@ -75,6 +76,8 @@ const pasteSeconds = ref(0)
 const logoutArm = ref(false)
 const logoutBusy = ref(false)
 const statusBusy = ref(false)
+const refreshBusy = ref(false)
+const refreshOk = ref('')
 const firstBtn = ref<HTMLElement>()
 const dialogEl = ref<HTMLElement>()
 
@@ -115,9 +118,12 @@ const pastePlaceholder = computed(() => {
   return 'BDUSS=...; STOKEN=...'
 })
 
-/** 登录态附加信息：保存时间 / 过期 / 是否带刷新令牌。 */
+/** 登录态附加信息：保存时间 / 过期 / 失效 / 是否带刷新令牌。 */
 function statusDetail(s: PanSiteStatus | null): string {
   if (!s || !s.loggedIn) return ''
+  if (s.invalid) {
+    return s.invalidReason ? `登录已失效：${s.invalidReason}` : '登录已失效，请重新登录'
+  }
   if (s.expired) return '凭据已过期，请重新登录'
   const bits: string[] = []
   if (s.hasRefreshToken) bits.push('含刷新令牌')
@@ -136,6 +142,24 @@ function resetLogoutArm(): void {
   logoutArm.value = false
   if (logoutArmTimer) clearTimeout(logoutArmTimer)
   logoutArmTimer = null
+}
+
+async function refreshActiveToken(): Promise<void> {
+  const a = active.value
+  if (!a || refreshBusy.value || !a.canRefresh) return
+  refreshBusy.value = true
+  refreshOk.value = ''
+  error.value = ''
+  try {
+    const r = await refreshPanToken(a.id)
+    await reloadStatus()
+    refreshOk.value = r.msg || 'Token 已刷新'
+    emit('success')
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    refreshBusy.value = false
+  }
 }
 
 async function logoutActive(): Promise<void> {
@@ -409,6 +433,7 @@ async function selectSite(id: string): Promise<void> {
   stopPaste(true)
   resetLogoutArm()
   activeId.value = id
+  refreshOk.value = ''
   manualCookie.value = ''
   passport.value = ''
   password.value = ''
@@ -576,7 +601,7 @@ onBeforeUnmount(() => {
           <div class="min-w-0 flex-1">
             <div class="text-sm font-medium text-ink">登录网盘</div>
             <div class="mt-0.5 text-[12px] text-ink-3">
-              登录一次即可，凭据存在后端，播放时自动带上
+              登录一次即可，凭据加密保存在后端本机，播放时自动带上
             </div>
           </div>
           <button
@@ -625,7 +650,7 @@ onBeforeUnmount(() => {
                   class="shrink-0 text-[10px]"
                   :class="
                     s.loggedIn
-                      ? s.expired
+                      ? s.invalid || s.expired
                         ? 'text-warn'
                         : s.id === activeId
                           ? 'text-accent'
@@ -633,7 +658,7 @@ onBeforeUnmount(() => {
                       : 'text-ink-3'
                   "
                 >
-                  {{ s.loggedIn ? (s.expired ? '已过期' : '已登录') : '未登录' }}
+                  {{ s.loggedIn ? (s.invalid ? '已失效' : s.expired ? '已过期' : '已登录') : '未登录' }}
                 </span>
               </button>
             </div>
@@ -656,16 +681,25 @@ onBeforeUnmount(() => {
                   class="rounded-full px-2 py-0.5 text-[10px]"
                   :class="
                     active.loggedIn
-                      ? active.expired
+                      ? active.invalid || active.expired
                         ? 'bg-warn/15 text-warn'
                         : 'bg-ok/15 text-ok'
                       : 'bg-field text-ink-3'
                   "
                 >
-                  {{ active.loggedIn ? (active.expired ? '已过期' : '已登录') : '未登录' }}
+                  {{ active.loggedIn ? (active.invalid ? '已失效' : active.expired ? '已过期' : '已登录') : '未登录' }}
                 </span>
                 <span v-if="statusDetail(active)" class="text-[10px] text-ink-3">{{ statusDetail(active) }}</span>
                 <span class="flex-1" />
+                <button
+                  v-if="active.loggedIn && active.canRefresh"
+                  type="button"
+                  class="shrink-0 whitespace-nowrap rounded-md border border-accent/40 bg-accent/10 px-2.5 py-1 text-[11px] text-accent transition hover:bg-accent/20 disabled:opacity-40"
+                  :disabled="refreshBusy"
+                  @click="refreshActiveToken()"
+                >
+                  {{ refreshBusy ? '刷新中…' : '刷新令牌' }}
+                </button>
                 <button
                   type="button"
                   class="shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
@@ -686,17 +720,32 @@ onBeforeUnmount(() => {
               </div>
               <p class="mb-3 text-[11px] leading-relaxed text-ink-3">{{ active.hint }}</p>
               <p
-                v-if="active.hasRefreshToken"
+                v-if="active.canRefresh"
                 class="mb-3 text-[11px] leading-relaxed text-ink-4"
               >
-                含刷新令牌：驱动会在过期后自动刷新；退出登录只清除本机凭据，彻底撤销授权请到对应网盘 APP/网页的授权管理。
+                含刷新令牌：片库访问时在 Token 临期/失效后会自动刷新并写回凭据，也可点「刷新令牌」立即换取新 Token；退出登录只清除本机凭据，彻底撤销授权请到对应网盘 APP/网页的授权管理。
               </p>
               <p
-                v-if="active.loggedIn && active.expired"
+                v-else-if="active.hasRefreshToken"
+                class="mb-3 text-[11px] leading-relaxed text-ink-4"
+              >
+                检测到刷新令牌，但缺少 client 凭据，无法自动刷新；退出登录只清除本机凭据，彻底撤销授权请到对应网盘 APP/网页的授权管理。
+              </p>
+              <p
+                v-if="active.loggedIn && active.invalid"
                 class="mb-3 rounded-md bg-warn/10 px-2.5 py-2 text-[11px] leading-relaxed text-warn"
               >
-                登录凭据已过期，请重新登录；如果网盘仍不识别，先点「退出登录」清除本机旧凭据再登录。
+                登录已失效{{ active.invalidReason ? `（${active.invalidReason}）` : '' }}，请重新登录{{
+                  active.canRefresh ? '；也可先点上方「刷新令牌」重试' : ''
+                }}。如果重新登录后仍不识别，先点「退出登录」清除本机旧凭据再登录。
               </p>
+              <p
+                v-else-if="active.loggedIn && active.expired"
+                class="mb-3 rounded-md bg-warn/10 px-2.5 py-2 text-[11px] leading-relaxed text-warn"
+              >
+                登录凭据已过期{{ active.canRefresh ? '，可点上方「刷新令牌」续期' : '，请重新登录' }}；如果网盘仍不识别，先点「退出登录」清除本机旧凭据再登录。
+              </p>
+              <p v-if="refreshOk" class="mb-3 text-[11px] leading-relaxed text-ok">{{ refreshOk }}</p>
               <p v-if="error" class="mb-3 text-[11px] leading-relaxed text-warn">{{ error }}</p>
 
               <!-- 登录方式切换（例如 123：扫码 / 密码 / Token JSON；夸克：扫码 / Cookie） -->

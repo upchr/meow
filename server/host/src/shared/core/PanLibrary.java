@@ -26,7 +26,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.TimeZone;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -77,6 +79,8 @@ public final class PanLibrary {
      * 级缓存，但拿到 id 之前仍要跑完整路径解析；这里把解析+取链结果一起缓存几十秒。
      */
     private static final ConcurrentHashMap<String, PathLink> PATH_LINKS = new ConcurrentHashMap<>();
+    /** 同一路径的并发取链（详情预取 + 播放器首个 Range 同时到达）合并成一次上游请求。 */
+    private static final ConcurrentHashMap<String, CompletableFuture<Link>> PATH_INFLIGHT = new ConcurrentHashMap<>();
     private static final long PATH_LINK_TTL_MS = 300_000L;
 
     private static final class PathLink {
@@ -119,8 +123,49 @@ public final class PanLibrary {
     // ------------------------------------------------------------ 对外入口
 
     public static JSONObject browse(JSONObject lib, String rel) throws Exception {
+        String r = rel == null ? "" : rel;
+        return withAuth(lib, resolved -> driverFor(resolved).browse(resolved, r));
+    }
+
+    /** 片库对外入口的统一鉴权包装：401/登录失效时刷新 Token 重试一次，仍失败则持久标记失效。 */
+    private interface AuthedOp<T> {
+        T run(JSONObject resolved) throws Exception;
+    }
+
+    private static <T> T withAuth(JSONObject lib, AuthedOp<T> op) throws Exception {
         JSONObject resolved = PanAccounts.apply(lib);
-        return driverFor(resolved).browse(resolved, rel == null ? "" : rel);
+        String provider = resolved.optString("provider", "");
+        try {
+            return op.run(resolved);
+        } catch (Exception first) {
+            if (!PanAccounts.isAuthError(first)) throw first;
+            String raw = PanAccounts.rawCredential(provider);
+            if (!PanAccounts.canRefresh(provider, raw)) {
+                PanAccounts.markInvalid(provider, PanAccounts.shortMessage(first));
+                throw new IOException("登录已失效，请到「设置 → 网盘登录」重新登录"
+                        + PanLibrary.providerName(provider) + "：" + PanAccounts.shortMessage(first), first);
+            }
+            try {
+                PanAccounts.refreshAndStore(provider);
+            } catch (Exception refreshErr) {
+                PanAccounts.markInvalid(provider, PanAccounts.shortMessage(refreshErr));
+                throw new IOException("登录已失效，自动刷新 Token 失败，请到「设置 → 网盘登录」重新登录"
+                        + PanLibrary.providerName(provider) + "：" + PanAccounts.shortMessage(refreshErr), first);
+            }
+            JSONObject fresh = PanAccounts.apply(lib);
+            try {
+                T result = op.run(fresh);
+                PanAccounts.clearInvalidIfNeeded(provider);
+                return result;
+            } catch (Exception again) {
+                if (PanAccounts.isAuthError(again)) {
+                    PanAccounts.markInvalid(provider, PanAccounts.shortMessage(again));
+                    throw new IOException("登录已失效，请到「设置 → 网盘登录」重新登录"
+                            + PanLibrary.providerName(provider) + "：" + PanAccounts.shortMessage(again), again);
+                }
+                throw again;
+            }
+        }
     }
 
     private static String pathLinkKey(JSONObject resolved, String r) {
@@ -134,16 +179,41 @@ public final class PanLibrary {
     }
 
     public static Link link(JSONObject lib, String rel) throws Exception {
-        JSONObject resolved = PanAccounts.apply(lib);
         String r = rel == null ? "" : rel;
+        return withAuth(lib, resolved -> linkResolved(resolved, r));
+    }
+
+    private static Link linkResolved(JSONObject resolved, String r) throws Exception {
         String key = pathLinkKey(resolved, r);
-        long now = System.currentTimeMillis();
         PathLink hit = PATH_LINKS.get(key);
-        if (hit != null && now - hit.at < PATH_LINK_TTL_MS) return hit.link;
-        Link link = driverFor(resolved).link(resolved, r);
-        if (PATH_LINKS.size() > 128) PATH_LINKS.clear();
-        PATH_LINKS.put(key, new PathLink(link, now));
-        return link;
+        if (hit != null && System.currentTimeMillis() - hit.at < PATH_LINK_TTL_MS) return hit.link;
+        CompletableFuture<Link> mine = new CompletableFuture<>();
+        CompletableFuture<Link> running = PATH_INFLIGHT.putIfAbsent(key, mine);
+        if (running != null) {
+            try {
+                return running.get();
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception) throw (Exception) cause;
+                throw new IOException("取播放地址失败：" + cause);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("取播放地址被中断");
+            }
+        }
+        try {
+            Link link = driverFor(resolved).link(resolved, r);
+            if (PATH_LINKS.size() > 128) PATH_LINKS.clear();
+            PATH_LINKS.put(key, new PathLink(link, System.currentTimeMillis()));
+            mine.complete(link);
+            return link;
+        } catch (Throwable t) {
+            mine.completeExceptionally(t);
+            if (t instanceof Exception) throw (Exception) t;
+            throw new IOException("取播放地址失败：" + t);
+        } finally {
+            PATH_INFLIGHT.remove(key, mine);
+        }
     }
 
     /** 上游拒绝旧签名链接时丢掉缓存，让下一次 link() 重新向网盘要地址。 */
@@ -298,23 +368,7 @@ public final class PanLibrary {
         String access(JSONObject lib) throws Exception {
             String a = trim(lib.optString("accessToken", ""));
             if (!a.isEmpty()) return a;
-            String ck = "baidu|" + lib.optString("id", "") + "|" + lib.optString("refreshToken", "");
-            if (TOKENS.containsKey(ck)) return TOKENS.get(ck)[0];
-            String refresh = trim(lib.optString("refreshToken", ""));
-            String cid = trim(lib.optString("clientId", ""));
-            String secret = trim(lib.optString("clientSecret", ""));
-            if (refresh.isEmpty() || cid.isEmpty() || secret.isEmpty()) {
-                throw new IllegalArgumentException("百度网盘需要 Access Token，或 Refresh Token + Client ID + Client Secret");
-            }
-            String url = "https://openapi.baidu.com/oauth/2.0/token?grant_type=refresh_token"
-                    + "&refresh_token=" + enc(refresh)
-                    + "&client_id=" + enc(cid)
-                    + "&client_secret=" + enc(secret);
-            JSONObject j = json("GET", url, null, null);
-            String at = j.optString("access_token", "");
-            if (at.isEmpty()) throw new IOException("百度刷新令牌失败：" + j.optString("error_description", j.toString()));
-            TOKENS.put(ck, new String[]{at, j.optString("refresh_token", refresh)});
-            return at;
+            throw new IllegalArgumentException("百度网盘 Token 登录缺少 accessToken，请重新登录");
         }
 
         private String cookie(JSONObject lib) {
@@ -835,23 +889,7 @@ public final class PanLibrary {
         private String access(JSONObject lib) throws Exception {
             String a = trim(lib.optString("accessToken", ""));
             if (!a.isEmpty()) return a;
-            String ck = "aliyun|" + lib.optString("id", "") + "|" + lib.optString("refreshToken", "");
-            if (TOKENS.containsKey(ck)) return TOKENS.get(ck)[0];
-            String refresh = trim(lib.optString("refreshToken", ""));
-            String cid = trim(lib.optString("clientId", ""));
-            String secret = trim(lib.optString("clientSecret", ""));
-            if (refresh.isEmpty() || cid.isEmpty() || secret.isEmpty()) {
-                throw new IllegalArgumentException("阿里云盘需要 Access Token，或 Refresh Token + Client ID + Client Secret");
-            }
-            JSONObject body = new JSONObject()
-                    .put("client_id", cid).put("client_secret", secret)
-                    .put("grant_type", "refresh_token").put("refresh_token", refresh);
-            JSONObject j = json("POST", "https://openapi.alipan.com/oauth/access_token",
-                    h("Content-Type", "application/json; charset=utf-8"), body.toString());
-            String at = j.optString("access_token", "");
-            if (at.isEmpty()) throw new IOException("阿里云盘刷新令牌失败：" + j.optString("message", j.toString()));
-            TOKENS.put(ck, new String[]{at, j.optString("refresh_token", refresh)});
-            return at;
+            throw new IllegalArgumentException("阿里云盘登录态缺少 accessToken，请重新登录");
         }
 
         private String driveId(JSONObject lib, String token) throws Exception {
@@ -1022,18 +1060,7 @@ public final class PanLibrary {
         private String access(JSONObject lib) throws Exception {
             String a = trim(lib.optString("accessToken", ""));
             if (!a.isEmpty()) return a;
-            String ck = "115|" + lib.optString("id", "") + "|" + lib.optString("refreshToken", "");
-            if (TOKENS.containsKey(ck)) return TOKENS.get(ck)[0];
-            String refresh = trim(lib.optString("refreshToken", ""));
-            if (refresh.isEmpty()) throw new IllegalArgumentException("115 网盘需要 Cookie，或 Access Token / Refresh Token");
-            String body = "refresh_token=" + enc(refresh);
-            JSONObject j = json("POST", "https://passportapi.115.com/open/refreshToken",
-                    h("Content-Type", "application/x-www-form-urlencoded"), body);
-            JSONObject data = j.optJSONObject("data");
-            String at = data == null ? "" : data.optString("access_token", "");
-            if (at.isEmpty()) throw new IOException("115 刷新令牌失败：" + j.optString("message", j.toString()));
-            TOKENS.put(ck, new String[]{at, data.optString("refresh_token", refresh)});
-            return at;
+            throw new IllegalArgumentException("115 网盘登录态缺少 accessToken，请重新登录");
         }
 
         List<Node> list(JSONObject lib, String folderId) throws Exception {
@@ -1486,29 +1513,7 @@ public final class PanLibrary {
         private String access(JSONObject lib) throws Exception {
             String a = trim(lib.optString("accessToken", ""));
             if (!a.isEmpty()) return a;
-            String ck = "thunder|" + lib.optString("id", "") + "|" + lib.optString("refreshToken", "");
-            if (TOKENS.containsKey(ck)) return TOKENS.get(ck)[0];
-            String refresh = trim(lib.optString("refreshToken", ""));
-            if (refresh.isEmpty()) throw new IllegalArgumentException("迅雷云盘需要 Refresh Token（或 Access Token）");
-            JSONObject body = new JSONObject()
-                    .put("grant_type", "refresh_token").put("refresh_token", refresh)
-                    .put("client_id", "Xp6vsxz_7IYVw2BB").put("client_secret", "Xp6vsy4tN9toTVdMSpomVdXpRmES");
-            Map<String, String> h = new LinkedHashMap<>();
-            h.put("user-agent", "ANDROID-com.xunlei.downloadprovider/8.31.0.9726 netWorkType/5G appid/40 deviceName/Xiaomi_M2004j7ac deviceModel/M2004J7AC OSVersion/12 protocolVersion/301 platformVersion/10 sdkVersion/512000 Oauth2Client/0.9 (Linux 4_14_186-perf-gddfs8vbb238b) (JAVA 0)");
-            h.put("accept", "application/json;charset=UTF-8");
-            h.put("x-device-id", deviceId(lib));
-            h.put("x-client-id", "Xp6vsxz_7IYVw2BB");
-            h.put("x-client-version", "8.31.0.9726");
-            h.put("Content-Type", "application/json; charset=utf-8");
-            JSONObject j = json("POST", "https://xluser-ssl.xunlei.com/v1/auth/token", h, body.toString());
-            String at = j.optString("access_token", "");
-            if (at.isEmpty()) {
-                JSONObject tr = j.optJSONObject("token_resp");
-                if (tr != null) at = tr.optString("access_token", "");
-            }
-            if (at.isEmpty()) throw new IOException("迅雷刷新令牌失败：" + j.optString("error_description", j.optString("error", "")));
-            TOKENS.put(ck, new String[]{at, j.optString("refresh_token", refresh)});
-            return at;
+            throw new IllegalArgumentException("迅雷云盘登录态缺少 accessToken，请重新登录");
         }
 
         private Map<String, String> apiHeaders(JSONObject lib) throws Exception {
@@ -1591,45 +1596,10 @@ public final class PanLibrary {
             return AUX.computeIfAbsent("guangya-dev|" + lib.optString("id", ""), k -> randomHex(16));
         }
 
-        private Map<String, String> accountHeaders(JSONObject lib) {
-            Map<String, String> h = new LinkedHashMap<>();
-            h.put("Accept", "application/json, text/plain, */*");
-            h.put("Content-Type", "application/json");
-            h.put("X-Device-Model", "chrome%2F147.0.0.0");
-            h.put("X-Device-Name", "PC-Chrome");
-            h.put("X-Device-Sign", "wdi10." + deviceId(lib));
-            h.put("X-Net-Work-Type", "NONE");
-            h.put("X-OS-Version", "MacIntel");
-            h.put("X-Platform-Version", "1");
-            h.put("X-Protocol-Version", "301");
-            h.put("X-Provider-Name", "NONE");
-            h.put("X-SDK-Version", "9.0.2");
-            String cid = trim(lib.optString("clientId", ""));
-            if (!cid.isEmpty()) h.put("X-Client-Id", cid);
-            h.put("X-Client-Version", "0.0.1");
-            h.put("X-Device-Id", deviceId(lib));
-            h.put("User-Agent", BROWSER_UA);
-            return h;
-        }
-
-        private String access(JSONObject lib) throws Exception {
+        private String access(JSONObject lib) {
             String a = trim(lib.optString("accessToken", ""));
             if (!a.isEmpty()) return a;
-            String ck = "guangya|" + lib.optString("id", "") + "|" + lib.optString("refreshToken", "");
-            if (TOKENS.containsKey(ck)) return TOKENS.get(ck)[0];
-            String refresh = trim(lib.optString("refreshToken", ""));
-            String cid = trim(lib.optString("clientId", ""));
-            if (refresh.isEmpty() || cid.isEmpty()) {
-                throw new IllegalArgumentException("光鸭云盘需要 Access Token，或 Refresh Token + Client ID");
-            }
-            JSONObject body = new JSONObject().put("client_id", cid)
-                    .put("grant_type", "refresh_token").put("refresh_token", refresh);
-            JSONObject j = json("POST", "https://account.guangyapan.com/v1/auth/token",
-                    accountHeaders(lib), body.toString());
-            String at = j.optString("access_token", "");
-            if (at.isEmpty()) throw new IOException("光鸭云盘刷新令牌失败：" + j.optString("error_description", j.optString("error", "")));
-            TOKENS.put(ck, new String[]{at, j.optString("refresh_token", refresh)});
-            return at;
+            throw new IllegalArgumentException("光鸭云盘登录态缺少 accessToken，请重新登录");
         }
 
         private Map<String, String> apiHeaders(JSONObject lib) throws Exception {

@@ -178,6 +178,21 @@ export function libraryStream(lib: string, path: string): string {
   return `${apiBase()}/api/library/stream?${q}`
 }
 
+/**
+ * 详情页预取网盘直链：点击播放前先把逐级列目录/换链做完并放进后端短缓存。
+ * fire-and-forget，失败静默；与 stream 首个 Range 并发时后端会合并同一次取链。
+ */
+export async function prewarmLibrary(lib: string, path: string): Promise<{ ok: boolean }> {
+  try {
+    const q = new URLSearchParams({ lib, path })
+    const r = await fetch(`${apiBase()}/api/library/prewarm?${q}`)
+    if (!r.ok) return { ok: false }
+    return (await r.json()) as { ok: boolean }
+  } catch {
+    return { ok: false }
+  }
+}
+
 /** 这一条是不是 `.strm` 直链（#6）。 */
 export function isStrmFile(name: string): boolean {
   return /\.strm$/i.test(name)

@@ -109,6 +109,7 @@ const loggedIn = computed(() => !!currentStatus.value?.loggedIn)
 const statusExtra = computed(() => {
   const s = currentStatus.value
   if (!s || !s.loggedIn) return ''
+  if (s.invalid) return s.invalidReason ? `登录已失效：${s.invalidReason}` : '登录已失效，请重新登录'
   if (s.expired) return '凭据已过期，请重新登录'
   const bits: string[] = []
   if (s.hasRefreshToken) bits.push('含刷新令牌')
@@ -124,6 +125,14 @@ const statusExtra = computed(() => {
 
 function statusOf(siteId: string): PanSiteStatus | null {
   return sites.value.find((s) => s.id === siteId) || null
+}
+
+function statusLabel(s: PanSiteStatus | null): string {
+  if (!s) return ''
+  if (!s.loggedIn) return '未登录'
+  if (s.invalid) return '已失效'
+  if (s.expired) return '已过期'
+  return '已登录'
 }
 
 function tvNav(): ((t: Element, pin?: boolean) => boolean) | null {
@@ -339,9 +348,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                 <span
                   v-if="statusOf(o.siteId)"
                   class="ml-auto rounded px-1.5 py-0.5 text-[10px]"
-                  :class="statusOf(o.siteId)?.loggedIn ? 'bg-card text-ok' : 'bg-card text-ink-3'"
+                  :class="
+                    statusOf(o.siteId)?.loggedIn
+                      ? statusOf(o.siteId)?.invalid || statusOf(o.siteId)?.expired
+                        ? 'bg-card text-warn'
+                        : 'bg-card text-ok'
+                      : 'bg-card text-ink-3'
+                  "
                 >
-                  {{ statusOf(o.siteId)?.loggedIn ? '已登录' : '未登录' }}
+                  {{ statusLabel(statusOf(o.siteId)) }}
                 </span>
               </div>
               <div class="mt-1 line-clamp-2 text-[length:var(--fs-mini)] leading-snug text-ink-3">{{ o.hint }}</div>
@@ -364,7 +379,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
           <div
             class="rounded-lg border border-line bg-card/60 px-3 py-2 text-xs leading-relaxed"
-            :class="loggedIn ? 'text-ok' : 'text-ink-2'"
+            :class="
+              currentStatus?.invalid || currentStatus?.expired
+                ? 'text-warn'
+                : loggedIn
+                  ? 'text-ok'
+                  : 'text-ink-2'
+            "
           >
             <template v-if="statusLoading">正在检查网盘登录状态…</template>
             <template v-else-if="statusErr">
@@ -373,7 +394,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             <template v-else-if="loggedIn">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="min-w-0 flex-1">
-                  {{ currentStatus?.expired ? '已过期' : '已登录' }} {{ currentProvider.name }}：将直接使用「设置 → 网盘登录」中的全局账号
+                  {{ statusLabel(currentStatus) }} {{ currentProvider.name }}：将直接使用「设置 → 网盘登录」中的全局账号
                   <span v-if="statusExtra" class="ml-1 text-[11px] text-ink-3">{{ statusExtra }}</span>
                 </span>
                 <button

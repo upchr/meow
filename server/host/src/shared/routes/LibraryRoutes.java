@@ -471,6 +471,48 @@ public final class LibraryRoutes {
         }
     }
 
+    /**
+     * GET /api/library/prewarm?lib=&path=：详情页打开时提前解析网盘直链并放进短缓存。
+     *
+     * <p>播放器起播的第一个 Range 不用再等逐级列目录 + 换直链（实测 2~3 秒）；
+     * 与紧接着的 /stream 并发时由 PanLibrary.link 的 in-flight 合并共享同一次取链。
+     * 预取失败不影响页面，只返回 ok=false 供调试。
+     */
+    public static void handleLibraryPrewarm(HttpExchange ex) throws IOException {
+        Map<String, String> q = Api.query(ex);
+        String libId = Api.trimToEmpty(q.get("lib"));
+        String path = Api.trimToEmpty(q.get("path"));
+        if (libId.isEmpty() || path.isEmpty()) {
+            Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"lib and path required\"}");
+            return;
+        }
+        if (hasDotDotSegment(path)) {
+            Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"path must not contain '..'\"}");
+            return;
+        }
+        JSONObject lib;
+        try {
+            lib = core.Library.findLib(libId);
+        } catch (Exception e) {
+            lib = null;
+        }
+        if (lib == null) {
+            Api.sendJson(ex, 404, "{\"code\":-1,\"msg\":\"unknown library\"}");
+            return;
+        }
+        if (!"pan".equals(lib.optString("type", ""))) {
+            Api.sendJson(ex, 200, "{\"ok\":true,\"warm\":false}");
+            return;
+        }
+        try {
+            core.PanLibrary.link(lib, path);
+            Api.sendJson(ex, 200, "{\"ok\":true,\"warm\":true}");
+        } catch (Exception e) {
+            Api.sendJson(ex, 200, "{\"ok\":false,\"msg\":"
+                    + JSONObject.quote(core.Library.explain(e)) + "}");
+        }
+    }
+
     public static void handleLibraryStream(HttpExchange ex) throws IOException {
         Map<String, String> q = Api.query(ex);
         String libId = Api.trimToEmpty(q.get("lib"));

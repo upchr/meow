@@ -228,6 +228,8 @@ public class ApiServer {
         } catch (Throwable t) {
             System.err.println("[trace] 初始化落盘失败：" + t);
         }
+        // 凭据已迁移到加密账号中心；旧 jar 兼容明文副本只在旧链路播放前按需重写。
+        routes.PanRoutes.cleanupLegacyCopies();
         /*
          * 诊断包里的健康快照：由主类注入，routes 不反向依赖 ApiServer。
          * 用 lambda 捕获静态方法，取的是**打包当时的实时值**。
@@ -2687,6 +2689,10 @@ public class ApiServer {
                 routes.PanRoutes.handleLogin(ex);
                 return;
             }
+            if ("/api/pan/refresh".equals(path)) {
+                routes.PanRoutes.handleRefresh(ex);
+                return;
+            }
             if ("/api/webdav".equals(path)) {
                 routes.LibraryRoutes.handleWebdav(ex);
                 return;
@@ -2699,6 +2705,10 @@ public class ApiServer {
             }
             if ("/api/library/stream".equals(path)) {
                 routes.LibraryRoutes.handleLibraryStream(ex);
+                return;
+            }
+            if ("/api/library/prewarm".equals(path)) {
+                routes.LibraryRoutes.handleLibraryPrewarm(ex);
                 return;
             }
             if (path.startsWith("/api/library/")) {

@@ -49,6 +49,7 @@ import {
   libraryDanmakuTitle,
   libraryEpisodeLabel,
   libraryStream,
+  prewarmLibrary,
   parseFolderName,
   posterBig,
   posterUrl,
@@ -67,6 +68,7 @@ import {
   type TitleGroup,
 } from '@/api/library'
 import { useReturnRestore } from '@/composables/useReturnRestore'
+import { loadExpandedTops, toggleExpandedTop } from '@/utils/libraryCollapse'
 import { confirmDialog } from '@/composables/useConfirm'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
@@ -94,6 +96,18 @@ const visibleTops = computed(() => (overview.value?.tops || []).filter((t) => {
   const pan = l?.type === 'pan'
   return tab.value === 'pan' ? pan : !pan
 }))
+
+/**
+ * 片库分类（每个 top 区块）展开状态：默认全部收缩，只记住「已展开」的 id。
+ * 用单独 key 持久化，新增片库天然处于收缩态；删除片库留下的旧 id 不影响显示。
+ */
+const expandedTops = ref<Record<string, boolean>>(loadExpandedTops())
+function isTopExpanded(id: string): boolean {
+  return !!expandedTops.value[id]
+}
+function toggleTop(id: string): void {
+  expandedTops.value = toggleExpandedTop(expandedTops.value, id)
+}
 const visibleLibs = computed(() => (overview.value?.libs || []).filter((l) => {
   const pan = l.type === 'pan'
   return tab.value === 'pan' ? pan : !pan
@@ -1536,12 +1550,25 @@ const activeEp = ref('')
  * @param auto true = 目录本身就是一部剧，前端自动进来（不是用户点卡片）。
  *   只为了让返回键区别对待（见 back()）。
  */
+let warmTimer: ReturnType<typeof setTimeout> | null = null
+/** 详情页打开时提前换直链：把 2~3 秒的逐级解析挪到点击播放之前。 */
+function warmPanEpisode(path: string): void {
+  if (tab.value !== 'pan' || !path || !currentLib.value) return
+  if (warmTimer) clearTimeout(warmTimer)
+  const lib = currentLib.value
+  warmTimer = setTimeout(() => {
+    warmTimer = null
+    void prewarmLibrary(lib, path)
+  }, 200)
+}
+
 function openGroup(g: TitleGroup, auto = false) {
   activeGroup.value = g
   autoEntered.value = auto
   activeEp.value = g.files[0]?.path || ''
   // 上一部片的搜刮结果不能带到这一部（否则会看到别人的"已匹配到…"）
   scrapeMsg.value = ''
+  warmPanEpisode(activeEp.value)
 }
 
 /**
@@ -2050,6 +2077,27 @@ onBeforeUnmount(() => {
               <div class="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
+                  class="inline-flex items-center gap-0.5 rounded-md bg-card px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink max-sm:px-2.5 max-sm:py-1"
+                  :aria-expanded="isTopExpanded(top.id)"
+                  :title="isTopExpanded(top.id) ? '收起该分类' : '展开该分类'"
+                  :data-tv-key="'top-toggle-' + top.id"
+                  @click="toggleTop(top.id)"
+                >
+                  <svg
+                    class="h-3 w-3 transition"
+                    :class="isTopExpanded(top.id) ? 'rotate-180' : ''"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    aria-hidden="true"
+                  >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                  {{ isTopExpanded(top.id) ? '收起' : '展开' }}
+                </button>
+                <button
+                  type="button"
                   class="rounded-md bg-card px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink max-sm:px-2.5 max-sm:py-1"
                   @click="goEdit(top.id, $event)"
                 >
@@ -2064,7 +2112,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-            <div v-if="(top.dirs || []).length" class="poster-grid" :style="colsStyle(cols)">
+            <div v-if="isTopExpanded(top.id) && (top.dirs || []).length" class="poster-grid" :style="colsStyle(cols)">
               <!-- 目录也做成海报卡：只写名字会退化成一片灰块，与首页观感差太远。
                    封面取「目录里第一个影视」的刮削结果（dirPosterOf），
                    不是目录名去搜——分类名搜出来的是不相干的片子。 -->
@@ -2125,7 +2173,7 @@ onBeforeUnmount(() => {
 
             <!-- 片库根目录直接放的影片（没有子目录的片库也要能显示） -->
             <div
-              v-if="(rootGroups[top.id] || []).length"
+              v-if="isTopExpanded(top.id) && (rootGroups[top.id] || []).length"
               class="poster-grid mt-5" :style="colsStyle(cols)"
             >
               <button

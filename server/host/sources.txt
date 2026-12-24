@@ -97,6 +97,7 @@ server/host/src/shared/core/Library.java
 server/host/src/shared/core/Pan115Crypto.java
 server/host/src/shared/core/PanAccounts.java
 server/host/src/shared/core/PanLibrary.java
+server/host/src/shared/core/PanVault.java
 server/host/src/shared/core/LibraryRoots.java
 server/host/src/shared/core/LogBuffer.java
 server/host/src/shared/core/MemoryExchange.java

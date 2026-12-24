@@ -47,9 +47,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>文件真实路径：jar 走 {@code merge.m.C0511k.b(name)} =
  * {@code Environment.getExternalStorageDirectory()/TVBox/} + (name 不以 "." 开头时补一个 ".")。
- * JVM 的 android stub 把 external storage 映射成相对 "."（进程工作目录），所以这里
- * <b>两个位置都写</b>：stub 报的目录 + {@link DataPaths#root()}/TVBox。哪个被 jar
- * 读到都能用，多写一个几十字节的文件不影响什么。
+ * JVM 的 android stub 把 external storage 映射成数据目录，所以这里写两个位置：
+ * stub 报的目录 + {@link DataPaths#root()}/TVBox（JVM 上两者是同一个）；不再往进程
+ * 工作目录写明文副本。
  *
  * <p>夸克 / UC / 百度 / 123 / 115 走各家网页或开放平台的纯后端扫码轮询链路
  * （不依赖浏览器回调，PC / Web / TV / iOS 共用）；阿里、天翼、迅雷、光鸭、
@@ -239,63 +239,20 @@ public final class PanRoutes {
      * 只有明确含 refresh_token 的网盘才标「可自动刷新」。
      */
     private static JSONObject credentialMeta(String site, String raw, long now) throws Exception {
-        long expiresAt = 0;
-        boolean hasRefresh = false;
-        String s = raw == null ? "" : raw.trim();
-        if (s.startsWith("{")) {
-            try {
-                JSONObject o = new JSONObject(s);
-                expiresAt = findExpiry(o);
-                if ("ali".equals(site) || "baidu".equals(site)
-                        || "xunlei".equals(site) || "guangya".equals(site)) {
-                    hasRefresh = hasRefreshToken(o);
-                }
-            } catch (Exception ignored) {
-            }
-        }
+        long expiresAt = core.PanAccounts.expiresAt(raw);
+        boolean hasRefresh = core.PanAccounts.hasRefreshToken(site, raw);
         JSONObject out = new JSONObject();
         out.put("expiresAt", expiresAt);
         out.put("expired", expiresAt > 0L && expiresAt <= now);
         out.put("hasRefreshToken", hasRefresh);
+        out.put("canRefresh", core.PanAccounts.canRefresh(site, raw));
+        JSONObject invalid = core.PanAccounts.invalidInfo(site);
+        out.put("invalid", invalid != null);
+        if (invalid != null) {
+            out.put("invalidReason", invalid.optString("reason", ""));
+            out.put("invalidAt", invalid.optLong("at", 0L));
+        }
         return out;
-    }
-
-    private static long findExpiry(JSONObject o) {
-        if (o == null) return 0L;
-        String[] keys = {"expires_at", "expiresAt", "expired_at", "expiredAt", "expire_at", "expire", "expires"};
-        for (String k : keys) {
-            if (!o.has(k)) continue;
-            Object v = o.opt(k);
-            long n = 0L;
-            if (v instanceof Number) n = ((Number) v).longValue();
-            else if (v != null) {
-                try {
-                    n = Long.parseLong(String.valueOf(v).trim());
-                } catch (Exception ignored) {
-                }
-            }
-            if (n > 0L) return n < 100_000_000_000L ? n * 1000L : n;
-        }
-        for (String k : new String[]{"oauth", "data", "token_resp", "token"}) {
-            JSONObject c = o.optJSONObject(k);
-            if (c != null) {
-                long n = findExpiry(c);
-                if (n > 0L) return n;
-            }
-        }
-        return 0L;
-    }
-
-    private static boolean hasRefreshToken(JSONObject o) {
-        if (o == null) return false;
-        for (String k : new String[]{"refresh_token", "refreshToken"}) {
-            if (!o.optString(k, "").trim().isEmpty()) return true;
-        }
-        for (String k : new String[]{"oauth", "data", "token_resp", "token"}) {
-            JSONObject c = o.optJSONObject(k);
-            if (c != null && hasRefreshToken(c)) return true;
-        }
-        return false;
     }
 
     // ---------------------------------------------------------------- 路由
@@ -327,6 +284,12 @@ public final class PanRoutes {
             item.put("expiresAt", meta.optLong("expiresAt", 0L));
             item.put("expired", meta.optBoolean("expired", false));
             item.put("hasRefreshToken", meta.optBoolean("hasRefreshToken", false));
+            item.put("canRefresh", meta.optBoolean("canRefresh", false));
+            item.put("invalid", meta.optBoolean("invalid", false));
+            if (meta.optBoolean("invalid", false)) {
+                item.put("invalidReason", meta.optString("invalidReason", ""));
+                item.put("invalidAt", meta.optLong("invalidAt", 0L));
+            }
             sites.put(item);
         }
         Api.sendJson(ex, 200, new JSONObject().put("ok", true).put("sites", sites).toString());
@@ -491,6 +454,7 @@ public final class PanRoutes {
             JSONObject root = load();
             root.remove(site);
             save(root);
+            core.PanAccounts.clearInvalid(site);
             clearJar(site);
             Api.sendJson(ex, 200, new JSONObject().put("ok", true).toString());
             return;
@@ -546,6 +510,79 @@ public final class PanRoutes {
         }
         saveCookie(site, normalized);
         return new JSONObject().put("ok", true);
+    }
+
+    // ---------------------------------------------------------------- Token 刷新
+
+    /**
+     * POST /api/pan/refresh {site}：真正调用网盘刷新接口换新 access_token 并写回账号中心。
+     *
+     * <p>以前只是把 refresh_token 显示成「含刷新令牌」，并未实际使用；现在按钮点击会
+     * 走各家的 token 端点，更新 pan-cookies.json（加密）和 jar 兼容文件。Cookie 登录的
+     * 网盘没有 refresh_token，返回明确提示而不是假装成功。
+     */
+    public static void handleRefresh(HttpExchange ex) throws Exception {
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            Api.sendError(ex, 405, "method not allowed");
+            return;
+        }
+        JSONObject body = Api.readJson(ex);
+        String site = body.optString("site", "").trim();
+        JSONObject out = refreshCredential(site);
+        if (!out.optBoolean("ok", false)) {
+            Api.sendError(ex, 400, out.optString("msg", "刷新失败"));
+            return;
+        }
+        Api.sendJson(ex, 200, out.toString());
+    }
+
+    private static JSONObject refreshCredential(String site) throws Exception {
+        JSONObject out = new JSONObject();
+        Pan p = pan(site);
+        if (p == null) {
+            return out.put("ok", false).put("msg", "未知网盘：" + site);
+        }
+        JSONObject root = load();
+        JSONObject one = root.optJSONObject(site);
+        String raw = one == null ? "" : one.optString("cookie", "").trim();
+        boolean inVault = !raw.isEmpty();
+        if (!inVault) raw = readJarFile(p);
+        if (raw.isEmpty()) {
+            return out.put("ok", false).put("msg", "请先登录" + p.name);
+        }
+        try {
+            String updated;
+            if (inVault) {
+                // 与片库自动刷新共用同一套协议、单飞与加密写回。
+                updated = core.PanAccounts.refreshAndStore(site);
+            } else {
+                updated = core.PanAccounts.refreshRaw(site, raw);
+                JSONObject stored = new JSONObject()
+                        .put("cookie", updated)
+                        .put("at", System.currentTimeMillis())
+                        .put("refreshedAt", System.currentTimeMillis());
+                root.put(site, stored);
+                if (!save(root)) {
+                    return out.put("ok", false).put("msg", "令牌已刷新但写入凭据失败，请检查数据目录权限");
+                }
+                core.PanAccounts.clearInvalid(site);
+            }
+            deleteLegacyFiles(p);
+            INJECTED_SIG = "";
+            JSONObject meta = credentialMeta(site, updated, System.currentTimeMillis());
+            core.LogBuffer.info("pan", p.name + " Token 已刷新");
+            return out.put("ok", true).put("refreshed", true).put("msg", "Token 已刷新")
+                    .put("expiresAt", meta.optLong("expiresAt", 0L))
+                    .put("expired", meta.optBoolean("expired", false))
+                    .put("hasRefreshToken", meta.optBoolean("hasRefreshToken", false))
+                    .put("canRefresh", meta.optBoolean("canRefresh", false));
+        } catch (IllegalArgumentException e) {
+            return out.put("ok", false).put("msg", e.getMessage());
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            if (msg == null || msg.trim().isEmpty()) msg = "刷新失败，请稍后重试";
+            return out.put("ok", false).put("msg", msg);
+        }
     }
 
     // ---------------------------------------------------------------- 手机扫码粘贴页
@@ -1659,18 +1696,13 @@ public final class PanRoutes {
     // ---------------------------------------------------------------- 存储与注入
 
     private static JSONObject load() {
-        String raw = DataPaths.read(FILE);
-        if (raw == null || raw.trim().isEmpty()) return new JSONObject();
-        try {
-            return new JSONObject(raw);
-        } catch (Exception e) {
-            // 文件坏了按未登录处理：重新登录比整个接口 500 划算
-            return new JSONObject();
-        }
+        return core.PanVault.read();
     }
 
-    private static void save(JSONObject root) {
-        DataPaths.write(FILE, root.toString());
+    private static boolean save(JSONObject root) {
+        boolean ok = core.PanVault.write(root);
+        if (!ok) core.LogBuffer.warn("pan", "保存凭据失败：加密写入未成功");
+        return ok;
     }
 
     private static void saveCookie(String site, String cookie) {
@@ -1680,12 +1712,53 @@ public final class PanRoutes {
                     .put("cookie", cookie)
                     .put("at", System.currentTimeMillis()));
             save(root);
-            INJECTED_SIG = "";
-            ensureInjected();
+            core.PanAccounts.clearInvalid(site);
+            /*
+             * 只在真正调用旧 jar 播放链路（ensureInjected）时才写兼容明文副本；
+             * 登录/改密/刷新后先删掉该盘的旧副本，避免明文凭据长期驻留。
+             */
             Pan p = pan(site);
+            if (p != null) deleteLegacyFiles(p);
+            INJECTED_SIG = "";
             core.LogBuffer.info("pan", "已保存 " + (p == null ? site : p.name) + " 凭据");
         } catch (Exception e) {
             core.LogBuffer.warn("pan", "保存凭据失败：" + e.getClass().getSimpleName());
+        }
+    }
+
+    /** 启动时清掉「已有加密凭据对应盘」的旧 jar 明文副本；下次旧链路播放会按需重注入。 */
+    public static void cleanupLegacyCopies() {
+        try {
+            JSONObject root = load();
+            for (Pan p : PANS) {
+                JSONObject one = root.optJSONObject(p.id);
+                if (one == null || one.optString("cookie", "").trim().isEmpty()) continue;
+                deleteLegacyFiles(p);
+            }
+            INJECTED_SIG = "";
+        } catch (Throwable t) {
+            core.LogBuffer.warn("pan", "清理旧凭据副本失败：" + t.getClass().getSimpleName());
+        }
+    }
+
+    private static void deleteLegacyFiles(Pan p) {
+        if (p == null) return;
+        try {
+            for (File dir : tvboxDirs()) {
+                for (String name : fileNames(p)) {
+                    File f = new File(dir, name);
+                    if (!f.exists()) continue;
+                    if (!f.delete()) {
+                        try (FileOutputStream out = new FileOutputStream(f)) {
+                            out.write(new byte[0]);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+            File legacy = new File(jarFilesDir(), "." + p.id);
+            if (legacy.exists()) legacy.delete();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1712,8 +1785,8 @@ public final class PanRoutes {
      * <p>两个来源都要写：
      * <ol>
      *   <li>{@code android.os.Environment.getExternalStorageDirectory()/TVBox} ——
-     *       jar 里 {@code C0511k.b(name)} 就是这么拼的；JVM 的 stub 返回相对 "."，
-     *       也就是进程工作目录；</li>
+     *       jar 里 {@code C0511k.b(name)} 就是这么拼的；JVM stub 现在返回数据目录，
+     *       不再把明文凭据落到进程工作目录；</li>
      *   <li>{@code DataPaths.root()/TVBox} —— 本端数据目录，进程工作目录被换掉时
      *       （桌面端从别处启动、iOS 沙盒）这个是稳定的。</li>
      * </ol>
@@ -1750,12 +1823,14 @@ public final class PanRoutes {
         for (File dir : tvboxDirs()) {
             if (!dir.exists() && !dir.mkdirs()) continue;
             for (String name : fileNames(p)) {
-                try (FileOutputStream out = new FileOutputStream(new File(dir, name))) {
+                File f = new File(dir, name);
+                try (FileOutputStream out = new FileOutputStream(f)) {
                     out.write(bytes);
                     out.flush();
                 } catch (Exception e) {
                     core.LogBuffer.warn("pan", "写 " + name + " 失败：" + e.getClass().getSimpleName());
                 }
+                DataPaths.restrictFile(f);
             }
         }
         /*
@@ -1765,11 +1840,13 @@ public final class PanRoutes {
         if ("quark".equals(p.id) || "uc".equals(p.id)) {
             File dir = jarFilesDir();
             if (dir.exists() || dir.mkdirs()) {
-                try (FileOutputStream out = new FileOutputStream(new File(dir, "." + p.id))) {
+                File f = new File(dir, "." + p.id);
+                try (FileOutputStream out = new FileOutputStream(f)) {
                     out.write(bytes);
                     out.flush();
                 } catch (Exception ignored) {
                 }
+                DataPaths.restrictFile(f);
             }
         }
     }
@@ -1829,20 +1906,7 @@ public final class PanRoutes {
         Pan p = pan(site);
         if (p == null) return;
         try {
-            for (File dir : tvboxDirs()) {
-                for (String name : fileNames(p)) {
-                    File f = new File(dir, name);
-                    if (!f.exists()) continue;
-                    if (!f.delete()) {
-                        // 删不掉就写空，效果相同
-                        try (FileOutputStream out = new FileOutputStream(f)) {
-                            out.write(new byte[0]);
-                        }
-                    }
-                }
-            }
-            File legacy = new File(jarFilesDir(), "." + p.id);
-            if (legacy.exists()) legacy.delete();
+            deleteLegacyFiles(p);
             clearPreferences(p);
             INJECTED_SIG = "";
         } catch (Throwable ignored) {

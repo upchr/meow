@@ -67,6 +67,22 @@
 - **令牌同密码语义**：`token` 缺失或为空串沿用旧值，`publicConfig` 只回 `hasToken` 不回真值；
   编辑态表单里密码/令牌留空时，`fillSecrets()` 按 `id` 回填已保存的密钥，
   让「测试连接 / 浏览目录」与保存后的行为一致（否则编辑页测连必然假装 401）。
+- **网盘片库凭据**：全局 `pan-cookies.json` 由 `PanVault` 做 AES-256-GCM 静态加密，
+  密钥单独放 `pan-cookies.key`，两文件与 jar 兼容副本（数据目录/Android 外存 `TVBox`）
+  都限制为仅属主可读写；JVM stub 的外部存储映射到数据目录，不再往进程工作目录写明文副本。
+  jar 兼容副本只在旧 jar 播放链路调用 `ensureInjected()` 前按需写入；启动、登录、刷新后会
+  清理对应盘的旧副本，避免明文长期驻留。
+- **Token 自动刷新与失效标记**：阿里 / 百度 / 迅雷 / 光鸭 / 115（Token JSON 模式）的刷新协议
+  统一在 `PanAccounts`，手动刷新与片库自动刷新共用同一套实现和 per-provider 单飞锁
+  （`refresh_token` 会轮换，并发重复提交旧值会被上游拒绝）。片库 `PanLibrary.browse/link`
+  前先经 `PanAccounts.apply()`：Token 临期（120s 内）、已过期或缺失 accessToken 时自动刷新
+  并写回加密 vault；上游返回 401/403/业务码明确鉴权失败时，带 `canRefresh` 的盘会强制刷新
+  重试一次，仍失败或 Cookie 盘直接鉴权失败则把失效原因写入 vault 的 `_invalid` 保留键，
+  `/api/pan/status` 返回 `invalid/invalidReason/invalidAt`，前端提示「已失效，请重新登录」。
+  登录、手动刷新成功或退出登录时清除失效标记；网络错误 / 5xx 不会误标失效。
+  115 的纯 Cookie 串仍走网页端接口，开放平台 Token JSON（含 accessToken/refreshToken）
+  走开放 API 并支持刷新；Cookie 类网盘（夸克 / UC / 123 / 移动 / 天翼）无 refresh_token，
+  只在请求明确鉴权失败时标记失效。
 
 ### 1.3 WebDAV：PROPFIND + 手写切片
 

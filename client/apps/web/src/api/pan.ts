@@ -31,6 +31,14 @@ export interface PanSiteStatus {
   expired?: boolean
   /** 凭据含 refresh_token 且该网盘驱动支持自动刷新 */
   hasRefreshToken?: boolean
+  /** 真的具备刷新条件（含 refresh_token 且所需 client 凭据齐全） */
+  canRefresh?: boolean
+  /** 请求时上游明确返回鉴权失败，登录态已失效，需要重新登录 */
+  invalid?: boolean
+  /** 失效原因（已脱敏的短句） */
+  invalidReason?: string
+  /** 标记失效的时间（ms） */
+  invalidAt?: number
 }
 
 export interface PanQr {
@@ -151,6 +159,20 @@ export function loginPanPassword(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ site, passport, password }),
+  })
+}
+
+/**
+ * 真正调用上游刷新接口换新 Token，并写回后端凭据文件。
+ * 只有 status.canRefresh=true 的网盘可调用；Cookie 登录会返回明确错误。
+ */
+export function refreshPanToken(
+  site: string,
+): Promise<{ ok: boolean; refreshed?: boolean; msg?: string; canRefresh?: boolean }> {
+  return req('/api/pan/refresh', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site }),
   })
 }
 

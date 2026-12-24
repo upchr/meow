@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { LIBRARY_EXPANDED_KEY, loadExpandedTops, toggleExpandedTop } from '../src/utils/libraryCollapse'
 
 /**
  * 原生网盘片库（2026-12-23）。
@@ -308,9 +309,11 @@ describe('手动选豆瓣条目与扫码弹层样式', () => {
     expect(loginDlg).toContain('statusDetail')
     expect(loginDlg).toContain('登录凭据已过期')
     const panRoutes = repo('server/host/src/shared/routes/PanRoutes.java')
+    const panAccounts = repo('server/host/src/shared/core/PanAccounts.java')
     expect(panRoutes).toContain('credentialMeta(p.id, raw')
-    expect(panRoutes).toContain('findExpiry')
-    expect(panRoutes).toContain('hasRefreshToken')
+    expect(panAccounts).toContain('findExpiry')
+    expect(panAccounts).toContain('hasRefreshToken')
+    expect(panAccounts).toContain('invalidInfo')
     expect(loginDlg).toContain("if (id === 'cloud189') return 'COOKIE_LOGIN_USER=...; ...'")
   })
 
@@ -336,5 +339,160 @@ describe('手动选豆瓣条目与扫码弹层样式', () => {
     expect(repo('server/host/src/shared/routes/LibraryRoutes.java')).toContain('forgetLink')
     expect(crypto).toContain('final class Pan115Crypto')
     expect(sources).toContain('server/host/src/shared/core/Pan115Crypto.java')
+  })
+})
+
+describe('凭据安全、Token 刷新、预取与片库分类折叠', () => {
+  const panLib = repo('server/host/src/shared/core/PanLibrary.java')
+  const panRoutes = repo('server/host/src/shared/routes/PanRoutes.java')
+  const routes = repo('server/host/src/shared/routes/LibraryRoutes.java')
+  const apiServer = repo('server/host/src/shared/ApiServer.java')
+  const panApi = src('api/pan.ts')
+  const libApi = src('api/library.ts')
+  const view = src('views/LibraryView.vue')
+  const dialog = src('components/common/PanLoginDialog.vue')
+
+  it('网盘凭据落盘静态加密，密钥与 jar 兼容副本限制属主权限，不再写工作目录', () => {
+    const vault = repo('server/host/src/shared/core/PanVault.java')
+    const dataPaths = repo('server/host/src/shared/core/DataPaths.java')
+    const env = repo('server/host/src/android/os/Environment.java')
+    expect(vault).toContain('AES/GCM/NoPadding')
+    expect(vault).toContain('AES-256-GCM')
+    expect(vault).toContain('pan-cookies.key')
+    expect(vault).toContain('旧版明文')
+    expect(repo('server/host/src/shared/core/PanAccounts.java')).toContain('PanVault.read()')
+    expect(panRoutes).toContain('core.PanVault.read()')
+    expect(panRoutes).toContain('core.PanVault.write(root)')
+    expect(dataPaths).toContain('PanAccounts.FILE.equals(name)')
+    expect(dataPaths).toContain('"pan-cookies.key".equals(name)')
+    expect(dataPaths).toContain('public static void restrictFile(File f)')
+    expect(env).toContain('core.DataPaths.root().toFile()')
+    expect(panRoutes).toContain('DataPaths.restrictFile(f)')
+    expect(repo('server/host/sources.txt')).toContain('server/host/src/shared/core/PanVault.java')
+  })
+
+  it('Token 刷新是真调用上游端点并写回，不是只显示「含刷新令牌」', () => {
+    const accounts = repo('server/host/src/shared/core/PanAccounts.java')
+    expect(apiServer).toContain('"/api/pan/refresh".equals(path)')
+    expect(panRoutes).toContain('public static void handleRefresh')
+    expect(panRoutes).toContain('core.PanAccounts.refreshAndStore(site)')
+    expect(accounts).toContain('refreshAli')
+    expect(accounts).toContain('refreshBaidu')
+    expect(accounts).toContain('refreshXunlei')
+    expect(accounts).toContain('refreshGuangya')
+    expect(accounts).toContain('refresh115')
+    expect(accounts).toContain('canRefresh')
+    expect(accounts).toContain('refresh_token')
+    // 测试可用系统属性把各家 token 端点指向本地 mock，生产默认仍走官方地址
+    expect(accounts).toContain('tokenEndpoint("ali"')
+    expect(accounts).toContain('tokenEndpoint("baidu"')
+    expect(accounts).toContain('tokenEndpoint("xunlei"')
+    expect(accounts).toContain('tokenEndpoint("guangya"')
+    expect(accounts).toContain('tokenEndpoint("pan115"')
+    expect(panApi).toContain('canRefresh?: boolean')
+    expect(panApi).toContain('refreshPanToken')
+    expect(dialog).toContain('refreshActiveToken')
+    expect(dialog).toContain('刷新令牌')
+    expect(dialog).toContain('active.canRefresh')
+    expect(dialog).not.toContain('驱动会在过期后自动刷新')
+  })
+
+  it('片库自动刷新 Token 并持久标记登录失效', () => {
+    const accounts = repo('server/host/src/shared/core/PanAccounts.java')
+    const libDialog = src('components/library/PanLibraryDialog.vue')
+    // 临期/过期/失效自动刷新：写回加密 vault，并单飞合并并发刷新（refresh_token 会轮换）
+    expect(accounts).toContain('maybeAutoRefresh')
+    expect(accounts).toContain('REFRESH_SKEW_MS')
+    expect(accounts).toContain('REFRESHING.putIfAbsent')
+    expect(accounts).toContain('storeUpdated(site, updated, baseAt)')
+    expect(accounts).toContain('凭据已被更新，放弃写回旧刷新结果')
+    expect(accounts).toContain('clearInvalidFromRoot')
+    // 115 开放平台 Token JSON 走 token 模式，不被当成 Cookie
+    expect(accounts).toContain('115 开放平台 Token JSON 走开放 API')
+    expect(accounts).toContain('refresh115')
+    // 片库入口鉴权失败可刷新重试一次，否则持久标记失效并给出重新登录提示
+    expect(panLib).toContain('withAuth')
+    expect(panLib).toContain('PanAccounts.isAuthError(first)')
+    expect(panLib).toContain('PanAccounts.markInvalid(provider')
+    expect(panLib).toContain('PanAccounts.refreshAndStore(provider)')
+    expect(panLib).toContain('登录已失效，请到「设置 → 网盘登录」重新登录')
+    // 状态接口与 UI 暴露 invalid 字段并提示已失效/重新登录
+    expect(panRoutes).toContain('core.PanAccounts.invalidInfo(site)')
+    expect(panRoutes).toContain('item.put("invalid", meta.optBoolean("invalid", false))')
+    expect(panApi).toContain('invalid?: boolean')
+    expect(panApi).toContain('invalidReason?: string')
+    expect(dialog).toContain("s.invalid ? '已失效'")
+    expect(dialog).toContain('登录已失效')
+    expect(libDialog).toContain("s.invalid) return '已失效'")
+    expect(libDialog).toContain('登录已失效')
+  })
+
+  it('播放预取：详情页历史页都提前换直链，并发取链合并，不让首个 Range 等解析', () => {
+    expect(apiServer).toContain('"/api/library/prewarm".equals(path)')
+    expect(routes).toContain('handleLibraryPrewarm')
+    expect(routes).toContain('core.PanLibrary.link(lib, path)')
+    expect(panLib).toContain('PATH_INFLIGHT')
+    expect(panLib).toContain('running.get()')
+    expect(libApi).toContain('prewarmLibrary')
+    expect(view).toContain('warmPanEpisode')
+    expect(view).toContain('prewarmLibrary(lib, path)')
+    // 历史记录直接跳播放页，没有详情页；点击时也要先预取
+    const history = src('views/HistoryView.vue')
+    expect(history).toContain("import { libraryStream, prewarmLibrary } from '@/api/library'")
+    expect(history).toContain('void prewarmLibrary(l.lib, it.ep_url)')
+  })
+
+  it('旧 jar 明文副本只在旧链路播放前按需注入，登录/刷新和启动时清理', () => {
+    expect(panRoutes).toContain('public static void cleanupLegacyCopies()')
+    expect(panRoutes).toContain('private static void deleteLegacyFiles(Pan p)')
+    expect(apiServer).toContain('routes.PanRoutes.cleanupLegacyCopies();')
+    // 登录与刷新后不再立即写明文副本
+    const saveFn = panRoutes.slice(
+      panRoutes.indexOf('private static void saveCookie(String site'),
+      panRoutes.indexOf('/** 启动时清掉'),
+    )
+    expect(saveFn).not.toContain('ensureInjected()')
+    expect(saveFn).toContain('deleteLegacyFiles(p)')
+    const refreshFn = panRoutes.slice(
+      panRoutes.indexOf('private static JSONObject refreshCredential'),
+      panRoutes.indexOf('// ---------------------------------------------------------------- 手机扫码粘贴页'),
+    )
+    expect(refreshFn).not.toContain('ensureInjected()')
+    expect(refreshFn).toContain('deleteLegacyFiles(p)')
+    // 旧 jar 播放入口仍保留注入
+    expect(apiServer).toContain('routes.PanRoutes.ensureInjected();')
+  })
+
+  it('片库分类默认收缩、可展开/收起并记忆，按钮排在编辑/删除左侧', () => {
+    const util = src('utils/libraryCollapse.ts')
+    expect(util).toContain("LIBRARY_EXPANDED_KEY = 'meow.library.expanded.v1'")
+    expect(util).toContain('export function loadExpandedTops')
+    expect(util).toContain('export function toggleExpandedTop')
+    expect(view).toContain('loadExpandedTops()')
+    expect(view).toContain('toggleExpandedTop(expandedTops.value, id)')
+    expect(view).toContain('function toggleTop')
+    expect(view).toContain(':aria-expanded="isTopExpanded(top.id)"')
+    expect(view).toContain("isTopExpanded(top.id) ? '收起' : '展开'")
+    expect(view).toContain('v-if="isTopExpanded(top.id) && (top.dirs || []).length"')
+    expect(view).toContain('v-if="isTopExpanded(top.id) && (rootGroups[top.id] || []).length"')
+    const toggle = view.indexOf('@click="toggleTop(top.id)"')
+    const edit = view.indexOf('@click="goEdit(top.id, $event)"')
+    expect(toggle).toBeGreaterThan(-1)
+    expect(edit).toBeGreaterThan(toggle)
+
+    // 真行为：空存储 = 全部收缩；展开后写入存储；再点一次收起并写回空数组
+    const mem = new Map<string, string>()
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+    } as unknown as Storage
+    expect(loadExpandedTops(storage)).toEqual({})
+    const opened = toggleExpandedTop({}, 'quark', storage)
+    expect(opened).toEqual({ quark: true })
+    expect(loadExpandedTops(storage)).toEqual({ quark: true })
+    expect(JSON.parse(mem.get(LIBRARY_EXPANDED_KEY) || '[]')).toEqual(['quark'])
+    const closed = toggleExpandedTop(opened, 'quark', storage)
+    expect(closed).toEqual({})
+    expect(loadExpandedTops(storage)).toEqual({})
   })
 })

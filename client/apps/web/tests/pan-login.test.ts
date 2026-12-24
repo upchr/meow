@@ -306,3 +306,113 @@ describe('网盘登录弹层：多方式切换与扫码状态', async () => {
     w.unmount()
   })
 })
+
+describe('网盘登录弹层：真正的 Token 刷新按钮', async () => {
+  const { mount } = await import('@vue/test-utils')
+  const Dialog = (await import('../src/components/common/PanLoginDialog.vue')).default
+
+  it('仅 canRefresh 的网盘显示刷新令牌，点击调用 /api/pan/refresh 并回显结果', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      calls.push(`${init?.method || 'GET'} ${url}`)
+      const json = (body: unknown) => ({
+        ok: true,
+        status: 200,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      })
+      if (url.includes('/api/pan/status')) {
+        return json({
+          ok: true,
+          sites: [
+            {
+              id: 'quark',
+              name: '夸克网盘',
+              kind: 'qr',
+              methods: ['qr', 'cookie'],
+              hint: '扫码',
+              loggedIn: true,
+              hasRefreshToken: false,
+              canRefresh: false,
+            },
+            {
+              id: 'xunlei',
+              name: '迅雷网盘',
+              kind: 'token',
+              methods: ['token'],
+              hint: 'Token',
+              loggedIn: true,
+              hasRefreshToken: true,
+              canRefresh: true,
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/pan/refresh')) return json({ ok: true, refreshed: true, msg: 'Token 已刷新' })
+      return json({ ok: true })
+    }) as unknown as typeof fetch
+
+    // 夸克是 Cookie 登录，不能出现刷新令牌按钮
+    const q = mount(Dialog, { props: { open: true, site: 'quark' } })
+    await new Promise((r) => setTimeout(r, 20))
+    await q.vm.$nextTick()
+    expect(document.body.textContent || '').not.toContain('刷新令牌')
+    q.unmount()
+
+    const w = mount(Dialog, { props: { open: true, site: 'xunlei' } })
+    await new Promise((r) => setTimeout(r, 20))
+    await w.vm.$nextTick()
+    const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').includes('刷新令牌'),
+    ) as HTMLButtonElement | undefined
+    expect(btn).toBeTruthy()
+    btn!.click()
+    await new Promise((r) => setTimeout(r, 30))
+    await w.vm.$nextTick()
+    expect(calls.some((c) => c.startsWith('POST ') && c.includes('/api/pan/refresh'))).toBe(true)
+    expect(document.body.textContent || '').toContain('Token 已刷新')
+    w.unmount()
+  })
+
+  it('登录态被标记失效时显示「已失效」并提示重新登录', async () => {
+    vi.stubGlobal('fetch', (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const json = (body: unknown) => ({
+        ok: true,
+        status: 200,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      })
+      if (url.includes('/api/pan/status')) {
+        return json({
+          ok: true,
+          sites: [
+            {
+              id: 'baidu',
+              name: '百度网盘',
+              kind: 'qr',
+              methods: ['qr', 'cookie'],
+              hint: '扫码',
+              loggedIn: true,
+              hasRefreshToken: false,
+              canRefresh: false,
+              invalid: true,
+              invalidReason: 'Cookie 已失效',
+            },
+          ],
+        })
+      }
+      return json({ ok: true })
+    }) as unknown as typeof fetch)
+
+    const w = mount(Dialog, { props: { open: true, site: 'baidu' } })
+    await new Promise((r) => setTimeout(r, 20))
+    await w.vm.$nextTick()
+    const text = document.body.textContent || ''
+    expect(text).toContain('已失效')
+    expect(text).toContain('登录已失效：Cookie 已失效')
+    expect(text).toContain('请重新登录')
+    w.unmount()
+  })
+})
