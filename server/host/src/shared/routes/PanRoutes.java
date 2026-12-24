@@ -233,6 +233,71 @@ public final class PanRoutes {
         return null;
     }
 
+    /**
+     * 登录凭据状态：从账号中心的 Cookie/Token 里能确定多少就报多少。
+     * 浏览器 Cookie 本身没有过期时间，不能瞎猜；带 expires_at 的 JSON 才标过期，
+     * 只有明确含 refresh_token 的网盘才标「可自动刷新」。
+     */
+    private static JSONObject credentialMeta(String site, String raw, long now) throws Exception {
+        long expiresAt = 0;
+        boolean hasRefresh = false;
+        String s = raw == null ? "" : raw.trim();
+        if (s.startsWith("{")) {
+            try {
+                JSONObject o = new JSONObject(s);
+                expiresAt = findExpiry(o);
+                if ("ali".equals(site) || "baidu".equals(site)
+                        || "xunlei".equals(site) || "guangya".equals(site)) {
+                    hasRefresh = hasRefreshToken(o);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        JSONObject out = new JSONObject();
+        out.put("expiresAt", expiresAt);
+        out.put("expired", expiresAt > 0L && expiresAt <= now);
+        out.put("hasRefreshToken", hasRefresh);
+        return out;
+    }
+
+    private static long findExpiry(JSONObject o) {
+        if (o == null) return 0L;
+        String[] keys = {"expires_at", "expiresAt", "expired_at", "expiredAt", "expire_at", "expire", "expires"};
+        for (String k : keys) {
+            if (!o.has(k)) continue;
+            Object v = o.opt(k);
+            long n = 0L;
+            if (v instanceof Number) n = ((Number) v).longValue();
+            else if (v != null) {
+                try {
+                    n = Long.parseLong(String.valueOf(v).trim());
+                } catch (Exception ignored) {
+                }
+            }
+            if (n > 0L) return n < 100_000_000_000L ? n * 1000L : n;
+        }
+        for (String k : new String[]{"oauth", "data", "token_resp", "token"}) {
+            JSONObject c = o.optJSONObject(k);
+            if (c != null) {
+                long n = findExpiry(c);
+                if (n > 0L) return n;
+            }
+        }
+        return 0L;
+    }
+
+    private static boolean hasRefreshToken(JSONObject o) {
+        if (o == null) return false;
+        for (String k : new String[]{"refresh_token", "refreshToken"}) {
+            if (!o.optString(k, "").trim().isEmpty()) return true;
+        }
+        for (String k : new String[]{"oauth", "data", "token_resp", "token"}) {
+            JSONObject c = o.optJSONObject(k);
+            if (c != null && hasRefreshToken(c)) return true;
+        }
+        return false;
+    }
+
     // ---------------------------------------------------------------- 路由
 
     /** GET /api/pan/status：每个网盘的登录状态 + 本端支持的登录方式。 */
@@ -242,6 +307,11 @@ public final class PanRoutes {
         for (Pan p : PANS) {
             JSONObject one = root.optJSONObject(p.id);
             boolean stored = one != null && !one.optString("cookie", "").isEmpty();
+            String legacy = stored ? "" : readJarFile(p);
+            boolean loggedIn = stored || !legacy.isEmpty();
+            String raw = stored ? one.optString("cookie", "") : legacy;
+            long savedAt = stored ? one.optLong("at", 0L) : 0L;
+            JSONObject meta = credentialMeta(p.id, raw, System.currentTimeMillis());
             JSONObject item = new JSONObject();
             item.put("id", p.id);
             item.put("name", p.name);
@@ -252,7 +322,11 @@ public final class PanRoutes {
             item.put("hint", p.hint);
             /* 以文件为准：用户可能直接在 Android 端登录过（同一 data 目录），
                这种"没经过本端接口"的登录状态也必须显示成已登录。 */
-            item.put("loggedIn", stored || !readJarFile(p).isEmpty());
+            item.put("loggedIn", loggedIn);
+            item.put("savedAt", savedAt);
+            item.put("expiresAt", meta.optLong("expiresAt", 0L));
+            item.put("expired", meta.optBoolean("expired", false));
+            item.put("hasRefreshToken", meta.optBoolean("hasRefreshToken", false));
             sites.put(item);
         }
         Api.sendJson(ex, 200, new JSONObject().put("ok", true).put("sites", sites).toString());

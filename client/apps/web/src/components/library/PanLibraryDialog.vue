@@ -106,6 +106,21 @@ const currentProvider = computed(() => PROVIDERS.find((p) => p.id === provider.v
 const isEdit = computed(() => !!props.editId)
 const currentStatus = computed(() => sites.value.find((s) => s.id === currentProvider.value.siteId) || null)
 const loggedIn = computed(() => !!currentStatus.value?.loggedIn)
+const statusExtra = computed(() => {
+  const s = currentStatus.value
+  if (!s || !s.loggedIn) return ''
+  if (s.expired) return '凭据已过期，请重新登录'
+  const bits: string[] = []
+  if (s.hasRefreshToken) bits.push('含刷新令牌')
+  if (s.expiresAt && s.expiresAt > Date.now()) {
+    const d = new Date(s.expiresAt)
+    bits.push(`${d.getMonth() + 1}月${d.getDate()}日到期`)
+  } else if (s.savedAt && s.savedAt > 0) {
+    const days = Math.floor((Date.now() - s.savedAt) / 86400000)
+    bits.push(days >= 1 ? `保存于 ${days} 天前` : '刚刚保存')
+  }
+  return bits.join(' · ')
+})
 
 function statusOf(siteId: string): PanSiteStatus | null {
   return sites.value.find((s) => s.id === siteId) || null
@@ -356,7 +371,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               <span class="text-hot">获取登录状态失败：{{ statusErr }}</span>
             </template>
             <template v-else-if="loggedIn">
-              已登录 {{ currentProvider.name }}：将直接使用「设置 → 网盘登录」中的全局账号
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="min-w-0 flex-1">
+                  {{ currentStatus?.expired ? '已过期' : '已登录' }} {{ currentProvider.name }}：将直接使用「设置 → 网盘登录」中的全局账号
+                  <span v-if="statusExtra" class="ml-1 text-[11px] text-ink-3">{{ statusExtra }}</span>
+                </span>
+                <button
+                  type="button"
+                  class="shrink-0 whitespace-nowrap rounded-md bg-card px-3 py-1 text-xs text-ink transition hover:bg-card-hover focus:ring-2 focus:ring-accent"
+                  @click="openLogin"
+                >
+                  管理登录
+                </button>
+              </div>
             </template>
             <template v-else>
               <div class="flex flex-wrap items-center gap-2">

@@ -190,6 +190,43 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
     expect(document.body.textContent || '').toContain('手机扫码粘贴')
     qrW.unmount()
   })
+
+  it('已登录网盘显示退出登录，二次确认后调用 DELETE 并刷新状态', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      calls.push(`${init?.method || 'GET'} ${url}`)
+      const json = (body: unknown) => ({
+        ok: true,
+        status: 200,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      })
+      if (url.includes('/api/pan/status')) return json(STATUS)
+      if (url.includes('/api/pan/qrcode/poll')) return json({ ok: true, state: 'pending' })
+      if (url.includes('/api/pan/qrcode')) {
+        return json({ ok: true, site: 'quark', token: 'tk', qr: 'https://x', tip: '用夸克扫' })
+      }
+      if (url.includes('/api/pan/cookie')) return json({ ok: true })
+      return json({ ok: true })
+    }) as unknown as typeof fetch
+    const w = mount(Dialog, { props: { open: true, site: 'quark' } })
+    await new Promise((r) => setTimeout(r, 20))
+    await w.vm.$nextTick()
+    const findBtn = () =>
+      Array.from(document.querySelectorAll('button')).find((b) =>
+        (b.textContent || '').includes('退出登录') || (b.textContent || '').includes('再点一次确认退出'),
+      ) as HTMLButtonElement | undefined
+    const btn = findBtn()
+    expect(btn?.textContent || '').toContain('退出登录')
+    btn!.click()
+    await w.vm.$nextTick()
+    expect(findBtn()?.textContent || '').toContain('再点一次确认退出')
+    findBtn()!.click()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(calls.some((c) => c.startsWith('DELETE ') && c.includes('/api/pan/cookie'))).toBe(true)
+    w.unmount()
+  })
 })
 
 /*

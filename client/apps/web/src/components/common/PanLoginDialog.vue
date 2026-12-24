@@ -23,6 +23,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   cancelPanPaste,
   createPanQr,
+  deletePanCookie,
   fetchPanStatus,
   loginPanPassword,
   pollPanPaste,
@@ -71,8 +72,13 @@ const pasteQrHtml = ref('')
 const pastePhase = ref<'idle' | 'loading' | 'ready' | 'expired' | 'unavailable'>('idle')
 const pasteMsg = ref('')
 const pasteSeconds = ref(0)
+const logoutArm = ref(false)
+const logoutBusy = ref(false)
+const statusBusy = ref(false)
 const firstBtn = ref<HTMLElement>()
 const dialogEl = ref<HTMLElement>()
+
+let logoutArmTimer: ReturnType<typeof setTimeout> | null = null
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
@@ -96,12 +102,67 @@ const isQr = computed(() => method.value === 'qr')
 const isPaste = computed(() => method.value === 'cookie' || method.value === 'token')
 const canGoQr = computed(() => methods.value.includes('qr'))
 const pastePlaceholder = computed(() => {
+  const id = activeId.value
+  if (id === 'ali') return '粘贴完整 token JSON（含 oauth.access_token 与 drive.drive_id）'
+  if (id === 'cloud123') return '粘贴完整 token JSON'
+  if (id === 'pan115') return 'UID=...; CID=...; SEID=...'
+  if (id === 'uc') return '__puus=...'
+  if (id === 'quark') return '__pus=...; __puus=...'
+  if (id === 'cloud189') return 'COOKIE_LOGIN_USER=...; ...'
+  if (id === 'mobile139') return '授权码 / Authorization（可带 Basic 前缀）'
+  if (id === 'xunlei' || id === 'guangya') return '粘贴 Token 或 token JSON'
   if (method.value !== 'cookie') return '粘贴 Token 或 JSON'
-  if (activeId.value === 'pan115') return 'UID=...; CID=...; SEID=...'
-  if (activeId.value === 'uc') return '__puus=...'
-  if (activeId.value === 'quark') return '__pus=...; __puus=...'
   return 'BDUSS=...; STOKEN=...'
 })
+
+/** 登录态附加信息：保存时间 / 过期 / 是否带刷新令牌。 */
+function statusDetail(s: PanSiteStatus | null): string {
+  if (!s || !s.loggedIn) return ''
+  if (s.expired) return '凭据已过期，请重新登录'
+  const bits: string[] = []
+  if (s.hasRefreshToken) bits.push('含刷新令牌')
+  if (s.expiresAt && s.expiresAt > Date.now()) {
+    const d = new Date(s.expiresAt)
+    bits.push(`${d.getMonth() + 1}月${d.getDate()}日到期`)
+  } else if (s.savedAt && s.savedAt > 0) {
+    const d = new Date(s.savedAt)
+    const days = Math.floor((Date.now() - s.savedAt) / 86400000)
+    bits.push(days >= 1 ? `保存于 ${days} 天前` : `保存于 ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`)
+  }
+  return bits.join(' · ')
+}
+
+function resetLogoutArm(): void {
+  logoutArm.value = false
+  if (logoutArmTimer) clearTimeout(logoutArmTimer)
+  logoutArmTimer = null
+}
+
+async function logoutActive(): Promise<void> {
+  const a = active.value
+  if (!a || logoutBusy.value) return
+  if (!logoutArm.value) {
+    logoutArm.value = true
+    if (logoutArmTimer) clearTimeout(logoutArmTimer)
+    logoutArmTimer = setTimeout(() => {
+      logoutArm.value = false
+      logoutArmTimer = null
+    }, 3000)
+    return
+  }
+  resetLogoutArm()
+  logoutBusy.value = true
+  error.value = ''
+  try {
+    await deletePanCookie(a.id)
+    await reloadStatus()
+    emit('success')
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    logoutBusy.value = false
+  }
+}
 
 /** 网盘首字徽标：不依赖图片资源，TV/老内核也能稳定显示。 */
 const PAN_BADGES: Record<string, string> = {
@@ -346,6 +407,7 @@ async function refreshPaste(): Promise<void> {
 async function selectSite(id: string): Promise<void> {
   stopTimers()
   stopPaste(true)
+  resetLogoutArm()
   activeId.value = id
   manualCookie.value = ''
   passport.value = ''
@@ -369,6 +431,7 @@ async function switchMethod(m: PanKind): Promise<void> {
   if (m === method.value) return
   stopTimers()
   stopPaste(true)
+  resetLogoutArm()
   method.value = m
   error.value = ''
   expiredMsg.value = ''
@@ -425,17 +488,22 @@ async function savePassword(): Promise<void> {
 }
 
 async function reloadStatus(): Promise<void> {
+  if (statusBusy.value) return
+  statusBusy.value = true
   try {
     const r = await fetchPanStatus()
     sites.value = r.sites || []
   } catch {
     /* 状态刷新失败不影响本次登录结果 */
+  } finally {
+    statusBusy.value = false
   }
 }
 
 function close(): void {
   stopTimers()
   stopPaste(true)
+  resetLogoutArm()
   emit('close')
 }
 
@@ -488,6 +556,7 @@ onBeforeUnmount(() => {
   releaseBackKey()
   stopTimers()
   stopPaste(true)
+  resetLogoutArm()
 })
 </script>
 
@@ -554,9 +623,17 @@ onBeforeUnmount(() => {
                 <span class="min-w-0 flex-1 truncate">{{ s.name }}</span>
                 <span
                   class="shrink-0 text-[10px]"
-                  :class="s.loggedIn ? (s.id === activeId ? 'text-accent' : 'text-ok') : 'text-ink-3'"
+                  :class="
+                    s.loggedIn
+                      ? s.expired
+                        ? 'text-warn'
+                        : s.id === activeId
+                          ? 'text-accent'
+                          : 'text-ok'
+                      : 'text-ink-3'
+                  "
                 >
-                  {{ s.loggedIn ? '已登录' : '未登录' }}
+                  {{ s.loggedIn ? (s.expired ? '已过期' : '已登录') : '未登录' }}
                 </span>
               </button>
             </div>
@@ -570,19 +647,57 @@ onBeforeUnmount(() => {
             </p>
 
             <template v-if="active">
-              <div class="mb-2 flex items-center gap-2">
+              <div class="mb-2 flex flex-wrap items-center gap-2">
                 <span class="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent/15 text-[11px] font-medium text-accent">
                   {{ panBadge(active.id) }}
                 </span>
                 <span class="text-sm font-medium text-ink">{{ active.name }}</span>
                 <span
                   class="rounded-full px-2 py-0.5 text-[10px]"
-                  :class="active.loggedIn ? 'bg-ok/15 text-ok' : 'bg-field text-ink-3'"
+                  :class="
+                    active.loggedIn
+                      ? active.expired
+                        ? 'bg-warn/15 text-warn'
+                        : 'bg-ok/15 text-ok'
+                      : 'bg-field text-ink-3'
+                  "
                 >
-                  {{ active.loggedIn ? '已登录' : '未登录' }}
+                  {{ active.loggedIn ? (active.expired ? '已过期' : '已登录') : '未登录' }}
                 </span>
+                <span v-if="statusDetail(active)" class="text-[10px] text-ink-3">{{ statusDetail(active) }}</span>
+                <span class="flex-1" />
+                <button
+                  type="button"
+                  class="shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+                  :disabled="statusBusy"
+                  @click="reloadStatus()"
+                >
+                  {{ statusBusy ? '刷新中…' : '刷新状态' }}
+                </button>
+                <button
+                  v-if="active.loggedIn"
+                  type="button"
+                  class="shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+                  :disabled="logoutBusy"
+                  @click="logoutActive()"
+                >
+                  {{ logoutBusy ? '退出中…' : logoutArm ? '再点一次确认退出' : '退出登录' }}
+                </button>
               </div>
               <p class="mb-3 text-[11px] leading-relaxed text-ink-3">{{ active.hint }}</p>
+              <p
+                v-if="active.hasRefreshToken"
+                class="mb-3 text-[11px] leading-relaxed text-ink-4"
+              >
+                含刷新令牌：驱动会在过期后自动刷新；退出登录只清除本机凭据，彻底撤销授权请到对应网盘 APP/网页的授权管理。
+              </p>
+              <p
+                v-if="active.loggedIn && active.expired"
+                class="mb-3 rounded-md bg-warn/10 px-2.5 py-2 text-[11px] leading-relaxed text-warn"
+              >
+                登录凭据已过期，请重新登录；如果网盘仍不识别，先点「退出登录」清除本机旧凭据再登录。
+              </p>
+              <p v-if="error" class="mb-3 text-[11px] leading-relaxed text-warn">{{ error }}</p>
 
               <!-- 登录方式切换（例如 123：扫码 / 密码 / Token JSON；夸克：扫码 / Cookie） -->
               <div v-if="methods.length > 1" class="mb-3 flex flex-wrap gap-1.5">

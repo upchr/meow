@@ -963,6 +963,10 @@ public final class PanLibrary {
     // ------------------------------------------------------------ 115 网盘
 
     private static final class Pan115Driver extends Driver {
+        /** pickCode → {url, cdnCookie, at}：浏览器一次起播会连续发多个 Range，短缓存避免每次重跑加密换链。 */
+        private static final ConcurrentHashMap<String, String[]> LINK_CACHE = new ConcurrentHashMap<>();
+        private static final long LINK_TTL_MS = 60_000L;
+
         String defaultRoot() { return "0"; }
 
         private boolean cookieMode(JSONObject lib) {
@@ -1049,28 +1053,125 @@ public final class PanLibrary {
             return out;
         }
 
-        Link link(JSONObject lib, String folderId, Node file) throws Exception {
-            if (cookieMode(lib)) {
-                String cookie = trim(lib.optString("cookie", ""));
-                String pc = file.pickCode == null ? "" : file.pickCode;
-                if (pc.isEmpty()) throw new IOException("115 文件缺少 pick_code");
-                String url = "https://webapi.115.com/files/download?pick_code=" + enc(pc);
-                JSONObject j = json("GET", url, h("Cookie", cookie,
-                        "User-Agent", "Mozilla/5.0 115Browser/27.0", "Referer", "https://115.com/"), null);
-                String u = "";
-                if (j.has("file_url")) u = j.optString("file_url", "");
-                if (u.isEmpty() && j.has("url")) u = j.optString("url", "");
-                if (u.isEmpty()) {
-                    JSONObject data = j.optJSONObject("data");
-                    if (data != null) u = data.optString("url", data.optString("file_url", ""));
+        /** 新版 115 浏览器下载接口：Cookie → 加密 pickcode → 解密下载地址 + 响应 Cookie。 */
+        private Link linkByChrome(JSONObject lib, Node file) throws Exception {
+            String cookie = trim(lib.optString("cookie", ""));
+            String pc = file.pickCode == null ? "" : file.pickCode;
+            if (pc.isEmpty()) throw new IOException("115 文件缺少 pick_code");
+            String cacheKey = "pan115|" + pc + "|" + cookie.hashCode();
+            String[] cached = LINK_CACHE.get(cacheKey);
+            if (cached != null && System.currentTimeMillis() - Long.parseLong(cached[2]) < LINK_TTL_MS) {
+                Link hit = new Link();
+                hit.url = cached[0];
+                hit.headers.put("Cookie", cached[1]);
+                hit.headers.put("User-Agent", "Mozilla/5.0 115Browser/35.6.0.3");
+                hit.headers.put("Referer", "https://115.com/");
+                return hit;
+            }
+            byte[] key = Pan115Crypto.newKey();
+            String payload = new JSONObject().put("pickcode", pc).toString();
+            String data = Pan115Crypto.encode(payload.getBytes(StandardCharsets.UTF_8), key);
+            String ts = String.valueOf(System.currentTimeMillis());
+            Request req = new Request.Builder()
+                    .url("https://proapi.115.com/app/chrome/downurl?t=" + ts)
+                    .header("Cookie", cookie)
+                    .header("User-Agent", "Mozilla/5.0 115Browser/35.6.0.3")
+                    .header("Referer", "https://115.com/")
+                    .header("Accept", "application/json, text/plain, */*")
+                    .post(RequestBody.create(FORM_TYPE, "data=" + enc(data)))
+                    .build();
+            Response resp = CLIENT.newCall(req).execute();
+            try {
+                String body = resp.body() == null ? "" : resp.body().string();
+                if (!resp.isSuccessful()) {
+                    throw new IOException("HTTP " + resp.code() + " " + body.substring(0, Math.min(160, body.length())));
                 }
-                if (u.isEmpty()) throw new IOException("115 未返回下载地址：" + j.optString("error", j.optString("msg", "")));
+                JSONObject j = new JSONObject(body);
+                if (!j.optBoolean("state", false)) {
+                    String msg = j.optString("msg", j.optString("error", j.optString("errno", "")));
+                    throw new IOException("115 返回错误：" + msg);
+                }
+                String encData = j.optString("data", "");
+                if (encData.isEmpty()) throw new IOException("115 未返回加密下载数据");
+                byte[] plain = Pan115Crypto.decode(encData, key);
+                JSONObject decoded = new JSONObject(new String(plain, StandardCharsets.UTF_8));
+                String u = "";
+                java.util.Iterator<String> it = decoded.keys();
+                while (it.hasNext()) {
+                    JSONObject item = decoded.optJSONObject(it.next());
+                    if (item == null) continue;
+                    Object uo = item.opt("url");
+                    if (uo instanceof JSONObject) u = ((JSONObject) uo).optString("url", "");
+                    else if (uo instanceof String) u = String.valueOf(uo);
+                    if (!u.isEmpty()) break;
+                }
+                if (u.isEmpty()) throw new IOException("115 未返回下载地址");
                 Link l = new Link();
                 l.url = u;
-                l.headers.put("Cookie", cookie);
-                l.headers.put("User-Agent", "Mozilla/5.0 115Browser/27.0");
+                StringBuilder ck = new StringBuilder();
+                List<String> setCookies = resp.headers("Set-Cookie");
+                for (String c : setCookies) {
+                    if (c == null) continue;
+                    int semi = c.indexOf(';');
+                    String kv = (semi < 0 ? c : c.substring(0, semi)).trim();
+                    if (kv.isEmpty()) continue;
+                    if (ck.length() > 0) ck.append("; ");
+                    ck.append(kv);
+                }
+                l.headers.put("Cookie", ck.length() > 0 ? ck.toString() : cookie);
+                l.headers.put("User-Agent", "Mozilla/5.0 115Browser/35.6.0.3");
                 l.headers.put("Referer", "https://115.com/");
+                if (LINK_CACHE.size() > 256) LINK_CACHE.clear();
+                LINK_CACHE.put(cacheKey, new String[]{l.url, l.headers.get("Cookie"),
+                        String.valueOf(System.currentTimeMillis())});
                 return l;
+            } finally {
+                resp.close();
+            }
+        }
+
+        /** 旧 web 下载接口：小文件可用；新接口异常时兜底。 */
+        private Link linkByWeb(JSONObject lib, Node file) throws Exception {
+            String cookie = trim(lib.optString("cookie", ""));
+            String pc = file.pickCode == null ? "" : file.pickCode;
+            if (pc.isEmpty()) throw new IOException("115 文件缺少 pick_code");
+            String url = "https://webapi.115.com/files/download?pick_code=" + enc(pc);
+            JSONObject j = json("GET", url, h("Cookie", cookie,
+                    "User-Agent", "Mozilla/5.0 115Browser/27.0", "Referer", "https://115.com/"), null);
+            String u = "";
+            if (j.has("file_url")) u = j.optString("file_url", "");
+            if (u.isEmpty() && j.has("url")) u = j.optString("url", "");
+            if (u.isEmpty()) {
+                JSONObject data = j.optJSONObject("data");
+                if (data != null) u = data.optString("url", data.optString("file_url", ""));
+            }
+            if (u.isEmpty()) throw new IOException("115 未返回下载地址：" + j.optString("error", j.optString("msg", "")));
+            Link l = new Link();
+            l.url = u;
+            l.headers.put("Cookie", cookie);
+            l.headers.put("User-Agent", "Mozilla/5.0 115Browser/27.0");
+            l.headers.put("Referer", "https://115.com/");
+            return l;
+        }
+
+        Link link(JSONObject lib, String folderId, Node file) throws Exception {
+            if (cookieMode(lib)) {
+                /*
+                 * 2026-12 实测：webapi.115.com/files/download 对 1GB 以上文件直接报
+                 * 「文件大小超出限制，请使用115电脑端下载」。新版客户端接口
+                 * proapi.115.com/app/chrome/downurl 仍可用 Cookie 换下载地址，但请求/响应
+                 * 要按 m115 协议加解密，并把响应 Set-Cookie 带给 CDN（只带原 Cookie 会 403）。
+                 */
+                try {
+                    return linkByChrome(lib, file);
+                } catch (Exception e) {
+                    try {
+                        return linkByWeb(lib, file);
+                    } catch (Exception e2) {
+                        throw new IOException("115 获取下载地址失败：" + e.getMessage()
+                                + "；旧接口：" + e2.getMessage());
+                    }
+                }
             }
             String token = access(lib);
             String pc = file.pickCode == null ? "" : file.pickCode;

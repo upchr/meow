@@ -87,6 +87,12 @@ async function runSearch(): Promise<void> {
         ? ''
         : '没搜到豆瓣条目，换个片名再试试'
       : r.msg || '搜索失败，请稍后重试'
+  } catch (e) {
+    if (mySeq !== reqSeq) return
+    items.value = []
+    searchMsg.value = e instanceof Error && e.message
+      ? e.message
+      : '搜索失败，请检查网络后重试'
   } finally {
     if (mySeq === reqSeq) searching.value = false
   }
@@ -124,6 +130,10 @@ async function pick(c: ScrapeCandidate): Promise<void> {
       return
     }
     emit('picked', meta, c)
+  } catch (e) {
+    pickErr.value = e instanceof Error && e.message
+      ? e.message
+      : '保存绑定失败，请检查网络后重试'
   } finally {
     picking.value = ''
   }
@@ -224,6 +234,9 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="searchMsg" class="mt-2 text-[11px]" :class="items.length ? 'text-warn' : 'text-ink-3'">
             {{ searchMsg }}
+          </p>
+          <p v-if="!searching && items.length && !searchMsg" class="mt-2 text-[11px] text-ink-3">
+            找到 {{ items.length }} 个豆瓣条目，点选要绑定的那一个
           </p>
           <p v-if="pickErr" class="mt-2 text-[11px] text-hot">{{ pickErr }}</p>
         </div>

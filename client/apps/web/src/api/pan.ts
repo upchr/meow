@@ -24,6 +24,13 @@ export interface PanSiteStatus {
   /** 去哪拿凭据的一句话说明（后端给，避免前后端两套说法） */
   hint: string
   loggedIn: boolean
+  /** 保存时间（ms）；来自旧登录文件时为 0 */
+  savedAt?: number
+  /** 凭据里带 expires_at 时的过期时间（ms）；未知为 0 */
+  expiresAt?: number
+  expired?: boolean
+  /** 凭据含 refresh_token 且该网盘驱动支持自动刷新 */
+  hasRefreshToken?: boolean
 }
 
 export interface PanQr {
