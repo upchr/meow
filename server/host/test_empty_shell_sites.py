@@ -34,10 +34,15 @@ ROOT = os.path.dirname(os.path.dirname(HOST_DIR))
 
 
 def builtin_cms_keys():
-    """从源码取内置 CMS 门面键；这些入口不依赖 jar，但也不是幽灵站。"""
+    """从源码取内置源门面键；这些入口不依赖 jar，但也不是幽灵站。"""
     src = os.path.join(HOST_DIR, "src", "shared", "ApiServer.java")
     text = open(src, encoding="utf-8").read()
-    return re.findall(r'BUILTIN_CMS\.put\("([^"]+)"', text)
+    keys = re.findall(r'BUILTIN_CMS\.put\("([^"]+)"', text)
+    # B 站是独立内置源（BUILTIN_BILI_KEY 常量 + bili:bili），登记顺序在红果之后。
+    bili = re.search(r'BUILTIN_BILI_KEY\s*=\s*"([^"]+)"', text)
+    if bili:
+        keys.append(bili.group(1))
+    return keys
 
 
 def free_port() -> int:
