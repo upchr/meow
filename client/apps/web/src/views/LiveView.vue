@@ -112,9 +112,11 @@ import {
 import { isTvEnv } from '@/composables/useCardCols'
 import {
   beginInlineInput,
+  hasLiveWebOpener,
   hasNativeInput,
   hasSystemVolume,
   nativeInputText,
+  openLiveWebPage,
   setIosNavGesture,
   setIosVolumeHud,
   setSystemBrightness,
@@ -235,7 +237,12 @@ watch(
 )
 const error = ref('')
 /** 自动试线/跳台到达上限后的恢复动作（错误浮层上给一个可点按钮） */
-const recoveryAction = ref<'' | 'continue-lines' | 'next-channel' | 'retry-channel'>('')
+const recoveryAction = ref<'' | 'continue-lines' | 'next-channel' | 'retry-channel' | 'open-web'>('')
+/** 当前频道检测为 HTML 网页播放器时记下地址，供原生网页播放/浏览器兜底 */
+const webPageUrl = ref('')
+/** 网页频道在 current.urls 里的原始地址（Newbox 的 webview:// 前缀会保留用于线路匹配） */
+const webPageActiveUrl = ref('')
+const liveWebOpenerAvailable = computed(() => hasLiveWebOpener())
 
 const video = ref<HTMLVideoElement | null>(null)
 const hls = shallowRef<Hls | null>(null)
@@ -2156,7 +2163,32 @@ function suppressNextClick() {
   suppressClickUntil = Date.now() + 400
 }
 
+/**
+ * 点击前的控制栏可见性快照。
+ *
+ * <p>触屏点击时 Chrome 在 pointerup 之后、click 之前会补发一次合成 mousemove，
+ * 根节点若直接 `@mousemove="wake"` 会先把控制栏打开；click 再读当前 showCtrl
+ * 就会读到"已显示"并 hideCtrl，表现是「点一下，控制栏闪 220ms 就没了」
+ * （点播页同款，2026-11-16 MuMu 实测）。快照在 pointerdown 取，早于合成 mousemove。
+ */
+let pressVisible = false
+let pressAt = 0
+let lastDownAt = 0
+let lastDownPointerType = ''
+const PRESS_SNAPSHOT_MS = 800
+
+/** 鼠标移动才唤醒控制栏；触摸后的合成 mousemove 要忽略（见 pressVisible 注释）。 */
+function onStageMouseMove() {
+  const recent = Date.now() - lastDownAt < 2000
+  if (recent && lastDownPointerType && lastDownPointerType !== 'mouse') return
+  wake()
+}
+
 function onStagePointerDown(e: PointerEvent) {
+  pressVisible = showCtrl.value
+  pressAt = Date.now()
+  lastDownPointerType = e.pointerType || ''
+  lastDownAt = pressAt
   /*
    * 手机横屏进页时底栏原本因 tvLandscape 不渲染；这次触摸会让它出现。
    * 记住时刻，紧跟的 click 不再 toggle（否则刚出现的底栏会被立刻藏掉）。
@@ -2570,9 +2602,12 @@ function onStageClick() {
    * ★ 也不在这里呼出「分类-台」（2026-11-28 口径不变）：那个面板只由
    *   底栏的频道按钮 / 遥控器 OK 打开。
    */
+  /* 可见性用 pointerdown 快照（早于触摸的合成 mousemove），不能用 timer 触发时的 showCtrl */
+  const wasVisible =
+    Date.now() - pressAt < PRESS_SNAPSHOT_MS ? pressVisible : showCtrl.value
   clickTimer = window.setTimeout(() => {
     if (tvLandscape.value) return
-    if (showCtrl.value) hideCtrl()
+    if (wasVisible) hideCtrl()
     else wake()
   }, 220)
 }
@@ -3061,10 +3096,75 @@ async function sniffLiveType(src: string): Promise<string> {
   }
 }
 
+/** m3u8/flv/渐进式源选好以后共用的起播、音量恢复与坏台看门狗。 */
+function startLivePlayback(v: HTMLVideoElement) {
+  /*
+   * 恢复用户音量（换台 / 首次起播）。
+   * stopMedia() 停播时静音了（防切台残留出声），换源后不补回来就会
+   * "每次换台都变静音，要手动调一下"（点播那边踩过同款）。
+   * 有系统音量桥时元素音量固定 1，避免系统音量再乘一次。
+   */
+  applyElementVolume(v)
+  autoPlayPending = true
+  void v.play().catch(() => {
+    v.muted = !hasSystemVolume()
+    void v.play().catch(() => {
+      /* 仍然失败：缓冲看门狗会在 8 秒后按坏台处理 */
+    })
+  })
+  armBadChannelWatchdog()
+}
+
+/** Newbox_webview.txt 用 `webview://https://...` 明确标记网页频道；真正打开前剥掉前缀。 */
+function stripWebviewScheme(url: string): string {
+  return url.replace(/^webview:\/\//i, '').trim()
+}
+
+function isWebviewChannelUrl(url: string): boolean {
+  return /^webview:\/\//i.test(url)
+}
+
+/** 一眼能看出的静态网页地址；其余未知地址稍后靠 Content-Type 嗅探判断。 */
+function isHtmlPageUrl(url: string): boolean {
+  return /\.(?:html?|xhtml)(?:[?#]|$)/i.test(url)
+}
+
+/**
+ * 网页频道（直播订阅里的 HTML 页面源）：
+ * - TV / iOS / 桌面有原生网页出口 → 直接拉起（复用现有直播页，不新增入口）；
+ * - 普通浏览器 → 停在现有错误浮层上，给一个 target=_blank 的“在浏览器打开”。
+ *
+ * 不进坏台看门狗：网页本身是否可播由页面播放器决定，不能把网页频道误判成死链。
+ * activeRaw 用于匹配 current.urls / activeUrl（webview:// 原始地址），
+ * url 则是剥掉 webview:// 后真正给 WebView/浏览器打开的地址。
+ */
+async function openWebChannel(url: string, activeRaw = url) {
+  if (!/^https?:\/\//i.test(url)) return
+  clearTimeout(badTimer)
+  destroyHls()
+  stopMedia()
+  buffering.value = false
+  autoPlayPending = false
+  webPageUrl.value = url
+  webPageActiveUrl.value = activeRaw
+  recoveryAction.value = 'open-web'
+  const mode = await openLiveWebPage(url, current.value?.name || '直播网页')
+  if (activeUrl.value !== activeRaw) return
+  if (mode === 'browser') {
+    error.value = '该频道是网页直播，需要在浏览器中打开'
+    return
+  }
+  error.value = mode === 'desktop'
+    ? '该频道是网页直播，已在浏览器中打开'
+    : '该频道是网页直播，已用网页播放器打开'
+}
+
 function switchUrl(url: string) {
   activeUrl.value = url
   error.value = ''
   recoveryAction.value = ''
+  webPageUrl.value = ''
+  webPageActiveUrl.value = ''
   // 起播等待态：慢源要 2–5 秒，期间必须有转圈，否则画面全黑像"点了没反应"
   buffering.value = true
   loadStartedAt.value = Date.now()
@@ -3078,6 +3178,12 @@ function switchUrl(url: string) {
   clearTimeout(badTimer)
   const v = video.value
   if (!v) return
+  const webviewMarked = isWebviewChannelUrl(url)
+  const openUrl = stripWebviewScheme(url)
+  if (webviewMarked || isHtmlPageUrl(openUrl)) {
+    void openWebChannel(openUrl, url)
+    return
+  }
   // 直播流同样要走代理：源站普遍校验 Referer/UA，且不允许跨源拉流
   // Fongmi live 的 ua 字段按线路所属源带上（单源/合并源都能生效）
   const src = proxyStream(url, lineHeaderOf(url))
@@ -3086,65 +3192,45 @@ function switchUrl(url: string) {
   const isFlvUrl = /\.flv(\?|$)/i.test(url)
   if (isM3u8Url && Hls.isSupported()) {
     startHls(v, src)
-  } else if (isFlvUrl) {
+    startLivePlayback(v)
+    return
+  }
+  if (isFlvUrl) {
     void startMpegtsFlv(v, src)
-  } else if (isM3u8Url) {
+    startLivePlayback(v)
+    return
+  }
+  if (isM3u8Url) {
     // 内核不支持 MSE（Chromium 66 支持，此分支基本不触发）：交原生 HLS
     v.src = src
-  } else {
-    /*
-     * 无扩展名的直播地址（metshop 虎牙转播 / 快手 MP4 这类）：
-     * 原来这里无脑交给原生 `v.src` —— Chromium 的解复用器不认 FLV，
-     * 于是"PotPlayer 能放、猫窝放不出"（2026-12-03 论坛反馈实测根因）。
-     * 现在先经同源代理嗅探 Content-Type 再路由：FLV → mpegts.js（MSE），
-     * mpegurl → hls.js，其余（mp4 等）保持原生。
-     * 嗅探失败（网络/异常）按原行为走原生，不会比以前更差。
-     */
-    void (async () => {
-      const ct = await sniffLiveType(src)
-      if (ct.includes('flv')) {
-        void startMpegtsFlv(v, src)
-        return
-      }
-      if (ct.includes('mpegurl')) {
-        if (Hls.isSupported()) {
-          startHls(v, src)
-          return
-        }
-      }
-      v.src = src
-    })()
+    startLivePlayback(v)
+    return
   }
   /*
-   * 恢复用户音量。
-   *
-   * stopMedia() 停播时静音了（防切台残留出声），换源后不补回来就会
-   * "每次换台都变静音，要手动调一下"（点播那边踩过同款）。
+   * 无扩展名的直播地址（metshop 虎牙转播 / 快手 MP4 / Newbox 的 302 FLV 中转 /
+   * 网页播放器地址）：先经同源代理嗅探 Content-Type 再路由：
+   * - FLV → mpegts.js（MSE）
+   * - mpegurl → hls.js
+   * - text/html → 网页频道出口（网页播放器/浏览器）
+   * - 其余（mp4 等）保持原生
+   * 嗅探期间不启动 video 看门狗，避免把慢网页误判成死链自动跳台。
    */
-  /*
-   * 恢复用户音量（换台 / 首次起播）。
-   *
-   * stopMedia() 停播时静音了（防切台残留出声），换源后不补回来就会
-   * "每次换台都变静音，要手动调一下"（点播那边踩过同款）。
-   *
-   * ★ 有系统音量桥时元素音量固定 1（见 applyElementVolume）：prefs.volume
-   *   可能是跨设备同步来的非 1 值，直接写进元素会被系统音量再乘一次，
-   *   换台后"音量掉到最小"（点播页 2026-12-10 同款）。
-   */
-  applyElementVolume(v)
-  // 这里是点击触发的，属于"用户手势"，可以带声音自动播；
-  // 失败（部分浏览器仍拦）就退回静音重试，并把控制权交给用户。
-  // autoPlayPending 让缓冲看门狗能识别"被策略拒绝"（#3 ③）。
-  autoPlayPending = true
-  void v.play().catch(() => {
-    // 系统桥模式下元素 muted 会粘住（侧键把系统音量拉回来也无声），
-    // 只在纯浏览器路径用元素静音兜底
-    v.muted = !hasSystemVolume()
-    void v.play().catch(() => {
-      /* 仍然失败：缓冲看门狗会在 8 秒后按坏台处理 */
-    })
-  })
-  armBadChannelWatchdog()
+  void (async () => {
+    const ct = await sniffLiveType(src)
+    if (activeUrl.value !== url) return
+    if (ct.includes('text/html') || ct.includes('application/xhtml')) {
+      await openWebChannel(url)
+      return
+    }
+    if (ct.includes('flv')) {
+      void startMpegtsFlv(v, src)
+    } else if (ct.includes('mpegurl') && Hls.isSupported()) {
+      startHls(v, src)
+    } else {
+      v.src = src
+    }
+    startLivePlayback(v)
+  })()
 }
 
 /**
@@ -3297,6 +3383,11 @@ function continueAfterLimit() {
   recoveryAction.value = ''
   error.value = ''
   const cur = current.value
+  if (action === 'open-web') {
+    const u = webPageUrl.value
+    if (u) void openWebChannel(u, webPageActiveUrl.value || u)
+    return
+  }
   if (action === 'continue-lines' && cur) {
     const nextLine = nextUntriedLine(cur, activeUrl.value)
     if (nextLine) {
@@ -3607,7 +3698,7 @@ onBeforeUnmount(() => {
       <div class="mx-auto mt-4 flex max-w-xl flex-wrap items-center justify-center gap-2">
         <input
           v-model="addUrl"
-          placeholder="https://example.com/live.m3u"
+          placeholder="https://example.com/live.m3u（也支持 #genre# txt / 网页频道）"
           data-tv-input-owner
           class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-field px-2.5 py-1.5 font-mono text-xs text-ink outline-none transition focus:border-accent/50"
           @click="onLiveUrlClick"
@@ -3728,7 +3819,7 @@ onBeforeUnmount(() => {
         ref="stage"
         style="touch-action: none"
         class="group absolute inset-0 overflow-hidden bg-black"
-        @mousemove="wake"
+        @mousemove="onStageMouseMove"
         @click="onStageClick"
         @dblclick="onStageDblClick"
         @pointerdown="onStagePointerDown"
@@ -3814,11 +3905,30 @@ onBeforeUnmount(() => {
           <div
             v-if="error"
             class="absolute left-1/2 top-[30%] z-20 -translate-x-1/2 rounded-lg bg-hot/85 px-4 py-2 text-center text-sm text-on-hot shadow-xl"
-            :class="recoveryAction ? 'pointer-events-auto' : 'pointer-events-none'"
+            :class="recoveryAction || webPageUrl ? 'pointer-events-auto' : 'pointer-events-none'"
           >
             <div>{{ error }}</div>
+            <template v-if="recoveryAction === 'open-web' && webPageUrl">
+              <a
+                v-if="!liveWebOpenerAvailable"
+                :href="webPageUrl"
+                target="_blank"
+                rel="noopener"
+                class="mt-2 inline-block rounded-md bg-white/20 px-3 py-1 text-xs font-medium text-white transition hover:bg-white/30"
+                @click.stop
+              >
+                在浏览器打开
+              </a>
+              <button
+                v-else
+                class="mt-2 rounded-md bg-white/20 px-3 py-1 text-xs font-medium text-white transition hover:bg-white/30"
+                @click.stop="continueAfterLimit"
+              >
+                打开网页播放器
+              </button>
+            </template>
             <button
-              v-if="recoveryAction"
+              v-else-if="recoveryAction"
               class="mt-2 rounded-md bg-white/20 px-3 py-1 text-xs font-medium text-white transition hover:bg-white/30"
               @click.stop="continueAfterLimit"
             >

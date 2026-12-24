@@ -323,6 +323,32 @@ public class TvBridge {
         return NativePlayerActivity.open(activity, url, title, headers, positionMs, danmakuUrl, metaJson);
     }
 
+    /**
+     * 网页频道播放（直播订阅里的 HTML 页面源）。与 openNative 同构，但走
+     * 系统 WebView 加载完整网页，按页面自己的播放器起播（央视频/地方台官网等）。
+     */
+    @JavascriptInterface
+    public boolean openLiveWeb(String url, String title) {
+        return LiveWebActivity.open(activity, url, title);
+    }
+
+    /**
+     * 端内网页（网页频道 + 设置页「看《xx》说明」）带主题强调色与返回文案。
+     * 单开方法名而不是重载 openLiveWeb：WebView 的 @JavascriptInterface 按方法名
+     * 建映射，同名重载在部分系统版本会互相覆盖。
+     */
+    @JavascriptInterface
+    public boolean openLiveWebThemed(String url, String title, String accentHex, String backLabel) {
+        return LiveWebActivity.open(activity, url, title, accentHex, backLabel);
+    }
+
+    /** TV 横屏网页直播页的虚拟鼠标步伐（dp），设置页修改后落原生偏好。 */
+    @JavascriptInterface
+    public void setLiveWebCursorStep(int stepDp) {
+        if (!trustedOrigin()) return;
+        LiveWebActivity.saveCursorStepDp(activity, stepDp);
+    }
+
     // ---------------------------------------------------------------- O12（2026-11-21）
     //
     // 同页内嵌原生播放：网页不跳去 NativePlayerActivity 就能拿到设备级解码

@@ -47,6 +47,12 @@ interface MeowTvBridge {
     danmakuUrl: string,
     metaJson: string,
   ): boolean
+  /** 网页频道（直播订阅里的 HTML 页面源）：由原生 WebView 打开 */
+  openLiveWeb?(url: string, title: string): boolean
+  /** 带主题强调色和返回按钮文案的新桥；老壳没有时退回两参 openLiveWeb */
+  openLiveWebThemed?(url: string, title: string, accent: string, backLabel: string): boolean
+  /** TV 横屏网页直播页虚拟鼠标每次方向键移动的步伐（dp） */
+  setLiveWebCursorStep?(stepDp: number): void
   platform(): string
   appVersion(): string
   /**
@@ -260,6 +266,94 @@ export function __resetNativeCodecCaps(): void {
   nativeCapsCache = null
 }
 
+/**
+ * 直播里的“网页频道”（HTML 页面源）当前端有没有可直接拉起的网页播放出口。
+ * TV 用端内 WebView Activity，iOS 用端内 Safari 视图，桌面复用系统浏览器。
+ * 普通浏览器没有原生桥 → 由页面给一个 target=_blank 链接。
+ */
+export function hasLiveWebOpener(): boolean {
+  if (isDesktop()) return true
+  try {
+    const tv = (window as unknown as { meowTv?: MeowTvBridge }).meowTv
+    if (tv && (typeof tv.openLiveWeb === 'function' || typeof tv.openLiveWebThemed === 'function')) return true
+  } catch {
+    /* 老 WebView 访问 meowTv 可能抛异常 */
+  }
+  try {
+    const ios = iosBridge()
+    if (ios && ios.liveWeb === true && typeof ios.openLiveWeb === 'function') return true
+  } catch {
+    /* ignore */
+  }
+  return false
+}
+
+/** 当前主题的强调色（CSS 运行时真源），给 TV 端内网页的虚拟鼠标/悬浮框用。 */
+function currentThemeAccent(): string {
+  try {
+    let v = getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim()
+    if (/^#[0-9a-fA-F]{3}$/.test(v)) {
+      v = `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}`
+    }
+    if (/^#[0-9a-fA-F]{6}$/.test(v)) return v.toLowerCase()
+  } catch {
+    /* 老 WebView / 非浏览器环境走默认 */
+  }
+  return '#03dac5'
+}
+
+/**
+ * 打开网页频道 / 站内文档。返回实际打开方式：
+ * tv = TV 原生 WebView、ios = 端内 Safari、desktop = 系统浏览器、browser = 需网页按钮兜底。
+ * backLabel 只影响 TV 端内网页左上角返回按钮（直播页「直播」、设置页文档「设置」）。
+ */
+export async function openLiveWebPage(
+  url: string,
+  title = '',
+  backLabel = '直播',
+): Promise<'tv' | 'ios' | 'desktop' | 'browser'> {
+  const u = String(url || '').trim()
+  if (!/^https?:\/\//i.test(u) || u.length > 4096) return 'browser'
+  try {
+    const tv = (window as unknown as { meowTv?: MeowTvBridge }).meowTv
+    if (tv) {
+      if (typeof tv.openLiveWebThemed === 'function'
+        && tv.openLiveWebThemed(u, title || '', currentThemeAccent(), backLabel || '返回')) return 'tv'
+      if (typeof tv.openLiveWeb === 'function' && tv.openLiveWeb(u, title || '')) return 'tv'
+    }
+  } catch {
+    /* fall through */
+  }
+  try {
+    const ios = iosBridge()
+    if (ios && ios.liveWeb === true && typeof ios.openLiveWeb === 'function'
+      && ios.openLiveWeb({ url: u, title: title || '' })) return 'ios'
+  } catch {
+    /* fall through */
+  }
+  if (isDesktop()) {
+    try {
+      await tauriInvoke<void>('desktop_open_url', { url: u })
+      return 'desktop'
+    } catch {
+      /* fall back to browser link */
+    }
+  }
+  return 'browser'
+}
+
+/** 把网页直播页虚拟鼠标步伐同步给 TV 壳（老壳没有该方法 → 静默跳过）。 */
+export function setTvLiveWebCursorStep(stepDp: number): void {
+  try {
+    const tv = (window as unknown as { meowTv?: MeowTvBridge }).meowTv
+    if (tv && typeof tv.setLiveWebCursorStep === 'function') {
+      tv.setLiveWebCursorStep(Math.max(8, Math.min(64, Math.round(stepDp))))
+    }
+  } catch {
+    /* 老 WebView 访问 meowTv 可能抛异常 */
+  }
+}
+
 /** 是否支持原生输入框（TV 壳 0.9.24+；老壳没有这个方法） */
 export function hasNativeInput(): boolean {
   try {
@@ -471,6 +565,8 @@ export function openNative(
 interface MeowIosNativeBridge {
   nativeVlc?: boolean
   openNativeVlc?: (o: Record<string, unknown>) => boolean
+  liveWeb?: boolean
+  openLiveWeb?: (o: Record<string, unknown>) => boolean
 }
 
 function iosBridge(): MeowIosNativeBridge | null {

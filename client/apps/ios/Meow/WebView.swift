@@ -1,4 +1,5 @@
 import AVFoundation
+import SafariServices
 import SwiftUI
 import UIKit
 import WebKit
@@ -287,6 +288,23 @@ struct WebView: UIViewRepresentable {
                          * 为 true 时走这里，失败由原生回传 __meowVlcClosed 让 web 恢复。
                          */
                         NativeVlcPlayer.present(from: message.webView, dict: dict)
+                    case "liveWeb":
+                        /*
+                         * 网页频道（直播订阅里的 HTML 页面源）：用系统 SFSafariViewController
+                         * 在应用内打开，保留返回按钮；不绕登录/DRM，也不新增外部入口。
+                         */
+                        if let s = dict["url"] as? String,
+                           let u = URL(string: s),
+                           let scheme = u.scheme?.lowercased(),
+                           scheme == "http" || scheme == "https" {
+                            DispatchQueue.main.async {
+                                var top = message.webView?.window?.rootViewController
+                                while let p = top?.presentedViewController { top = p }
+                                guard let vc = top else { return }
+                                let safari = SFSafariViewController(url: u)
+                                vc.present(safari, animated: true)
+                            }
+                        }
                     default:
                         break
                     }
