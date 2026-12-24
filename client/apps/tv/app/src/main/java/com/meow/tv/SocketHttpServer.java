@@ -284,13 +284,15 @@ public final class SocketHttpServer extends HttpServer {
                 @Override
                 public void write(byte[] b, int off, int len) throws IOException {
                     ensureHead();
-                    super.write(b, off, len);
+                    // FilterOutputStream.write(byte[]) 默认逐字节调用 write(int)，
+                    // 会把 16KB 流写拆成上万次系统调用（issue #30），必须直接写底层 Socket 流。
+                    out.write(b, off, len);
                 }
 
                 @Override
                 public void write(int c) throws IOException {
                     ensureHead();
-                    super.write(c);
+                    out.write(c);
                 }
             };
         }

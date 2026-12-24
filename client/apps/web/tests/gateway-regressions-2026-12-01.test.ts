@@ -313,3 +313,12 @@ describe('TV 网关预检头必须覆盖实际发送的自定义头', () => {
     expect(tv).toBe('X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal')
   })
 })
+
+describe('TV SocketHttpServer 响应体直写底层流（issue #30）', () => {
+  it('getResponseBody 不得通过 FilterOutputStream.super.write 逐字节写 Socket', () => {
+    const body = socketHttp.slice(socketHttp.indexOf('public OutputStream getResponseBody()'))
+    expect(body).toContain('out.write(b, off, len)')
+    expect(body).not.toContain('super.write(b, off, len)')
+    expect(body).not.toContain('super.write(c)')
+  })
+})
