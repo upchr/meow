@@ -16,6 +16,7 @@ const parkEngine = require('./park-engine')
 const hgxEngine = require('./hgx-engine')
 const hppEngine = require('./hpp-engine')
 const catEngine = require('./cat-engine')
+const biliEngine = require('./bili-engine')
 
 const PORT = Number(process.env.PARK_PORT || 19332)
 const BIND = process.env.PARK_BIND || '127.0.0.1'
@@ -123,6 +124,9 @@ const server = http.createServer(async (req, res) => {
     return catProxy(req, res, url)
   }
 
+  // B 站引擎的 GET 端点（/bili/mpd、/bili/danmaku），与 drpy server.js 同语义
+  if (biliEngine.serveHttp(req, res, url)) return
+
   if (req.method !== 'POST') return sendJson(res, 405, { code: -1, msg: 'method not allowed' })
 
   const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
@@ -141,8 +145,10 @@ const server = http.createServer(async (req, res) => {
   const isHgx = api.startsWith('hgx:')
   const isHpp = api.startsWith('hpp:')
   const isCat = api.startsWith('cat:')
+  const isBili = api.startsWith('bili:')
   const key = api.startsWith('park:') ? api.slice(5)
-    : (isHgx ? api.slice(4) : (isHpp ? api.slice(4) : (isCat ? api.slice(4) : site)))
+    : (isHgx ? api.slice(4) : (isHpp ? api.slice(4) : (isCat ? api.slice(4)
+      : (isBili ? api.slice(5) : site))))
 
   let raw = ''
   for await (const chunk of req) raw += chunk
@@ -174,6 +180,10 @@ const server = http.createServer(async (req, res) => {
     if (isHpp) {
       // HPP 引擎自己限时（hpp-engine 的 ACTION_TIMEOUT_MS），错误自己抛可读文案
       const out = await hppEngine.handle(key, action, body)
+      return sendJson(res, 200, out)
+    }
+    if (isBili) {
+      const out = await biliEngine.handle(key, action, body)
       return sendJson(res, 200, out)
     }
     const out = await withTimeout(parkEngine.handle(key, action, body), REQ_TIMEOUT_MS, action)

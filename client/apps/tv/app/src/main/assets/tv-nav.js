@@ -414,6 +414,12 @@
       if (!cur.length) return
       var topNow = cur[cur.length - 1]
       if (topNow !== scope) return
+      // 页面明确要求常驻的输入型面板（B 站回复框/发弹幕/画质面板）：
+      // 只有显式关闭或返回才收起，不因 20s 空闲自动派发 Escape。
+      if (topNow.hasAttribute('data-tv-keep-open')) {
+        armScopeIdle(topNow)
+        return
+      }
       if (isEditingIn(topNow)) {
         // 正在输入 → 再给一个周期，不直接关
         armScopeIdle(topNow)

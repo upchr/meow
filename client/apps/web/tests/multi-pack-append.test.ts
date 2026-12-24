@@ -153,20 +153,23 @@ describe('多包追加：UI 与顺序', () => {
     expect(view).toContain("importMode === 'replace' ? '替换后' : '写入后'")
   })
 
-  it('豆瓣固定第一，内置源（红果）固定紧跟第二，追加包按 packOrder 分组', () => {
+  it('豆瓣固定第一，内置源（红果/哔哩哔哩）固定紧跟其后，追加包按 packOrder 分组', () => {
     expect(store).toContain("if (a.key === 'Douban' && b.key !== 'Douban') return -1")
-    expect(store).toContain("a.api?.startsWith('builtin:') || a.key === '红果'")
-    expect(store).toContain("if (aBuiltin !== bBuiltin) return aBuiltin ? -1 : 1")
+    expect(store).toContain('const builtinRank = (s: Site): number =>')
+    expect(store).toContain("if (s.api === 'builtin:hongguo' || s.key === '红果') return 1")
+    expect(store).toContain("if (s.api?.startsWith('bili:') || s.api === 'builtin:bili' || s.key === 'bili' || s.key === '哔哩哔哩') return 2")
+    expect(store).toContain('if (ar !== br) return ar - br')
     expect(store).toContain('const ap = a.packOrder ?? 0')
     expect(header).toContain('const siteGroups = computed(')
     expect(header).toContain('v-for="g in siteGroups"')
   })
 
-  it('后端 /api/sites 也稳定排序：豆瓣 → 内置源（红果）→ 其余', () => {
+  it('后端 /api/sites 也稳定排序：豆瓣 → 内置源（红果/哔哩哔哩）→ 其余', () => {
     const server = readRepo('server/host/src/shared/ApiServer.java')
     expect(server).toContain('ordered.sort((a, b) -> Integer.compare(siteOrderRank')
     expect(server).toContain('private static int siteOrderRank(String key, String name)')
-    expect(server).toContain('if (isBuiltinCmsSite(key)) return 1')
+    expect(server).toContain('if (isBuiltinSite(key)) return 1')
+    expect(server).toContain('SITES.put(BUILTIN_BILI_KEY, "哔哩哔哩")')
   })
 
   it('解析/代理请求带 site，后端按包取表', () => {

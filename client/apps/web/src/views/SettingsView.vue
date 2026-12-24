@@ -194,6 +194,7 @@ import {
   getPrefs,
   getWebdav,
   makeBackup,
+  normalizeHomeSourceOrder,
   savePrefs,
   saveWebdav,
   setDanmakuDensity,
@@ -201,6 +202,7 @@ import {
   setPref,
   webdavPing,
   type Backup,
+  type HomeSourceKey,
   type Prefs,
   type WebdavConfig,
 } from '@/stores/prefs'
@@ -258,6 +260,47 @@ const prefs = ref<Prefs>(getPrefs())
 
 function update<K extends keyof Prefs>(key: K, value: Prefs[K]) {
   prefs.value = setPref(key, value)
+}
+
+// ---------------------------------------------------------------- 首页源下拉（豆瓣/红果/B站）
+type HomeSourceMeta = { name: string; desc: string; pref: 'showDoubanSource' | 'showHongguoSource' | 'showBiliSource' }
+const HOME_SOURCE_META: Record<HomeSourceKey, HomeSourceMeta> = {
+  Douban: { name: '豆瓣', desc: '基础元数据入口，不依赖源包', pref: 'showDoubanSource' },
+  红果: { name: '红果短剧', desc: '内置红果短剧门面（免费短剧）', pref: 'showHongguoSource' },
+  bili: { name: '哔哩哔哩（B站）', desc: '内置 B 站源（登录后可用互动/弹幕/评论）', pref: 'showBiliSource' },
+}
+const homeSourceRows = computed(() => {
+  const order = normalizeHomeSourceOrder(prefs.value.homeSourceOrder)
+  return order.map((key, index) => ({
+    key,
+    index,
+    total: order.length,
+    ...HOME_SOURCE_META[key],
+    enabled: !!prefs.value[HOME_SOURCE_META[key].pref],
+  }))
+})
+function toggleHomeSource(key: HomeSourceKey, v: boolean): void {
+  update(HOME_SOURCE_META[key].pref, v)
+}
+function focusHomeSourceControl(key: HomeSourceKey, dir: 'up' | 'down'): void {
+  void nextTick(() => {
+    const el = document.querySelector<HTMLElement>(`[data-home-source-move="${key}-${dir}"]`)
+    if (!el) return
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(el, true)
+    else el.focus()
+  })
+}
+function moveHomeSource(key: HomeSourceKey, delta: -1 | 1): void {
+  const arr = [...normalizeHomeSourceOrder(prefs.value.homeSourceOrder)]
+  const i = arr.indexOf(key)
+  const j = i + delta
+  if (i < 0 || j < 0 || j >= arr.length) return
+  ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  update('homeSourceOrder', arr)
+  // 行重新排序后焦点会丢；把焦点钉在刚点的「上移/下移」按钮上（TV 遥控连续排序）
+  const dir = delta < 0 ? 'up' : 'down'
+  focusHomeSourceControl(key, dir)
 }
 
 /**
@@ -687,7 +730,7 @@ const SCAN_PUSH_ITEMS: Array<{ group: string; items: string[] }> = [
     group: '弹幕',
     items: ['显示弹幕', '密度', '字号', '透明度', '滚动时长', '显示区域', '屏蔽词', '弹幕 API', '腾讯自动抓取'],
   },
-  { group: '外观', items: ['主题', '明暗', '首页列数', '首页续播卡', '壁纸', '背景模糊', '壁纸可见度'] },
+  { group: '外观', items: ['主题', '明暗', '首页列数', '首页续播卡', '豆瓣', '红果短剧', '哔哩哔哩', '首页源下拉', '上移', '下移', '壁纸', '背景模糊', '壁纸可见度'] },
   { group: '存储', items: ['缓存配额', '超限时', '缓存位置', '历史记录条数'] },
   {
     group: 'WebDAV 同步',
@@ -11164,7 +11207,7 @@ onBeforeUnmount(() => {
       <template v-if="visitedSec('appearance')">
       <div class="set-head">
         <h2 class="set-title">外观</h2>
-        <span class="set-hint">主题 · 列数 · 背景图</span>
+        <span class="set-hint">主题 · 列数 · 首页源下拉 · 背景图</span>
         <button
           type="button"
           class="shrink-0 text-[11px] text-accent transition hover:underline"
@@ -11211,6 +11254,60 @@ onBeforeUnmount(() => {
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
         「列数上限」是上限不是结果：实际列数由屏幕宽度决定，窄屏会自动减少。
         上限 {{ prefs.homeCols }} 列 · 本机当前 {{ localCols }} 列。
+      </p>
+
+      <!-- 首页源下拉：统一管理豆瓣/红果短剧/B站的显示开关与顺序（关闭即禁用对应入口） -->
+      <div class="set-sub mt-3">
+        <span class="font-medium text-ink-2">首页源下拉</span>
+        <span>统一控制豆瓣、红果短剧、哔哩哔哩（B站）的显示开关与顺序；关闭即隐藏入口，当前正选中会自动切到第一个可用源</span>
+      </div>
+      <div class="mt-1.5 space-y-1.5">
+        <div
+          v-for="row in homeSourceRows"
+          :key="row.key"
+          class="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-field/40 px-3 py-2"
+        >
+          <span class="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-card text-[11px] font-medium tabular-nums text-ink-3">
+            {{ row.index + 1 }}
+          </span>
+          <span class="min-w-[7rem] flex-1">
+            <span class="block truncate text-xs font-medium text-ink-2">{{ row.name }}</span>
+            <span class="block truncate text-[11px] text-ink-3">{{ row.desc }}</span>
+          </span>
+          <div class="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              class="rounded-md border border-line bg-card px-2 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-30"
+              :disabled="row.index === 0"
+              :data-home-source-move="`${row.key}-up`"
+              :aria-label="`上移${row.name}`"
+              @click="moveHomeSource(row.key, -1)"
+            >
+              上移
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-line bg-card px-2 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-30"
+              :disabled="row.index === row.total - 1"
+              :data-home-source-move="`${row.key}-down`"
+              :aria-label="`下移${row.name}`"
+              @click="moveHomeSource(row.key, 1)"
+            >
+              下移
+            </button>
+          </div>
+          <label class="flex shrink-0 items-center gap-2 text-[11px] text-ink-3">
+            <span>{{ row.enabled ? '开启' : '禁用' }}</span>
+            <ToggleSwitch
+              :model-value="row.enabled"
+              :label="`${row.name}源入口`"
+              @update:model-value="(v) => toggleHomeSource(row.key, v)"
+            />
+          </label>
+        </div>
+      </div>
+      <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
+        顺序同时作用于首页源下拉与关闭当前源后的回落顺序；其他导入源保持在三个内置源之后。
       </p>
 <SettingsAdvanced title="高级外观设置" hint="背景 · 壁纸">
       <div class="set-grid">

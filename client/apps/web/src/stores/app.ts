@@ -110,12 +110,18 @@ export const useAppStore = defineStore('app', {
         if (a.key === 'Douban' && b.key !== 'Douban') return -1
         if (b.key === 'Douban' && a.key !== 'Douban') return 1
         /*
-         * 内置源（红果）固定紧跟豆瓣排第二（用户 2026-12-18 口径）：
-         * 不参与包排序/健康沉底，导入再多源也保证下拉里 豆瓣→红果→其他。
+         * 内置源固定紧跟豆瓣：红果第二、哔哩哔哩第三（2026-12-23 口径）。
+         * 不参与包排序/健康沉底，导入再多源也保证下拉里 豆瓣→红果→哔哩哔哩→其他。
          */
-        const aBuiltin = a.api?.startsWith('builtin:') || a.key === '红果'
-        const bBuiltin = b.api?.startsWith('builtin:') || b.key === '红果'
-        if (aBuiltin !== bBuiltin) return aBuiltin ? -1 : 1
+        const builtinRank = (s: Site): number => {
+          if (s.api === 'builtin:hongguo' || s.key === '红果') return 1
+          if (s.api?.startsWith('bili:') || s.api === 'builtin:bili' || s.key === 'bili' || s.key === '哔哩哔哩') return 2
+          if (s.api?.startsWith('builtin:')) return 1
+          return 3
+        }
+        const ar = builtinRank(a)
+        const br = builtinRank(b)
+        if (ar !== br) return ar - br
         /*
          * 多包：基础包（无 packOrder）在前，追加包按追加顺序（1、2…）；
          * 同包内再按健康/ext/名称排。

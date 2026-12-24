@@ -32,6 +32,8 @@ $files += (Get-ChildItem $drpy -File -Filter '*-engine.js' | ForEach-Object Name
 $files += (Get-ChildItem $drpy -File -Filter '*-worker.js' | ForEach-Object Name)
 $files += (Get-ChildItem $drpy -File -Filter '*-host.js' | ForEach-Object Name)
 $files += (Get-ChildItem $drpy -File -Filter 'sync-http*.js' | ForEach-Object Name)
+# B 站引擎共享模块（Park/drpy 都挂 bili-engine.js；它 require 的 bili-api.js 不在 *-engine/host 规则里）
+$files += (Get-ChildItem $drpy -File -Filter 'bili-*.js' | ForEach-Object Name)
 $files = @($files | Sort-Object -Unique)
 foreach ($f in $files) {
     $src = Join-Path $drpy $f

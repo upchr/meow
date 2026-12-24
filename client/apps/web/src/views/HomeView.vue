@@ -3,10 +3,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchCategory, fetchDetail, fetchHome, proxyImage } from '@/api'
 import { networkErrorText, nextRetryDelay } from '@/api/networkRetry'
-import type { HomeClass, HomeResult, VodItem } from '@/api/types'
+import type { FilterGroup, HomeClass, HomeResult, VodItem } from '@/api/types'
 import PosterCard from '@/components/common/PosterCard.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import BiliAccountDialog from '@/components/bili/BiliAccountDialog.vue'
+import {
+  clearBiliHistory,
+  clearBiliLater,
+  deleteBiliHistoryItem,
+  deleteBiliLaterItem,
+  fetchBiliFavFolders,
+} from '@/api/bili'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import { useAppStore } from '@/stores/app'
 import { pushHistory, listHistory, type HistoryItem } from '@/stores/history'
@@ -17,6 +25,7 @@ import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import { isLandscapeViewport } from '@/compat/deviceForm'
 import { cleanIntro } from '@/utils/introText'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
+import { listBiliDisliked } from '@/utils/biliInteract'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
 useReturnRestore('home')
@@ -26,12 +35,39 @@ const store = useAppStore()
 const home = ref<HomeResult | null>(null)
 const classes = ref<HomeClass[]>([])
 const activeTid = ref('')
+const activeFilters = ref<Record<string, string>>({})
+const filterGroups = computed<FilterGroup[]>(() => {
+  if (!activeTid.value || !home.value?.filters) return []
+  return home.value.filters[activeTid.value] || []
+})
 const list = ref<VodItem[]>([])
+/**
+ * 翻页预取出来的页面（index >= eagerFrom）封面直接 eager：
+ * 第一页仍只让前 12 张抢首屏，其它站点也不至于首屏拉几十张大图；
+ * 但后续页是提前 2 屏拉回来的，挂载时立刻预热封面，滚到就直接出图。
+ */
+const eagerFrom = ref(Number.MAX_SAFE_INTEGER)
 const page = ref(1)
 const pagecount = ref(0)
 const loading = ref(false)
 const loadingMore = ref(false)
 const error = ref('')
+
+/** B 站源首页的第一个伪胶囊：点它打开账号/扫码/配置弹层，不切分类。 */
+const BILI_ACCOUNT_TID = '__bili_account__'
+const biliAccountOpen = ref(false)
+const isBiliSite = computed(() => {
+  const s = store.sites.find((x) => x.key === site.value)
+  const api = String(s?.api || '')
+  return api.startsWith('bili:') || api === 'builtin:bili'
+})
+function isBiliAccount(tid: string): boolean {
+  return tid === BILI_ACCOUNT_TID
+}
+/** 默认分类永远跳过「配置」伪胶囊。 */
+function firstRealTid(cs: HomeClass[]): string {
+  return cs.find((c) => !isBiliAccount(c.type_id))?.type_id ?? ''
+}
 
 /**
  * 设备/内容两条离线信号：
@@ -64,7 +100,12 @@ function onDeviceOffline() {
 }
 
 /** 提前多少像素触底就预加载（越大越早） */
-const PRELOAD_PX = 900
+const PRELOAD_MIN_PX = 1600
+/** 翻页/补满的提前量：至少 1600px，竖屏按约 2 屏预取，滚动时下一页内容与封面先到位 */
+function preloadDistance(): number {
+  const vh = typeof window !== 'undefined' ? window.innerHeight || 0 : 0
+  return Math.max(PRELOAD_MIN_PX, Math.round(vh * 2))
+}
 
 const site = computed(() => store.current)
 /** 后端可用才渲染内容；离线时整块让位给 App 层的离线卡（避免双份错误） */
@@ -453,6 +494,7 @@ function reset() {
   home.value = null
   classes.value = []
   activeTid.value = ''
+  activeFilters.value = {}
   list.value = []
   page.value = 1
   pagecount.value = 0
@@ -467,6 +509,7 @@ function reset() {
 interface HomeSnap {
   classes: HomeClass[]
   tid: string
+  filters?: Record<string, string>
   list: VodItem[]
   page: number
   pagecount: number
@@ -510,12 +553,14 @@ function restoreHomeSnap(): boolean {
   page.value = snap.page || 1
   pagecount.value = snap.pagecount || 0
   const want = savedTid(s)
-  activeTid.value =
-    snap.classes?.some((c) => c.type_id === snap.tid)
+  const chosenTid =
+    snap.tid && !isBiliAccount(snap.tid) && snap.classes?.some((c) => c.type_id === snap.tid)
       ? snap.tid
-      : snap.classes?.some((c) => c.type_id === want)
+      : want && !isBiliAccount(want) && snap.classes?.some((c) => c.type_id === want)
         ? want
-        : (snap.classes?.[0]?.type_id ?? '')
+        : firstRealTid(snap.classes || [])
+  activeTid.value = chosenTid
+  activeFilters.value = chosenTid === snap.tid ? (snap.filters || {}) : {}
   return true
 }
 
@@ -525,6 +570,7 @@ function saveHomeSnap(): void {
   cacheSet<HomeSnap>(homeCacheKey(s), {
     classes: classes.value,
     tid: activeTid.value,
+    filters: activeFilters.value,
     list: list.value,
     page: page.value,
     pagecount: pagecount.value,
@@ -548,6 +594,13 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
  * @param retry 内部用：本页首屏已经自动重试过几次（见 catch 里的退避）
  * @param silent 静默刷新：不清空、不出骨架（返回首页/手动刷新时用旧内容顶着）
  */
+function filterBiliDisliked(items: VodItem[]): VodItem[] {
+  if (!isBiliSite.value || activeTid.value !== 'recommend') return items
+  const hidden = new Set(listBiliDisliked())
+  if (!hidden.size) return items
+  return items.filter((x) => !hidden.has(String(x.vod_id || '')))
+}
+
 async function loadHome(retry = 0, silent = false) {
   // 后端不可达时不发请求：首页此时不渲染内容，发了只会累计网络失败、把横幅顶出来
   if (!site.value || !online.value) return
@@ -571,9 +624,10 @@ async function loadHome(retry = 0, silent = false) {
     if (classes.value.length) {
       // 记住用户上次选的分类：缓存恢复、静默刷新、换分类都靠它
       const want = activeTid.value || savedTid(siteAtStart)
-      activeTid.value = classes.value.some((c) => c.type_id === want)
+      activeTid.value = want && !isBiliAccount(want) && classes.value.some((c) => c.type_id === want)
         ? want
-        : classes.value[0].type_id
+        : firstRealTid(classes.value)
+      if (isBiliSite.value && activeTid.value === 'favorite') void ensureFavFilters()
       await fillFirstScreen(silent, retry)
     } else if (h.list?.length) {
       /*
@@ -588,6 +642,13 @@ async function loadHome(retry = 0, silent = false) {
       }
       list.value = h.list
       saveHomeSnap()
+    } else if (!silent && isBiliSite.value && retry < 5) {
+      // 内置 B 站源随 APK 启动，Node 运行时尚未就绪时 /home 会先返回空对象（HTTP 200）；
+      // 和 /category 的冷启动竞态一样短暂退避重拉，保持骨架屏而不是直接报“源失效”。
+      const wait = [600, 1000, 1500, 2000, 2500][retry] ?? 2500
+      await sleep(wait)
+      if (seq !== homeSeq || site.value !== siteAtStart) return
+      return loadHome(retry + 1, silent)
     } else if (!silent) {
       error.value = '该站点返回空数据（源可能已失效）'
     }
@@ -639,18 +700,25 @@ async function fillFirstScreen(silent = false, retry = 0) {
   if (!silent) {
     loading.value = true
     list.value = []
+    eagerFrom.value = Number.MAX_SAFE_INTEGER
     page.value = 0
     error.value = ''
   }
   const acc: VodItem[] = []
   let pg = 0
   let pc = pagecount.value
+  let lastMsg = ''
   const target = firstRows.value * cols.value
   try {
     while (acc.length < target && (pc === 0 || pg < pc)) {
       const next = pg + 1
-      const r = await fetchCategory(site.value, activeTid.value, next)
+      const r = await fetchCategory(site.value, activeTid.value, next, activeFilters.value)
       contentOffline.value = false
+      if (r && (r as { code?: number }).code !== undefined && Number((r as { code?: number }).code) < 0) {
+        lastMsg = String(r.msg || 'B 站接口调用失败')
+        break
+      }
+      if (r && r.msg) lastMsg = String(r.msg)
       const got = r.list || []
       acc.push(...got)
       pg = Number(r.page || next)
@@ -659,6 +727,11 @@ async function fillFirstScreen(silent = false, retry = 0) {
       if (pg >= 20) break
     }
     if (!acc.length) {
+      // 需要登录（历史/动态/稍后再看）或接口明确报错：直接展示原因，不做无意义重试
+      if (lastMsg) {
+        if (!silent) error.value = lastMsg
+        return
+      }
       /*
        * 冷启动竞态第二轮：/home 在端内网关就绪后立刻返回了分类，
        * 但 Node 源服务（drpy）还要约 1 秒才监听，/category 此时返回
@@ -673,7 +746,7 @@ async function fillFirstScreen(silent = false, retry = 0) {
       if (!silent) error.value = '该分类暂无数据'
       return
     }
-    list.value = acc
+    list.value = filterBiliDisliked(acc)
     page.value = pg
     pagecount.value = pc
     error.value = ''
@@ -692,14 +765,23 @@ async function loadCategory(p: number) {
   if (loadingMore.value || !hasMore.value) return
   loadingMore.value = true
   try {
-    const r = await fetchCategory(site.value, activeTid.value, p)
-    const got = r.list || []
+    const r = await fetchCategory(site.value, activeTid.value, p, activeFilters.value)
+    if (r && (r as { code?: number }).code !== undefined && Number((r as { code?: number }).code) < 0) {
+      error.value = String(r.msg || 'B 站接口调用失败')
+      return
+    }
+    const got = filterBiliDisliked(r.list || [])
     // 去重：部分源翻页会重复返回上一页内容
     const seen = new Set(list.value.map((x) => x.vod_id))
-    list.value = [...list.value, ...got.filter((x) => !seen.has(x.vod_id))]
+    const fresh = got.filter((x) => !seen.has(x.vod_id))
+    if (fresh.length) {
+      const start = list.value.length
+      eagerFrom.value = Math.min(eagerFrom.value, start)
+      list.value = [...list.value, ...fresh]
+    }
     page.value = Number(r.page || p)
     pagecount.value = Number(r.pagecount || 0)
-    error.value = ''
+    error.value = r.msg ? String(r.msg) : ''
     // 翻过的页也要记进缓存：返回首页时用户看到的是同一屏，不是回到第一页
     saveHomeSnap()
   } catch (e: any) {
@@ -713,17 +795,305 @@ async function loadCategory(p: number) {
 }
 
 function needsMoreFill() {
-  return document.documentElement.scrollHeight <= window.innerHeight + PRELOAD_PX
+  return document.documentElement.scrollHeight <= window.innerHeight + preloadDistance()
 }
 
+/**
+ * 收藏胶囊的筛选组：登录后动态拉取收藏夹列表，作为横向筛选胶囊展示。
+ * 未登录时后端会在分类接口返回登录提示，这里不额外弹错。
+ */
+async function ensureFavFilters(): Promise<void> {
+  if (!isBiliSite.value || activeTid.value !== 'favorite') return
+  if (home.value?.filters?.favorite) return
+  try {
+    const r = await fetchBiliFavFolders(site.value)
+    if (!r.loggedIn || !Array.isArray(r.list) || !r.list.length) return
+    if (!home.value || activeTid.value !== 'favorite') return
+    home.value.filters = {
+      ...(home.value.filters || {}),
+      favorite: [{
+        key: 'media_id',
+        name: '收藏夹',
+        value: r.list.map((f) => ({ n: `${f.title} (${f.count})`, v: f.id })),
+      }],
+    }
+  } catch {
+    /* 收藏夹拉取失败不阻断收藏内容展示（后端会默认第一个收藏夹） */
+  }
+}
+
+function onBiliAccountChanged(): void {
+  if (home.value?.filters && home.value.filters.favorite) {
+    const next = { ...home.value.filters }
+    delete next.favorite
+    home.value.filters = next
+  }
+  void loadHome(0, true)
+}
+
+/** B 站推荐流「换一换」：带 _fresh 触发服务端换一批推荐 */
+const biliRefreshBusy = ref(false)
+const showBiliRecommendBar = computed(
+  () => isBiliSite.value && activeTid.value === 'recommend' && !loading.value && !error.value,
+)
+async function refreshBiliRecommend(): Promise<void> {
+  if (biliRefreshBusy.value || loading.value || loadingMore.value || !site.value) return
+  biliRefreshBusy.value = true
+  biliListErr.value = ''
+  try {
+    const r = await fetchCategory(site.value, 'recommend', 1, { ...activeFilters.value, _fresh: String(Date.now()) })
+    const fresh = filterBiliDisliked(r.list || [])
+    if (fresh.length) {
+      list.value = fresh
+      page.value = 1
+      pagecount.value = r.pagecount || 1
+      eagerFrom.value = 0
+      error.value = ''
+      saveHomeSnap()
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+  } catch (e) {
+    biliListErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    biliRefreshBusy.value = false
+  }
+}
+
+// ---------------------------------------------------------------- B 站历史 / 稍后再看管理
+const isBiliManageList = computed(
+  () => isBiliSite.value && (activeTid.value === 'history' || activeTid.value === 'later'),
+)
+const biliManageLabel = computed(() => (activeTid.value === 'history' ? '历史记录' : '稍后再看'))
+const biliListBusy = ref('')
+const biliListMsg = ref('')
+const biliListErr = ref('')
+const biliClearConfirm = ref<'' | 'history' | 'later'>('')
+/** 多选与筛选状态（仅 B 站历史/稍后再看启用） */
+const biliSelectMode = ref(false)
+const biliSelected = ref<string[]>([])
+const biliUpFilter = ref('')
+const biliTimeRange = ref<'all' | 'today' | '7d' | '30d' | 'older'>('all')
+const BILI_TIME_RANGES: Array<{ v: 'all' | 'today' | '7d' | '30d' | 'older'; n: string }> = [
+  { v: 'all', n: '全部时间' },
+  { v: 'today', n: '今天' },
+  { v: '7d', n: '近7天' },
+  { v: '30d', n: '近30天' },
+  { v: 'older', n: '更早' },
+]
+const biliUpOptions = computed(() => {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const it of list.value) {
+    const name = String(it.vod_actor || '').trim()
+    if (name && !seen.has(name)) {
+      seen.add(name)
+      out.push(name)
+    }
+  }
+  return out
+})
+const biliFilterActive = computed(() => !!biliUpFilter.value || biliTimeRange.value !== 'all')
+const biliDisplayList = computed(() => {
+  if (!isBiliManageList.value || !biliFilterActive.value) return list.value
+  const nowSec = Math.floor(Date.now() / 1000)
+  return list.value.filter((it) => {
+    if (biliUpFilter.value && String(it.vod_actor || '').trim() !== biliUpFilter.value) return false
+    const range = biliTimeRange.value
+    if (range === 'all') return true
+    const ts = Number(it.bili_view_at || it.bili_add_at || 0)
+    if (!ts) return false
+    const days = (nowSec - ts) / 86400
+    if (range === 'today') {
+      const d = new Date(ts * 1000)
+      const n = new Date()
+      return d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()
+    }
+    if (range === '7d') return days <= 7
+    if (range === '30d') return days <= 30
+    return days > 30
+  })
+})
+function resetBiliManageUi(): void {
+  biliSelectMode.value = false
+  biliSelected.value = []
+  biliUpFilter.value = ''
+  biliTimeRange.value = 'all'
+  biliClearConfirm.value = ''
+}
+function toggleBiliSelectMode(): void {
+  biliSelectMode.value = !biliSelectMode.value
+  if (!biliSelectMode.value) biliSelected.value = []
+  clearBiliListNotice()
+}
+function toggleBiliSelect(item: VodItem): void {
+  const id = String(item.vod_id || '')
+  if (!id) return
+  const i = biliSelected.value.indexOf(id)
+  if (i >= 0) biliSelected.value = biliSelected.value.filter((x) => x !== id)
+  else biliSelected.value = [...biliSelected.value, id]
+  clearBiliListNotice()
+}
+function isBiliSelected(item: VodItem): boolean {
+  return biliSelected.value.includes(String(item.vod_id || ''))
+}
+function toggleBiliSelectAll(): void {
+  const ids = biliDisplayList.value.map((x) => String(x.vod_id || '')).filter(Boolean)
+  if (ids.every((id) => biliSelected.value.includes(id))) {
+    biliSelected.value = biliSelected.value.filter((id) => !ids.includes(id))
+  } else {
+    biliSelected.value = Array.from(new Set([...biliSelected.value, ...ids]))
+  }
+}
+const biliAllSelected = computed(() => {
+  const ids = biliDisplayList.value.map((x) => String(x.vod_id || '')).filter(Boolean)
+  return ids.length > 0 && ids.every((id) => biliSelected.value.includes(id))
+})
+function onPosterOpen(item: VodItem): void {
+  if (isBiliManageList.value && biliSelectMode.value) {
+    toggleBiliSelect(item)
+    return
+  }
+  remember(item)
+}
+async function removeSelectedBiliItems(): Promise<void> {
+  if (biliListBusy.value || !biliSelected.value.length) return
+  clearBiliListNotice()
+  const tid = activeTid.value
+  const idSet = new Set(biliSelected.value)
+  const items = list.value.filter((x) => idSet.has(String(x.vod_id || '')))
+  let okCount = 0
+  let failMsg = ''
+  biliListBusy.value = '__batch__'
+  for (const item of items) {
+    try {
+      if (tid === 'history') {
+        await deleteBiliHistoryItem(site.value, {
+          kid: String(item.bili_kid || ''),
+          aid: String(item.bili_aid || ''),
+          bvid: String(item.vod_id || ''),
+        })
+      } else {
+        await deleteBiliLaterItem(site.value, {
+          aid: String(item.bili_aid || ''),
+          bvid: String(item.vod_id || ''),
+        })
+      }
+      okCount++
+      const removedId = String(item.vod_id || '')
+      idSet.delete(removedId)
+      list.value = list.value.filter((x) => x.vod_id !== item.vod_id)
+      biliSelected.value = biliSelected.value.filter((x) => x !== removedId)
+    } catch (e) {
+      failMsg = e instanceof Error ? e.message : String(e)
+      break
+    }
+  }
+  biliListBusy.value = ''
+  if (failMsg) biliListErr.value = `已移除 ${okCount} 条，失败：${failMsg}`
+  else {
+    biliListMsg.value = `已批量移除 ${okCount} 条`
+    biliSelectMode.value = false
+    biliSelected.value = []
+  }
+  saveHomeSnap()
+}
+function clearBiliListNotice(): void {
+  biliListMsg.value = ''
+  biliListErr.value = ''
+}
+async function removeBiliListItem(item: VodItem): Promise<void> {
+  if (biliListBusy.value) return
+  clearBiliListNotice()
+  const tid = activeTid.value
+  biliListBusy.value = String(item.vod_id || '')
+  try {
+    if (tid === 'history') {
+      await deleteBiliHistoryItem(site.value, {
+        kid: String(item.bili_kid || ''),
+        aid: String(item.bili_aid || ''),
+        bvid: String(item.vod_id || ''),
+      })
+    } else {
+      await deleteBiliLaterItem(site.value, {
+        aid: String(item.bili_aid || ''),
+        bvid: String(item.vod_id || ''),
+      })
+    }
+    list.value = list.value.filter((x) => x.vod_id !== item.vod_id)
+    biliSelected.value = biliSelected.value.filter((x) => x !== String(item.vod_id || ''))
+    biliListMsg.value = `已从${tid === 'history' ? '历史记录' : '稍后再看'}移除`
+    saveHomeSnap()
+  } catch (e) {
+    biliListErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    biliListBusy.value = ''
+  }
+}
+function askClearBiliList(): void {
+  if (biliListBusy.value) return
+  clearBiliListNotice()
+  biliClearConfirm.value = activeTid.value === 'history' ? 'history' : 'later'
+  void nextTick(() => {
+    const el = document.querySelector<HTMLElement>('[data-bili-clear-cancel]')
+    if (!el) return
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(el, true)
+    else el.focus()
+  })
+}
+function cancelBiliClear(): void {
+  biliClearConfirm.value = ''
+}
+async function confirmBiliClear(): Promise<void> {
+  const tid = biliClearConfirm.value || activeTid.value
+  if (biliListBusy.value) return
+  biliListBusy.value = '__clear__'
+  clearBiliListNotice()
+  try {
+    if (tid === 'history') await clearBiliHistory(site.value)
+    else await clearBiliLater(site.value)
+    list.value = []
+    page.value = 1
+    pagecount.value = 0
+    biliClearConfirm.value = ''
+    biliListMsg.value = `已清空${tid === 'history' ? '历史记录' : '稍后再看'}`
+    saveHomeSnap()
+  } catch (e) {
+    biliListErr.value = e instanceof Error ? e.message : String(e)
+    biliClearConfirm.value = ''
+  } finally {
+    biliListBusy.value = ''
+  }
+}
+function onBiliListEscape(e: KeyboardEvent): void {
+  if (e.key !== 'Escape' || !biliClearConfirm.value) return
+  e.preventDefault()
+  e.stopPropagation()
+  cancelBiliClear()
+}
+onMounted(() => document.addEventListener('keydown', onBiliListEscape, true))
+onBeforeUnmount(() => document.removeEventListener('keydown', onBiliListEscape, true))
+watch(activeTid, () => {
+  resetBiliManageUi()
+  clearBiliListNotice()
+})
+
 function switchClass(tid: string) {
+  if (isBiliAccount(tid)) {
+    // 只有 bili: 源才有这个伪胶囊；其它源即使误传也直接忽略
+    if (isBiliSite.value) biliAccountOpen.value = true
+    return
+  }
   if (tid === activeTid.value) return
   activeTid.value = tid
+  // 换分类：旧筛选键可能不适用，清空重来
+  activeFilters.value = {}
   // 记住这个分类：详情返回 / 冷启动都回到用户看的那一档
   saveTid(site.value, tid)
   list.value = []
   error.value = ''
   window.scrollTo({ top: 0 })
+  void ensureFavFilters()
   fillFirstScreen()
   // 左右滑切换时新分类胶囊不一定在可视区，和焦点/转屏一样把它居中
   void nextTick(() => {
@@ -735,10 +1105,11 @@ function switchClass(tid: string) {
 /** 页面级左右滑（竖屏）：右滑上一分类、左滑下一分类，到头不绕回。 */
 const rootEl = ref<HTMLElement | null>(null)
 function stepClass(delta: number) {
-  const i = classes.value.findIndex((c) => c.type_id === activeTid.value)
+  const nav = classes.value.filter((c) => !isBiliAccount(c.type_id))
+  const i = nav.findIndex((c) => c.type_id === activeTid.value)
   const j = i + delta
-  if (i < 0 || j < 0 || j >= classes.value.length) return
-  switchClass(classes.value[j].type_id)
+  if (i < 0 || j < 0 || j >= nav.length) return
+  switchClass(nav[j].type_id)
 }
 /*
  * 与「我的」页签同一口径：手势切分类只在竖屏启用（横屏是看片/遥控场景，
@@ -751,6 +1122,43 @@ useSwipeTabs(rootEl, {
   onPrev: () => stepClass(-1),
   onNext: () => stepClass(1),
 })
+
+/** 分类筛选（B 站 分区/番剧/影视 等）：切换后重拉第一页；默认高亮每组第一项。 */
+function filterActive(g: FilterGroup, idx: number, v: string): boolean {
+  const cur = activeFilters.value[g.key]
+  return cur === undefined ? idx === 0 : cur === v
+}
+function pickFilter(key: string, value: string): void {
+  const next = { ...activeFilters.value }
+  if (!value || next[key] === value) delete next[key]
+  else next[key] = value
+  activeFilters.value = next
+  if (!site.value || !activeTid.value) return
+  window.scrollTo({ top: 0 })
+  void (async () => {
+    await fillFirstScreen()
+    await nextTick()
+    if (needsMoreFill()) loadMore()
+  })()
+}
+
+/** 横向筛选胶囊行（分类胶囊下方）：TV 方向键聚焦时把当前项滚到该行可视区中间 */
+function centerFilterChip(el: HTMLElement | null, behavior: ScrollBehavior = 'smooth'): void {
+  if (!el) return
+  const row = el.closest('.filter-chips-row') as HTMLElement | null
+  const box = row?.parentElement
+  if (!box) return
+  const er = el.getBoundingClientRect()
+  const br = box.getBoundingClientRect()
+  const target = box.scrollLeft + (er.left - br.left) - (br.width - er.width) / 2
+  box.scrollTo({ left: Math.max(0, target), behavior })
+}
+function onFilterFocus(e: FocusEvent): void {
+  centerFilterChip(e.target as HTMLElement | null)
+}
+function openBiliAccountFromEmpty(): void {
+  if (isBiliSite.value) biliAccountOpen.value = true
+}
 
 // ---------------------------------------------------------------- 分类胶囊跟随
 
@@ -839,12 +1247,14 @@ function onChipFocus(e: FocusEvent) {
   centerChip(e.target as HTMLElement | null)
 }
 
-/** tv-nav 遥控器移焦：从全局高亮元素里挑出当前分类胶囊再居中 */
+/** tv-nav 遥控器移焦：从全局高亮元素里挑出当前分类胶囊 / 左侧筛选胶囊，滚到可视区 */
 function onTvFocus() {
   const el = document.querySelector('.cat-chips .meow-tv-focus')
   // 遥控器用 auto：tv-nav 刚做过一次"最小必要横向滚动"，再用 smooth 会
   // 先跳一下再缓动；同一帧内直接居中，画面不会闪。
   if (el instanceof HTMLElement) centerChip(el, 'auto')
+  const railEl = document.querySelector('.filter-chips-row .meow-tv-focus')
+  if (railEl instanceof HTMLElement) centerFilterChip(railEl, 'auto')
 }
 
 function loadMore() {
@@ -857,7 +1267,7 @@ function loadMore() {
 function onScroll() {
   const remain =
     document.documentElement.scrollHeight - window.scrollY - window.innerHeight
-  if (remain < PRELOAD_PX) loadMore()
+  if (remain < preloadDistance()) loadMore()
 }
 
 onMounted(() => {
@@ -1088,6 +1498,149 @@ watch(
         {{ c.type_name }}
       </button>
     </div>
+    <!-- B 站分类下的筛选（分区/番剧/影视等）：横向胶囊行，放在分类胶囊下方；TV 方向键聚焦自动滚入可视区 -->
+    <div
+      v-if="filterGroups.length"
+      class="no-scrollbar -mx-6 mb-3 flex flex-col gap-1.5 overflow-x-auto px-6 max-sm:-mx-3 max-sm:mb-2 max-sm:px-3"
+      @focusin="onFilterFocus"
+    >
+      <div
+        v-for="g in filterGroups"
+        :key="g.key"
+        class="filter-chips-row flex w-max items-center gap-1.5"
+      >
+        <span class="shrink-0 text-[11px] text-ink-3">{{ g.name }}</span>
+        <button
+          v-for="(opt, oi) in g.value"
+          :key="opt.v"
+          type="button"
+          :aria-pressed="filterActive(g, oi, opt.v)"
+          class="shrink-0 rounded-full border px-2.5 py-1 text-xs transition"
+          :class="
+            filterActive(g, oi, opt.v)
+              ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+              : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
+          "
+          @click="pickFilter(g.key, opt.v)"
+        >
+          {{ opt.n }}
+        </button>
+      </div>
+    </div>
+    <!-- B 站推荐流：换一换（带 _fresh 刷新推荐） -->
+    <div
+      v-if="showBiliRecommendBar"
+      class="mb-3 flex items-center justify-between gap-2 rounded-lg border border-line bg-card/70 px-3 py-2 text-xs"
+    >
+      <span class="min-w-0 flex-1" :class="biliListErr ? 'text-rose-400' : 'text-ink-3'">
+        {{ biliListErr ? `换一批失败：${biliListErr}` : '根据你的兴趣推荐 · 可换一批' }}
+      </span>
+      <button
+        type="button"
+        class="shrink-0 rounded-md border border-line bg-field px-2.5 py-1 text-[11px] text-ink-2 transition hover:border-accent/50 hover:text-accent disabled:opacity-50"
+        :disabled="biliRefreshBusy"
+        @click="refreshBiliRecommend"
+      >
+        {{ biliRefreshBusy ? '换一批中…' : '换一换' }}
+      </button>
+    </div>
+    <!-- B 站历史/稍后再看管理：逐条移除在卡片右上角；支持多选、按 UP/时间筛选 -->
+    <div
+      v-if="isBiliManageList && !loading && !error && !showOfflineCard"
+      class="mb-3 space-y-2 rounded-lg border border-line bg-card/70 px-3 py-2 text-xs"
+    >
+      <div class="flex flex-wrap items-center gap-2">
+        <span v-if="biliListErr" class="min-w-0 flex-1 leading-snug text-rose-400">{{ biliListErr }}</span>
+        <span v-else-if="biliListMsg" class="min-w-0 flex-1 leading-snug text-accent">{{ biliListMsg }}</span>
+        <span v-else class="min-w-0 flex-1 text-ink-3">
+          {{
+            !list.length
+              ? `暂无${biliManageLabel}`
+              : biliFilterActive
+                ? `${biliManageLabel} · 筛选后 ${biliDisplayList.length} / ${list.length} 条`
+                : `${biliManageLabel} · 共 ${list.length} 条`
+          }}
+        </span>
+        <template v-if="list.length && !biliSelectMode">
+          <button
+            type="button"
+            class="shrink-0 rounded-md border border-line bg-field px-2.5 py-1 text-[11px] text-ink-2 transition hover:border-accent/50 hover:text-accent disabled:opacity-50"
+            :disabled="!!biliListBusy"
+            @click="toggleBiliSelectMode"
+          >
+            多选
+          </button>
+          <button
+            type="button"
+            class="shrink-0 rounded-md border border-line bg-field px-2.5 py-1 text-[11px] text-ink-2 transition hover:border-hot/50 hover:text-hot disabled:opacity-50"
+            :disabled="!!biliListBusy"
+            @click="askClearBiliList"
+          >
+            清空{{ activeTid === 'history' ? '历史记录' : '稍后再看' }}
+          </button>
+        </template>
+        <template v-else-if="list.length && biliSelectMode">
+          <button
+            type="button"
+            class="shrink-0 rounded-md border border-line bg-field px-2.5 py-1 text-[11px] text-ink-2 transition hover:border-accent/50 hover:text-accent"
+            @click="toggleBiliSelectAll"
+          >
+            {{ biliAllSelected ? '取消全选' : '全选' }}
+          </button>
+          <button
+            type="button"
+            class="shrink-0 rounded-md border border-hot/40 bg-hot/10 px-2.5 py-1 text-[11px] font-medium text-hot transition hover:bg-hot/20 disabled:opacity-50"
+            :disabled="!biliSelected.length || !!biliListBusy"
+            @click="removeSelectedBiliItems"
+          >
+            {{ biliListBusy === '__batch__' ? '删除中…' : `删除所选（${biliSelected.length}）` }}
+          </button>
+          <button
+            type="button"
+            class="shrink-0 rounded-md border border-line bg-field px-2.5 py-1 text-[11px] text-ink-2 transition hover:text-ink"
+            @click="toggleBiliSelectMode"
+          >
+            完成
+          </button>
+        </template>
+      </div>
+      <!-- 按 UP / 时间筛选（横向胶囊行，TV 可左右聚焦滚动） -->
+      <div v-if="list.length" class="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line/60 pt-2">
+        <div v-if="biliUpOptions.length" class="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto" data-tv-scroll>
+          <button
+            type="button"
+            class="shrink-0 rounded-full border px-2 py-0.5 text-[11px] transition"
+            :class="!biliUpFilter ? 'border-accent/50 bg-accent/15 font-medium text-accent' : 'border-line bg-field text-ink-2 hover:text-ink'"
+            @click="biliUpFilter = ''"
+          >
+            全部UP
+          </button>
+          <button
+            v-for="up in biliUpOptions"
+            :key="up"
+            type="button"
+            class="max-w-[9rem] shrink-0 truncate rounded-full border px-2 py-0.5 text-[11px] transition"
+            :class="biliUpFilter === up ? 'border-accent/50 bg-accent/15 font-medium text-accent' : 'border-line bg-field text-ink-2 hover:text-ink'"
+            :title="up"
+            @click="biliUpFilter = biliUpFilter === up ? '' : up"
+          >
+            {{ up }}
+          </button>
+        </div>
+        <div class="flex shrink-0 items-center gap-1 overflow-x-auto" data-tv-scroll>
+          <button
+            v-for="r in BILI_TIME_RANGES"
+            :key="r.v"
+            type="button"
+            class="shrink-0 rounded-full border px-2 py-0.5 text-[11px] transition"
+            :class="biliTimeRange === r.v ? 'border-accent/50 bg-accent/15 font-medium text-accent' : 'border-line bg-field text-ink-2 hover:text-ink'"
+            @click="biliTimeRange = r.v"
+          >
+            {{ r.n }}
+          </button>
+        </div>
+      </div>
+    </div>
     <!-- 加载骨架：和真实网格同列数，避免加载完从 24 格缩成 12 格跳一下 -->
     <template v-if="loading">
       <div class="poster-grid" :style="colsStyle(cols)">
@@ -1118,7 +1671,20 @@ watch(
           重新连接
         </button>
       </EmptyState>
-      <EmptyState v-else icon="📭" :title="error" hint="可以换个站点试试">
+      <EmptyState
+        v-else
+        icon="📭"
+        :title="error"
+        :hint="isBiliSite && /登录/.test(error) ? '登录后可查看历史、动态、收藏、追番、稍后再看' : '可以换个站点试试'"
+      >
+        <button
+          v-if="isBiliSite && /登录/.test(error)"
+          class="rounded-md bg-accent px-4 py-2.5 text-sm font-medium text-on-accent hover:bg-accent-dim"
+          data-tv-first
+          @click="openBiliAccountFromEmpty"
+        >
+          去登录 B 站
+        </button>
         <button class="rounded-md bg-card px-4 py-2.5 text-sm hover:bg-card-hover" @click="loadHome()">
           刷新
         </button>
@@ -1286,9 +1852,38 @@ watch(
         </button>
       </div>
 
+      <div v-if="isBiliManageList && list.length && !biliDisplayList.length" class="mb-4 rounded-lg border border-line bg-card/70 px-3 py-5 text-center text-xs text-ink-3">
+        当前筛选条件下没有{{ biliManageLabel }}，可切换 UP / 时间筛选
+      </div>
       <div class="poster-grid" :style="colsStyle(cols)">
-        <div v-for="(item, i) in list" :key="item.vod_id" class="fade-up">
-          <PosterCard :item="item" :site="site" :priority="i < 12" @open="remember" />
+        <div
+          v-for="(item, i) in biliDisplayList"
+          :key="item.vod_id"
+          class="fade-up relative"
+          :class="isBiliManageList && biliSelectMode && isBiliSelected(item) ? 'rounded-lg ring-2 ring-accent/70' : ''"
+        >
+          <PosterCard :item="item" :site="site" :priority="i < 12" :eager="isBiliSite || i >= eagerFrom" @open="onPosterOpen" />
+          <button
+            v-if="isBiliManageList && biliSelectMode"
+            type="button"
+            class="absolute left-1.5 top-1.5 z-10 grid h-6 w-6 place-items-center rounded-md border text-[12px] font-bold shadow transition"
+            :class="isBiliSelected(item) ? 'border-accent bg-accent text-on-accent' : 'border-white/60 bg-black/70 text-white'"
+            :aria-pressed="isBiliSelected(item)"
+            :title="isBiliSelected(item) ? '取消选择' : '选择'"
+            @click.stop="toggleBiliSelect(item)"
+          >
+            {{ isBiliSelected(item) ? '✓' : '' }}
+          </button>
+          <button
+            v-if="isBiliManageList && !biliSelectMode"
+            type="button"
+            class="absolute right-1.5 top-1.5 z-10 rounded-md bg-black/75 px-2 py-1 text-[11px] font-medium text-white shadow transition hover:bg-hot disabled:opacity-50"
+            :disabled="!!biliListBusy"
+            :title="`从${biliManageLabel}移除`"
+            @click.stop="removeBiliListItem(item)"
+          >
+            {{ biliListBusy === String(item.vod_id) ? '移除中…' : '移除' }}
+          </button>
         </div>
       </div>
 
@@ -1319,4 +1914,50 @@ watch(
       </template>
     </template>
   </div>
+
+  <!-- 清空 B 站历史 / 稍后再看确认弹层 -->
+  <div
+    v-if="biliClearConfirm"
+    data-tv-scope
+    data-tv-keep-open
+    class="fixed inset-0 z-[220] grid place-items-center bg-black/60 p-4"
+    @click.self="cancelBiliClear"
+  >
+    <div class="w-full max-w-sm rounded-xl border border-line bg-card p-4 text-ink shadow-2xl">
+      <h3 class="text-sm font-medium text-ink">
+        清空{{ biliClearConfirm === 'history' ? '历史记录' : '稍后再看' }}？
+      </h3>
+      <p class="mt-1.5 text-xs leading-relaxed text-ink-3">
+        此操作会同步清空 B 站账号里的全部{{ biliClearConfirm === 'history' ? '历史记录' : '稍后再看' }}，无法恢复。
+      </p>
+      <div class="mt-4 flex justify-end gap-2">
+        <button
+          type="button"
+          data-bili-clear-cancel
+          data-tv-first
+          class="rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+          @click="cancelBiliClear"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          class="rounded-md bg-hot px-3 py-1.5 text-xs font-medium text-white transition disabled:opacity-50"
+          :disabled="!!biliListBusy"
+          @click="confirmBiliClear"
+        >
+          {{ biliListBusy ? '清空中…' : '确认清空' }}
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- B 站源账号/登录/配置弹层（由第一个「配置」伪胶囊打开） -->
+  <BiliAccountDialog
+    v-if="biliAccountOpen"
+    :open="biliAccountOpen"
+    :site="site"
+    @changed="onBiliAccountChanged"
+    @close="biliAccountOpen = false"
+  />
 </template>

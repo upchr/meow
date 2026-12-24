@@ -14,6 +14,28 @@ import {
 } from '@/api'
 import { getReusableSearchSession } from '@/api/searchSession'
 import { startBatchCache } from '@/api/library'
+import {
+  addBiliLater,
+  coinBiliVideo,
+  deleteBiliComment,
+  favoriteBiliVideo,
+  fetchBiliAccount,
+  fetchBiliComments,
+  fetchBiliFavFolders,
+  fetchBiliInteractState,
+  fetchBiliRelated,
+  fetchBiliReplies,
+  fetchBiliSpaceVideos,
+  followBiliUser,
+  likeBiliComment,
+  likeBiliVideo,
+  postBiliComment,
+  reportBiliComment,
+  reportBiliVideo,
+  tripleBiliVideo,
+  type BiliFavFolder,
+  type BiliReply,
+} from '@/api/bili'
 import type { Candidate, SearchGroup, VodItem } from '@/api/types'
 import { isFavorite, toggleFavorite } from '@/stores/favorites'
 import {
@@ -35,6 +57,7 @@ import { isFnosAppWebView } from '@/compat/shell'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
 import { useAmbient } from '@/composables/useAmbient'
 import { useSiteName } from '@/composables/useSiteName'
+import { copyText, markBiliDisliked } from '@/utils/biliInteract'
 
 const route = useRoute()
 const router = useRouter()
@@ -113,6 +136,940 @@ const siteLabel = computed(() => {
   const s = store.sites.find((x) => x.key === site)
   return s?.name || ''
 })
+
+/** B 站源：详情页额外展示评论区（数据来自 bili-engine 的 comments 动作）。 */
+const isBiliSite = computed(() => {
+  const s = store.sites.find((x) => x.key === site)
+  const api = String(s?.api || '')
+  return api.startsWith('bili:') || api === 'builtin:bili'
+})
+const commentsRef = ref<BiliReply[]>([])
+const commentsTotal = ref(0)
+const commentsPage = ref(0)
+const commentsSort = ref(1)
+const commentsSortTouched = ref(false)
+const commentsLoading = ref(false)
+const commentsLoadingMore = ref(false)
+const commentsError = ref('')
+const commentsDisabled = ref(false)
+const commentsDisabledText = computed(() => {
+  const vid = String(item.value?.vod_id || '')
+  if (/^live:/i.test(vid)) return '直播暂不支持评论区'
+  if (/^dyn:/i.test(vid)) return '动态正文暂无评论区'
+  return '该视频已关闭评论区'
+})
+let commentsSeq = 0
+let commentsLoadedFor = ''
+const hasMoreComments = computed(
+  () => commentsRef.value.length < commentsTotal.value && commentsPage.value < 50,
+)
+
+interface ReplyExpandState {
+  expanded: boolean
+  list: BiliReply[]
+  page: number
+  total: number
+  loading: boolean
+  loadingMore: boolean
+  error: string
+}
+const repliesExtra = ref<Record<string, ReplyExpandState>>({})
+function replyState(rpid: string): ReplyExpandState | undefined {
+  return repliesExtra.value[rpid]
+}
+function isRepliesExpanded(c: BiliReply): boolean {
+  return !!repliesExtra.value[c.rpid]?.expanded
+}
+function hasMoreReplies(c: BiliReply): boolean {
+  const st = repliesExtra.value[c.rpid]
+  if (!st) return false
+  return st.list.length < Math.max(st.total, (c.replies?.length || 0)) && !st.loading && st.page < 50
+}
+function patchReplyState(rpid: string, patch: Partial<ReplyExpandState>): void {
+  const prev = repliesExtra.value[rpid] || {
+    expanded: false, list: [], page: 0, total: 0, loading: false, loadingMore: false, error: '',
+  }
+  repliesExtra.value = { ...repliesExtra.value, [rpid]: { ...prev, ...patch } }
+}
+async function loadReplies(c: BiliReply, page: number, append = false): Promise<void> {
+  if (!isBiliSite.value || !item.value?.vod_id) return
+  patchReplyState(c.rpid, append ? { loadingMore: true, error: '' } : { loading: true, error: '' })
+  try {
+    const r = await fetchBiliReplies(site, item.value.vod_id, c.rpid, page)
+    const prev = repliesExtra.value[c.rpid]
+    const got = r.replies || []
+    const base = prev?.list && append ? prev.list : []
+    const seen = new Set(base.map((x) => x.rpid))
+    const list = [...base, ...got.filter((x) => !seen.has(x.rpid))]
+    patchReplyState(c.rpid, {
+      list,
+      page: Number(r.page || page),
+      total: Math.max(Number(r.total || 0), Number(c.rcount || 0), list.length),
+      loading: false,
+      loadingMore: false,
+      error: '',
+    })
+  } catch (e) {
+    patchReplyState(c.rpid, {
+      loading: false,
+      loadingMore: false,
+      error: e instanceof Error ? e.message : String(e),
+    })
+  }
+}
+async function toggleReplies(c: BiliReply): Promise<void> {
+  const st = repliesExtra.value[c.rpid]
+  if (st?.expanded) {
+    patchReplyState(c.rpid, { expanded: false })
+    return
+  }
+  const had = !!st?.list?.length
+  patchReplyState(c.rpid, { expanded: true, total: Math.max(st?.total || 0, c.rcount || 0) })
+  if (!had) await loadReplies(c, 1, false)
+}
+
+async function loadComments(reset = false, useSavedSort = false): Promise<void> {
+  if (!isBiliSite.value || !item.value?.vod_id) return
+  const seq = ++commentsSeq
+  if (reset) {
+    commentsPage.value = 0
+    commentsRef.value = []
+    commentsTotal.value = 0
+    commentsError.value = ''
+    commentsDisabled.value = false
+    commentsLoading.value = true
+    repliesExtra.value = {}
+    replyTarget.value = null
+    commentActionErr.value = ''
+    commentActionMsg.value = ''
+    commentReportTarget.value = null
+    commentDeleteTarget.value = null
+  } else {
+    if (commentsLoading.value || commentsLoadingMore.value || !hasMoreComments.value) return
+    commentsLoadingMore.value = true
+  }
+  const page = reset ? 1 : commentsPage.value + 1
+  try {
+    const r = await fetchBiliComments(
+      site,
+      item.value.vod_id,
+      page,
+      useSavedSort ? undefined : commentsSort.value,
+    )
+    if (seq !== commentsSeq) return
+    if (r.disabled) commentsDisabled.value = true
+    if (r.sort !== undefined) commentsSort.value = Number(r.sort) === 0 ? 0 : 1
+    commentsPage.value = Number(r.page || page)
+    const got = r.replies || []
+    if (reset) {
+      commentsRef.value = got
+    } else {
+      const seen = new Set(commentsRef.value.map((x) => x.rpid))
+      commentsRef.value = [...commentsRef.value, ...got.filter((x) => !seen.has(x.rpid))]
+    }
+    let total = Number(r.total || 0)
+    if (!reset && !got.length) total = commentsRef.value.length
+    commentsTotal.value = Math.max(total, commentsRef.value.length)
+    commentsError.value = ''
+  } catch (e) {
+    if (seq === commentsSeq) commentsError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (seq === commentsSeq) {
+      commentsLoading.value = false
+      commentsLoadingMore.value = false
+    }
+  }
+}
+
+const relatedRef = ref<VodItem[]>([])
+const relatedLoading = ref(false)
+const relatedError = ref('')
+let relatedSeq = 0
+let relatedLoadedFor = ''
+async function maybeLoadBiliRelated(v: VodItem | null): Promise<void> {
+  if (!v || !isBiliSite.value) return
+  const vid = String(v.vod_id || '')
+  if (!/^(?:BV[0-9A-Za-z]+|av\d+)$/i.test(vid)) {
+    relatedRef.value = []
+    relatedLoading.value = false
+    relatedError.value = ''
+    return
+  }
+  const key = `${site}|${vid}`
+  if (relatedLoadedFor === key) return
+  relatedLoadedFor = key
+  const seq = ++relatedSeq
+  relatedLoading.value = true
+  relatedError.value = ''
+  try {
+    const r = await fetchBiliRelated(site, vid)
+    if (seq !== relatedSeq) return
+    relatedRef.value = r.list || []
+  } catch (e) {
+    if (seq !== relatedSeq) return
+    relatedRef.value = []
+    relatedError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (seq === relatedSeq) relatedLoading.value = false
+  }
+}
+function openRelated(it: VodItem): void {
+  void router.push({ name: 'detail', params: { site, id: it.vod_id } })
+}
+
+// ---------------------------------------------------------------- B 站互动 / UP 主投稿 / 发评论
+
+const biliUgcId = computed(() => {
+  const vid = String(item.value?.vod_id || '')
+  return /^(?:BV[0-9A-Za-z]+|av\d+)$/i.test(vid) ? vid : ''
+})
+const biliCommentId = computed(() => {
+  const vid = String(item.value?.vod_id || '')
+  return /^(?:BV[0-9A-Za-z]+|av\d+|ss\d+)$/i.test(vid) ? vid : ''
+})
+const biliMid = computed(() => String((item.value as (VodItem & { bili_mid?: string }) | null)?.bili_mid || ''))
+const biliLiked = ref(false)
+const biliCoined = ref(false)
+const biliFaved = ref(false)
+const biliFollowed = ref(false)
+const biliLikeCount = ref(0)
+const biliCoinCount = ref(0)
+const biliFavCount = ref(0)
+const biliShareCount = ref(0)
+const biliActBusy = ref('')
+const biliActMsg = ref('')
+const biliActErr = ref('')
+const biliMoreOpen = ref(false)
+const biliReportOpen = ref(false)
+const biliReportTid = ref(1)
+const biliReportDesc = ref('')
+const biliReportBusy = ref(false)
+const biliReportErr = ref('')
+const BILI_VIDEO_REPORT_REASONS = [
+  { tid: 2, name: '违法违禁' },
+  { tid: 3, name: '色情低俗' },
+  { tid: 5, name: '赌博诈骗' },
+  { tid: 6, name: '血腥暴力' },
+  { tid: 7, name: '人身攻击' },
+  { tid: 9, name: '引战' },
+  { tid: 10013, name: '不良封面/标题' },
+  { tid: 1, name: '其他' },
+] as const
+function formatBiliCount(n: number): string {
+  const v = Number(n) || 0
+  if (v >= 100000000) return (v / 100000000).toFixed(1).replace(/\.0$/, '') + '亿'
+  if (v >= 10000) return (v / 10000).toFixed(1).replace(/\.0$/, '') + '万'
+  return String(v)
+}
+const biliFollowName = computed(() => String(item.value?.vod_actor || item.value?.vod_director || 'UP 主'))
+const biliUpName = computed(() => String(item.value?.vod_actor || '').trim())
+const biliFace = computed(() => String(item.value?.bili_face || '').trim())
+const biliFaceFailed = ref(false)
+const biliMyMid = ref('')
+let biliAccountLoadedFor = ''
+async function ensureBiliMyMid(): Promise<void> {
+  if (!isBiliSite.value || biliAccountLoadedFor === site) return
+  biliAccountLoadedFor = site
+  try {
+    const st = await fetchBiliAccount(site)
+    biliMyMid.value = st.loggedIn ? String(st.mid || '') : ''
+  } catch (_) {
+    biliMyMid.value = ''
+  }
+}
+function isMyBiliComment(node: BiliReply): boolean {
+  return !!biliMyMid.value && String(node.mid || '') === biliMyMid.value
+}
+
+function resetBiliInteract(): void {
+  biliLiked.value = false
+  biliCoined.value = false
+  biliFaved.value = false
+  biliFollowed.value = false
+  const cur = item.value as (VodItem & { bili_like?: number; bili_coin?: number; bili_fav?: number; bili_share?: number }) | null
+  biliLikeCount.value = Number(cur?.bili_like) || 0
+  biliCoinCount.value = Number(cur?.bili_coin) || 0
+  biliFavCount.value = Number(cur?.bili_fav) || 0
+  biliShareCount.value = Number(cur?.bili_share) || 0
+  biliMoreOpen.value = false
+  biliReportOpen.value = false
+  biliReportDesc.value = ''
+  biliReportErr.value = ''
+  biliFaceFailed.value = false
+  biliActBusy.value = ''
+  biliActMsg.value = ''
+  biliActErr.value = ''
+  commentDraft.value = ''
+  commentPostMsg.value = ''
+  commentPostErr.value = ''
+  commentActionMsg.value = ''
+  commentActionErr.value = ''
+  commentReportTarget.value = null
+  commentDeleteTarget.value = null
+  onlyUpComments.value = false
+  onlyPicComments.value = false
+  collapsedComments.value = {}
+  favPickerOpen.value = false
+  replyTarget.value = null
+  replyDraft.value = ''
+  replyPosting.value = false
+  replyPostMsg.value = ''
+  replyPostErr.value = ''
+  commentLikeBusy.value = {}
+}
+
+async function doBiliAct(kind: string, fn: () => Promise<string>): Promise<void> {
+  if (biliActBusy.value) return
+  biliActBusy.value = kind
+  biliActErr.value = ''
+  biliActMsg.value = ''
+  try {
+    biliActMsg.value = await fn()
+  } catch (e) {
+    biliActErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    biliActBusy.value = ''
+  }
+}
+
+async function loadBiliInteractState(v: VodItem | null): Promise<void> {
+  const raw = String(v?.vod_id || '')
+  if (!/^(?:BV[0-9A-Za-z]+|av\d+)$/i.test(raw)) return
+  try {
+    const st = await fetchBiliInteractState(site, raw)
+    if (String(item.value?.vod_id || '') !== raw) return
+    biliLiked.value = !!st.liked
+    biliCoined.value = !!st.coined
+    biliFaved.value = !!st.favorited
+  } catch {
+    /* 状态探测失败时保持未激活，不影响手动操作 */
+  }
+}
+
+function onBiliLike(): void {
+  const id = biliUgcId.value
+  if (!id) return
+  void doBiliAct('like', async () => {
+    const next = !biliLiked.value
+    await likeBiliVideo(site, id, next ? 1 : 2)
+    if (next !== biliLiked.value) biliLikeCount.value = Math.max(0, biliLikeCount.value + (next ? 1 : -1))
+    biliLiked.value = next
+    return next ? '已点赞' : '已取消点赞'
+  })
+}
+function onBiliCoin(): void {
+  const id = biliUgcId.value
+  if (!id) return
+  void doBiliAct('coin', async () => {
+    if (biliCoined.value) return '本次已投过币'
+    await coinBiliVideo(site, id, 1, false)
+    if (!biliCoined.value) biliCoinCount.value += 1
+    biliCoined.value = true
+    return '已投 1 枚硬币'
+  })
+}
+function onBiliFavorite(): void {
+  const id = biliUgcId.value
+  if (!id || biliActBusy.value) return
+  openBiliFavPicker()
+}
+function onBiliTriple(): void {
+  const id = biliUgcId.value
+  if (!id) return
+  void doBiliAct('triple', async () => {
+    await tripleBiliVideo(site, id)
+    if (!biliLiked.value) biliLikeCount.value += 1
+    if (!biliCoined.value) biliCoinCount.value += 1
+    if (!biliFaved.value) biliFavCount.value += 1
+    biliLiked.value = true
+    biliCoined.value = true
+    biliFaved.value = true
+    return '已一键三连（点赞 + 投币 + 收藏）'
+  })
+}
+function biliVideoUrl(): string {
+  const raw = biliUgcId.value
+  if (!raw) return ''
+  return `https://www.bilibili.com/video/${raw}`
+}
+async function onBiliCopyLink(): Promise<void> {
+  const url = biliVideoUrl()
+  if (!url) return
+  const ok = await copyText(url)
+  biliMoreOpen.value = false
+  biliActErr.value = ''
+  biliActMsg.value = ok ? '已复制视频链接' : '复制失败，请手动打开链接：' + url
+}
+async function onBiliShare(): Promise<void> {
+  const url = biliVideoUrl()
+  if (!url) return
+  const data = { title: String(item.value?.vod_name || 'B 站视频'), text: String(item.value?.vod_name || ''), url }
+  const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> }
+  biliMoreOpen.value = false
+  if (nav.share) {
+    try {
+      await nav.share(data)
+      biliShareCount.value += 1
+      biliActErr.value = ''
+      biliActMsg.value = '已分享'
+      return
+    } catch {
+      /* 用户取消或端上不支持时回退复制 */
+    }
+  }
+  const ok = await copyText(url)
+  biliActErr.value = ''
+  biliActMsg.value = ok ? '已复制分享链接' : '分享失败，请手动打开链接：' + url
+}
+function onBiliDislike(): void {
+  const id = biliUgcId.value
+  if (!id) return
+  markBiliDisliked(id)
+  biliMoreOpen.value = false
+  biliActErr.value = ''
+  biliActMsg.value = '已标记不感兴趣，该视频会从推荐流中隐藏'
+}
+function openBiliReport(): void {
+  biliMoreOpen.value = false
+  biliReportErr.value = ''
+  biliReportTid.value = 1
+  biliReportDesc.value = ''
+  biliReportOpen.value = true
+}
+function closeBiliReport(): void {
+  biliReportOpen.value = false
+  biliReportErr.value = ''
+}
+async function submitBiliVideoReport(): Promise<void> {
+  const id = biliUgcId.value
+  if (!id || biliReportBusy.value) return
+  biliReportBusy.value = true
+  biliReportErr.value = ''
+  try {
+    await reportBiliVideo(site, id, biliReportTid.value, biliReportDesc.value)
+    biliReportOpen.value = false
+    biliActErr.value = ''
+    biliActMsg.value = '已提交视频举报，感谢反馈'
+  } catch (e) {
+    biliReportErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    biliReportBusy.value = false
+  }
+}
+function onBiliLater(): void {
+  const id = biliUgcId.value
+  if (!id) return
+  void doBiliAct('later', async () => {
+    await addBiliLater(site, { id, bvid: id })
+    return '已加入稍后再看（可在首页「稍后再看」中管理）'
+  })
+}
+function onBiliFollow(): void {
+  const mid = biliMid.value
+  if (!mid) return
+  void doBiliAct('follow', async () => {
+    const next = !biliFollowed.value
+    await followBiliUser(site, mid, next ? 1 : 2)
+    biliFollowed.value = next
+    return next ? `已关注 ${biliFollowName.value}` : `已取消关注 ${biliFollowName.value}`
+  })
+}
+
+const commentDraft = ref('')
+const commentPosting = ref(false)
+const commentPostMsg = ref('')
+const commentPostErr = ref('')
+
+interface BiliReplyTarget {
+  root: string
+  parent: string
+  uname: string
+}
+const replyTarget = ref<BiliReplyTarget | null>(null)
+const replyReturnKey = ref('')
+const replyDraft = ref('')
+const replyPosting = ref(false)
+const replyPostMsg = ref('')
+const replyPostErr = ref('')
+const commentLikeBusy = ref<Record<string, boolean>>({})
+const commentActionErr = ref('')
+const commentActionMsg = ref('')
+const onlyUpComments = ref(false)
+const onlyPicComments = ref(false)
+const collapsedComments = ref<Record<string, boolean>>({})
+const visibleComments = computed(() => {
+  let cur = commentsRef.value
+  if (onlyUpComments.value) cur = cur.filter((c) => !!c.isUp)
+  if (onlyPicComments.value) cur = cur.filter((c) => !!(c.pictures && c.pictures.length))
+  return cur
+})
+const COMMENT_QUICK_EMOJIS = ['😀', '😂', '🤣', '😍', '🤔', '👍', '❤️', '🎉', '666']
+const commentMentionNames = computed(() => {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const push = (name: string) => {
+    const n = String(name || '').trim()
+    if (!n || seen.has(n)) return
+    seen.add(n)
+    out.push(n)
+  }
+  if (biliUpName.value) push(biliUpName.value)
+  for (const c of commentsRef.value) push(c.uname)
+  return out.slice(0, 6)
+})
+function insertCommentDraft(text: string, withSpace = false): void {
+  const cur = commentDraft.value || ''
+  const sep = withSpace && cur && !/\s$/.test(cur) ? ' ' : ''
+  commentDraft.value = (cur + sep + text).slice(0, 1000)
+}
+const LONG_COMMENT_CHARS = 180
+function isLongBiliComment(c: BiliReply): boolean {
+  return String(c.message || '').length > LONG_COMMENT_CHARS
+}
+function isBiliCommentCollapsed(c: BiliReply): boolean {
+  if (!isLongBiliComment(c)) return false
+  return collapsedComments.value[c.rpid] !== false
+}
+function toggleBiliCommentFold(c: BiliReply): void {
+  const cur = collapsedComments.value[c.rpid] !== false
+  collapsedComments.value = { ...collapsedComments.value, [c.rpid]: !cur }
+}
+
+interface BiliCommentReportTarget {
+  rpid: string
+  uname: string
+  message: string
+  isReply: boolean
+  root?: string
+}
+const commentReportTarget = ref<BiliCommentReportTarget | null>(null)
+const commentReportBusy = ref(false)
+const commentReportErr = ref('')
+const BILI_COMMENT_REPORT_REASONS = [
+  { value: 4, label: '引战' },
+  { value: 1, label: '垃圾广告' },
+  { value: 3, label: '刷屏' },
+  { value: 5, label: '剧透' },
+  { value: 7, label: '人身攻击' },
+  { value: 2, label: '色情低俗' },
+  { value: 9, label: '违法违规' },
+  { value: 8, label: '内容不相关' },
+  { value: 10, label: '低俗' },
+  { value: 11, label: '非法网站' },
+  { value: 0, label: '其他' },
+] as const
+function openCommentReport(c: BiliReply, target?: BiliReply): void {
+  const node = target || c
+  const rpid = String(node.rpid || '')
+  if (!rpid) return
+  commentReportErr.value = ''
+  commentActionErr.value = ''
+  commentActionMsg.value = ''
+  commentReportTarget.value = {
+    rpid,
+    uname: String(node.uname || '匿名用户'),
+    message: String(node.message || '').slice(0, 120),
+    isReply: !!target,
+    root: String(c.rpid || ''),
+  }
+  focusTvSelector('[data-bili-report-first]', 120)
+}
+function closeCommentReport(): void {
+  commentReportTarget.value = null
+  commentReportErr.value = ''
+}
+async function submitCommentReport(reason: number): Promise<void> {
+  const id = biliCommentId.value
+  const t = commentReportTarget.value
+  if (!id || !t || commentReportBusy.value) return
+  commentReportBusy.value = true
+  commentReportErr.value = ''
+  try {
+    await reportBiliComment(site, id, t.rpid, reason)
+    closeCommentReport()
+    commentActionMsg.value = '已提交举报，感谢反馈'
+  } catch (e) {
+    commentReportErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    commentReportBusy.value = false
+  }
+}
+
+interface BiliCommentDeleteTarget {
+  rpid: string
+  uname: string
+  message: string
+  isReply: boolean
+  root?: string
+}
+const commentDeleteTarget = ref<BiliCommentDeleteTarget | null>(null)
+const commentDeleteBusy = ref(false)
+const commentDeleteErr = ref('')
+function openCommentDelete(c: BiliReply, target?: BiliReply): void {
+  const node = target || c
+  const rpid = String(node.rpid || '')
+  if (!rpid) return
+  commentDeleteErr.value = ''
+  commentActionErr.value = ''
+  commentActionMsg.value = ''
+  commentDeleteTarget.value = {
+    rpid,
+    uname: String(node.uname || '匿名用户'),
+    message: String(node.message || '').slice(0, 120),
+    isReply: !!target,
+    root: String(c.rpid || ''),
+  }
+  focusTvSelector('[data-bili-delete-cancel]', 120)
+}
+function closeCommentDelete(): void {
+  commentDeleteTarget.value = null
+  commentDeleteErr.value = ''
+}
+async function confirmCommentDelete(): Promise<void> {
+  const id = biliCommentId.value
+  const t = commentDeleteTarget.value
+  if (!id || !t || commentDeleteBusy.value) return
+  commentDeleteBusy.value = true
+  commentDeleteErr.value = ''
+  try {
+    await deleteBiliComment(site, id, t.rpid)
+    if (t.isReply) {
+      const root = String(t.root || '')
+      const state = repliesExtra.value[root]
+      if (state) {
+        const list = state.list.filter((x) => String(x.rpid) !== t.rpid)
+        patchReplyState(root, { list, total: Math.max(0, Number(state.total || 0) - 1) })
+      }
+      const parent = commentsRef.value.find((c) => String(c.rpid) === root)
+      if (parent) {
+        parent.replies = (parent.replies || []).filter((x) => String(x.rpid) !== t.rpid)
+        parent.rcount = Math.max(0, (Number(parent.rcount) || 0) - 1)
+      }
+      if (replyTarget.value && replyTarget.value.parent === t.rpid) cancelBiliReply()
+    } else {
+      commentsRef.value = commentsRef.value.filter((c) => String(c.rpid) !== t.rpid)
+      commentsTotal.value = Math.max(0, commentsTotal.value - 1)
+      if (replyTarget.value && replyTarget.value.root === t.rpid) cancelBiliReply()
+    }
+    closeCommentDelete()
+    commentActionMsg.value = '评论已删除'
+  } catch (e) {
+    commentDeleteErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    commentDeleteBusy.value = false
+  }
+}
+
+// 收藏到指定收藏夹（B站收藏按钮打开弹层）
+const favPickerOpen = ref(false)
+const favPickerLoading = ref(false)
+const favPickerError = ref('')
+const favPickerList = ref<BiliFavFolder[]>([])
+const favPickerBusyId = ref('')
+const favPickerUnfavBusy = ref(false)
+async function openBiliFavPicker(): Promise<void> {
+  favPickerOpen.value = true
+  favPickerError.value = ''
+  favPickerList.value = []
+  favPickerLoading.value = true
+  try {
+    const r = await fetchBiliFavFolders(site)
+    if (!r.loggedIn) {
+      favPickerError.value = r.msg || '请先登录 B 站账号'
+      return
+    }
+    favPickerList.value = r.list || []
+    if (!r.list?.length) favPickerError.value = '还没有收藏夹，请先在 B 站创建收藏夹'
+    else focusTvSelector('[data-bili-fav-folder]', 120)
+  } catch (e) {
+    favPickerError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    favPickerLoading.value = false
+  }
+}
+function closeBiliFavPicker(): void {
+  favPickerOpen.value = false
+  favPickerError.value = ''
+  focusTvSelector('[data-bili-fav-btn]', 160)
+}
+async function pickBiliFavFolder(folder: BiliFavFolder): Promise<void> {
+  const id = biliUgcId.value
+  if (!id || favPickerBusyId.value || favPickerUnfavBusy.value) return
+  favPickerBusyId.value = folder.id
+  favPickerError.value = ''
+  try {
+    await favoriteBiliVideo(site, id, 'add', folder.id)
+    if (!biliFaved.value) biliFavCount.value += 1
+    biliFaved.value = true
+    biliActErr.value = ''
+    biliActMsg.value = `已收藏到「${folder.title || '收藏夹'}」`
+    favPickerOpen.value = false
+    focusTvSelector('[data-bili-fav-btn]', 160)
+  } catch (e) {
+    favPickerError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    favPickerBusyId.value = ''
+  }
+}
+async function unfavoriteFromPicker(): Promise<void> {
+  const id = biliUgcId.value
+  if (!id || favPickerUnfavBusy.value || favPickerBusyId.value) return
+  favPickerUnfavBusy.value = true
+  favPickerError.value = ''
+  try {
+    await favoriteBiliVideo(site, id, 'del')
+    if (biliFaved.value) biliFavCount.value = Math.max(0, biliFavCount.value - 1)
+    biliFaved.value = false
+    biliActErr.value = ''
+    biliActMsg.value = '已取消 B 站收藏'
+    favPickerOpen.value = false
+    focusTvSelector('[data-bili-fav-btn]', 160)
+  } catch (e) {
+    favPickerError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    favPickerUnfavBusy.value = false
+  }
+}
+
+function goBiliSpace(): void {
+  const mid = biliMid.value
+  if (!mid) return
+  void router.push({ name: 'bili-space', params: { mid }, query: { site } })
+}
+
+function openBiliReply(c: BiliReply, target?: BiliReply): void {
+  const root = String(c.rpid || '')
+  if (!root) return
+  const parent = String(target?.rpid || root)
+  replyReturnKey.value = parent
+  replyTarget.value = {
+    root,
+    parent,
+    uname: String(target?.uname || c.uname || '匿名用户'),
+  }
+  replyDraft.value = ''
+  replyPostErr.value = ''
+  replyPostMsg.value = ''
+  commentActionErr.value = ''
+  // 输入区挂 data-tv-scope + textarea 挂 data-tv-first：
+  // 追加到评论列表后 tv-nav 的 observer 会重算焦点，仅手动 highlight 会被抢回。
+  focusTvSelector('[data-bili-reply-input]')
+}
+
+function focusTvSelector(selector: string, delay = 0): void {
+  const apply = () => {
+    const el = document.querySelector<HTMLElement>(selector)
+    if (!el) return
+    // 注意：不要在 TV 上调用 el.focus()。壳会通过 focusin 判定“输入框正在编辑”，
+    // 把方向键/OK 全部交给 WebView，导致 OK 不再走 tv-nav 的 data-tv-native-input
+    // 原生输入框分支，也没法用方向键离开输入框。只需高亮 + data-tv-first。
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(el, true)
+    else el.focus()
+  }
+  if (delay > 0) {
+    setTimeout(apply, delay)
+    return
+  }
+  void nextTick(apply)
+}
+
+function cancelBiliReply(): void {
+  const key = replyReturnKey.value
+  replyTarget.value = null
+  replyDraft.value = ''
+  replyPostErr.value = ''
+  replyPostMsg.value = ''
+  // 回复区内联在评论列表里，关闭后 tv-nav 会先按 scopeReturnEl 把焦点
+  // 还到页面初始焦点（例如「立即播放」），这里延迟一拍把焦点钉回回复按钮。
+  if (key) focusTvSelector(`[data-bili-reply-target="${key}"]`, 80)
+  replyReturnKey.value = ''
+}
+
+function onBiliReplyEscape(e: KeyboardEvent): void {
+  if (e.key !== 'Escape') return
+  if (biliReportOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeBiliReport()
+    return
+  }
+  if (biliMoreOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    biliMoreOpen.value = false
+    return
+  }
+  if (commentReportTarget.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeCommentReport()
+    return
+  }
+  if (commentDeleteTarget.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeCommentDelete()
+    return
+  }
+  if (favPickerOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeBiliFavPicker()
+    return
+  }
+  if (!replyTarget.value) return
+  e.preventDefault()
+  e.stopPropagation()
+  cancelBiliReply()
+}
+onMounted(() => document.addEventListener('keydown', onBiliReplyEscape, true))
+onBeforeUnmount(() => document.removeEventListener('keydown', onBiliReplyEscape, true))
+
+function isBiliReplyTarget(root: string, parent: string): boolean {
+  return !!replyTarget.value && replyTarget.value.root === root && replyTarget.value.parent === parent
+}
+
+async function submitBiliReply(c: BiliReply): Promise<void> {
+  const id = biliCommentId.value
+  const t = replyTarget.value
+  const msg = replyDraft.value.trim()
+  if (!id || !t || !msg || replyPosting.value) return
+  replyPosting.value = true
+  replyPostErr.value = ''
+  replyPostMsg.value = ''
+  commentActionErr.value = ''
+  commentActionMsg.value = ''
+  try {
+    await postBiliComment(site, id, msg, { root: t.root, parent: t.parent })
+    replyDraft.value = ''
+    replyPostMsg.value = '回复已发布'
+    c.rcount = (Number(c.rcount) || 0) + 1
+    patchReplyState(c.rpid, { expanded: true, total: Math.max(Number(repliesExtra.value[c.rpid]?.total) || 0, c.rcount) })
+    await loadReplies(c, 1, false)
+  } catch (e) {
+    replyPostErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    replyPosting.value = false
+  }
+}
+
+async function toggleBiliCommentLike(c: BiliReply, target?: BiliReply): Promise<void> {
+  const id = biliCommentId.value
+  const node = target || c
+  const rpid = String(node.rpid || '')
+  if (!id || !rpid || commentLikeBusy.value[rpid]) return
+  const prev = !!node.liked
+  const next = !prev
+  commentLikeBusy.value = { ...commentLikeBusy.value, [rpid]: true }
+  commentActionErr.value = ''
+  commentActionMsg.value = ''
+  try {
+    const r = await likeBiliComment(site, id, rpid, next ? 1 : 0)
+    const liked = !!r.liked
+    node.liked = liked
+    if (liked !== prev) node.like = Math.max(0, (Number(node.like) || 0) + (liked ? 1 : -1))
+  } catch (e) {
+    commentActionErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    delete commentLikeBusy.value[rpid]
+    commentLikeBusy.value = { ...commentLikeBusy.value }
+  }
+}
+
+function biliReplyTargetName(c: BiliReply, r: BiliReply): string {
+  const root = String(c.rpid || '')
+  if (!r.parent || String(r.parent) === root || r.parent === '0') return ''
+  const st = repliesExtra.value[root]
+  const list = st?.list?.length ? st.list : (c.replies || [])
+  const parent = list.find((x) => String(x.rpid) === String(r.parent))
+  return parent?.uname || ''
+}
+
+async function submitBiliComment(): Promise<void> {
+  const id = biliCommentId.value
+  const msg = commentDraft.value.trim()
+  if (!id || !msg || commentPosting.value) return
+  commentPosting.value = true
+  commentPostErr.value = ''
+  commentPostMsg.value = ''
+  try {
+    await postBiliComment(site, id, msg)
+    commentDraft.value = ''
+    commentPostMsg.value = '评论已发布'
+    await loadComments(true, false)
+  } catch (e) {
+    commentPostErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    commentPosting.value = false
+  }
+}
+
+const spaceRef = ref<VodItem[]>([])
+const spaceLoading = ref(false)
+const spaceError = ref('')
+let spaceSeq = 0
+let spaceLoadedFor = ''
+async function maybeLoadBiliSpace(v: VodItem | null): Promise<void> {
+  if (!v || !isBiliSite.value) return
+  const mid = String((v as VodItem & { bili_mid?: string }).bili_mid || '')
+  if (!mid || !/^(?:BV[0-9A-Za-z]+|av\d+)$/i.test(String(v.vod_id || ''))) {
+    spaceRef.value = []
+    spaceLoading.value = false
+    spaceError.value = ''
+    return
+  }
+  const key = `${site}|${mid}`
+  if (spaceLoadedFor === key) return
+  spaceLoadedFor = key
+  const seq = ++spaceSeq
+  spaceLoading.value = true
+  spaceError.value = ''
+  try {
+    const r = await fetchBiliSpaceVideos(site, mid, 1)
+    if (seq !== spaceSeq) return
+    // 排除当前播放的这条，避免「UP主更多视频」第一张就是自己
+    const cur = String(v.vod_id || '')
+    spaceRef.value = (r.list || []).filter((x) => String(x.vod_id || '') !== cur)
+  } catch (e) {
+    if (seq !== spaceSeq) return
+    spaceRef.value = []
+    spaceError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (seq === spaceSeq) spaceLoading.value = false
+  }
+}
+function maybeLoadBiliComments(v: VodItem | null): void {
+  if (!v || !isBiliSite.value) return
+  // 直播动态没有 B 站视频评论区（动态正文也没有评论接口对象）
+  if (/^(?:dyn|live):/i.test(String(v.vod_id || ''))) {
+    commentsRef.value = []
+    commentsTotal.value = 0
+    commentsDisabled.value = true
+    commentsError.value = ''
+    relatedRef.value = []
+    spaceRef.value = []
+    return
+  }
+  resetBiliInteract()
+  void ensureBiliMyMid()
+  void loadBiliInteractState(v)
+  void maybeLoadBiliRelated(v)
+  void maybeLoadBiliSpace(v)
+  const key = `${site}|${v.vod_id || id}`
+  if (commentsLoadedFor === key) return
+  commentsLoadedFor = key
+  commentsSortTouched.value = false
+  void loadComments(true, true)
+}
+
+function changeCommentsSort(v: number): void {
+  if (commentsSortTouched.value && commentsSort.value === v && !commentsLoading.value) return
+  commentsSortTouched.value = true
+  commentsSort.value = v
+  commentsLoadedFor = `${site}|${item.value?.vod_id || id}`
+  void loadComments(true, false)
+}
 
 /**
  * 详情 500 时一键看日志（issue #18）。
@@ -209,6 +1166,7 @@ function restoreDetail(): boolean {
   // 本地状态（收藏/新集数）在恢复时立刻对齐，不等后台刷新
   syncFavorite()
   computeNewEpisodes(d.v)
+  maybeLoadBiliComments(d.v)
   return true
 }
 
@@ -260,6 +1218,7 @@ async function load(silent = false) {
     // 后端 cleanName() 仍是第二道防线（旧历史数据）。
     if (v.vod_name) v.vod_name = pickVodName(v.vod_name)
     item.value = v
+    maybeLoadBiliComments(v)
     lines.value = parsePlayLines(v.vod_play_from || '', v.vod_play_url || '')
     // 记住这次详情：返回详情页先渲染，再静默刷新（见 restoreDetail）
     cacheSet(detailKey(site, id), { v, lines: lines.value })
@@ -1002,6 +1961,7 @@ onBeforeUnmount(() => {
   otherScanning.value = false
   otherTaskId = ''
   otherOwnsTask = false
+  commentsSeq++
   if (owns && taskId) void cancelSearch(taskId)
 })
 </script>
@@ -1155,7 +2115,7 @@ onBeforeUnmount(() => {
               </svg>
               {{ item.vod_score }}
             </span>
-            <span v-if="item.vod_year">{{ item.vod_year }}</span>
+            <span v-if="item.vod_pubdate || item.vod_year">{{ item.vod_pubdate || item.vod_year }}</span>
             <span v-if="item.vod_area">{{ item.vod_area }}</span>
             <!-- 类型/片长/语言（2026-11-30）：只有豆瓣源能拿到；
                  其他源没有这些字段，整行自动少几项，不会出现空占位 -->
@@ -1175,16 +2135,38 @@ onBeforeUnmount(() => {
             </span>
           </div>
 
-          <div v-if="item.vod_director" class="mt-2 text-sm text-ink-3 max-sm:mt-1.5 max-sm:text-[13px]">
+          <div v-if="item.vod_director && !biliUgcId" class="mt-2 text-sm text-ink-3 max-sm:mt-1.5 max-sm:text-[13px]">
             导演：<span class="text-ink-2">{{ cleanLine(item.vod_director) }}</span>
           </div>
           <!-- 演职员：保持文本（frodo 的 movie 接口不回 actor.avatar，
                头卡会是一排空圈；等有头像来源再改回卡片形态） -->
           <div
-            v-if="item.vod_actor"
+            v-if="item.vod_actor && !biliUgcId"
             class="mt-1 line-clamp-2 text-sm text-ink-3 max-sm:text-[13px]"
           >
             主演：<span class="text-ink-2">{{ cleanLine(item.vod_actor) }}</span>
+          </div>
+          <!-- B 站 UGC：导演/主演其实是 UP 主本人，重复两行没意义；改成头像 + 名称一行 -->
+          <div
+            v-if="biliUgcId && (biliUpName || biliFace)"
+            class="mt-2 flex items-center gap-2 text-sm text-ink-3 max-sm:mt-1.5 max-sm:text-[13px]"
+          >
+            <img
+              v-if="biliFace && !biliFaceFailed"
+              :src="proxyImage(biliFace)"
+              alt=""
+              class="h-7 w-7 shrink-0 rounded-full bg-card object-cover"
+              decoding="async"
+              referrerpolicy="no-referrer"
+              @error="biliFaceFailed = true"
+            />
+            <span
+              v-else
+              class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent/20 text-xs font-medium text-accent"
+            >{{ (biliUpName || 'U').slice(0, 1) }}</span>
+            <span class="min-w-0 truncate">
+              UP主：<span class="text-ink-2">{{ cleanLine(biliUpName || '未知') }}</span>
+            </span>
           </div>
 
           <template v-if="descText">
@@ -1485,6 +2467,971 @@ onBeforeUnmount(() => {
         </div>
       </div><!-- /右栏 -->
       </div><!-- /两栏容器 -->
+
+      <!-- B 站源评论区：按需懒加载，支持最热/最新切换与加载更多 -->
+      <section
+        v-if="isBiliSite && item"
+        class="mt-5 rounded-xl border border-line bg-card/70 p-4 max-sm:px-3"
+      >
+        <!-- B 站互动：图标+文字分块（对齐 PiliPlus/newBV 的互动栏）；写操作需要登录 -->
+        <div
+          v-if="biliUgcId || biliMid"
+          class="mb-3 border-b border-line pb-3"
+          data-tv-section="bili-actions"
+        >
+          <div
+            v-if="biliUgcId"
+            class="grid grid-cols-3 gap-1.5 rounded-xl border border-line bg-field/45 p-1.5 sm:grid-cols-6"
+          >
+            <button
+              type="button"
+              class="flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs transition disabled:opacity-50"
+              :class="
+                biliLiked
+                  ? 'bg-[#fb7299]/15 font-medium text-[#fb7299]'
+                  : 'text-ink-2 hover:bg-card-hover hover:text-ink'
+              "
+              :disabled="!!biliActBusy"
+              :aria-pressed="biliLiked"
+              :title="biliLiked ? '取消点赞' : '点赞'"
+              @click="onBiliLike"
+            >
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 10v10H4a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3Z" :fill="biliLiked ? 'currentColor' : 'none'" />
+                <path d="M7 10.5 10.8 4a1.6 1.6 0 0 1 2.9 1.2L13 10h4.7a2 2 0 0 1 2 2.4l-1.2 6.2a2 2 0 0 1-2 1.4H7" :fill="biliLiked ? 'currentColor' : 'none'" />
+              </svg>
+              <span class="flex min-w-0 items-center gap-1">
+                <span class="truncate">{{ biliLiked ? '已点赞' : '点赞' }}</span>
+                <span v-if="biliLikeCount" class="text-[10px] opacity-70">{{ formatBiliCount(biliLikeCount) }}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs transition disabled:opacity-50"
+              :class="
+                biliCoined
+                  ? 'bg-[#fb7299]/15 font-medium text-[#fb7299]'
+                  : 'text-ink-2 hover:bg-card-hover hover:text-ink'
+              "
+              :disabled="!!biliActBusy || biliCoined"
+              :aria-pressed="biliCoined"
+              :title="biliCoined ? '已投币' : '投币'"
+              @click="onBiliCoin"
+            >
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="8.5" :fill="biliCoined ? 'currentColor' : 'none'" />
+                <path d="M9 8.5h6M9 11.5h6M12 8.5v7.5" :stroke="biliCoined ? 'white' : 'currentColor'" />
+              </svg>
+              <span class="flex min-w-0 items-center gap-1">
+                <span class="truncate">{{ biliCoined ? '已投币' : '投币' }}</span>
+                <span v-if="biliCoinCount" class="text-[10px] opacity-70">{{ formatBiliCount(biliCoinCount) }}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs transition disabled:opacity-50"
+              :class="
+                biliLiked && biliCoined && biliFaved
+                  ? 'bg-[#fb7299]/15 font-medium text-[#fb7299]'
+                  : 'text-ink-2 hover:bg-card-hover hover:text-ink'
+              "
+              :disabled="!!biliActBusy || (biliLiked && biliCoined && biliFaved)"
+              :aria-pressed="biliLiked && biliCoined && biliFaved"
+              title="一键三连（点赞 + 投币 + 收藏）"
+              @click="onBiliTriple"
+            >
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13 2.5 5.5 13H11l-1 8.5L18 11h-5.5l.5-8.5Z" :fill="biliLiked && biliCoined && biliFaved ? 'currentColor' : 'none'" />
+              </svg>
+              <span class="truncate">{{ biliActBusy === 'triple' ? '三连中…' : biliLiked && biliCoined && biliFaved ? '已三连' : '一键三连' }}</span>
+            </button>
+            <button
+              v-if="biliUgcId"
+              type="button"
+              data-bili-fav-btn
+              class="flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs transition disabled:opacity-50"
+              :class="
+                biliFaved
+                  ? 'bg-[#fb7299]/15 font-medium text-[#fb7299]'
+                  : 'text-ink-2 hover:bg-card-hover hover:text-ink'
+              "
+              :disabled="!!biliActBusy"
+              :aria-pressed="biliFaved"
+              :title="biliFaved ? '已收藏，点击切换收藏夹' : 'B站收藏'"
+              @click="onBiliFavorite"
+            >
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9L12 3Z" :fill="biliFaved ? 'currentColor' : 'none'" />
+              </svg>
+              <span class="flex min-w-0 items-center gap-1">
+                <span class="truncate">{{ biliFaved ? '已收藏' : 'B站收藏' }}</span>
+                <span v-if="biliFavCount" class="text-[10px] opacity-70">{{ formatBiliCount(biliFavCount) }}</span>
+              </span>
+            </button>
+            <button
+              v-if="biliUgcId"
+              type="button"
+              class="flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+              title="分享视频（复制链接）"
+              @click="onBiliShare"
+            >
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="18" cy="5" r="2.5" />
+                <circle cx="6" cy="12" r="2.5" />
+                <circle cx="18" cy="19" r="2.5" />
+                <path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4" />
+              </svg>
+              <span class="flex min-w-0 items-center gap-1">
+                <span class="truncate">分享</span>
+                <span v-if="biliShareCount" class="text-[10px] opacity-70">{{ formatBiliCount(biliShareCount) }}</span>
+              </span>
+            </button>
+            <button
+              v-if="biliUgcId"
+              type="button"
+              class="flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-50"
+              :disabled="!!biliActBusy"
+              @click="onBiliLater"
+            >
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="8.5" />
+                <path d="M12 7.5V12l3 2" />
+              </svg>
+              <span class="truncate">{{ biliActBusy === 'later' ? '添加中…' : '稍后再看' }}</span>
+            </button>
+          </div>
+
+          <div v-if="biliMid || biliUgcId" class="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              v-if="biliMid"
+              type="button"
+              class="flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition disabled:opacity-50"
+              :class="
+                biliFollowed
+                  ? 'border-[#fb7299]/40 bg-[#fb7299]/10 font-medium text-[#fb7299]'
+                  : 'border-line bg-card text-ink-2 hover:border-[#fb7299]/30 hover:bg-card-hover hover:text-ink'
+              "
+              :disabled="!!biliActBusy"
+              :aria-pressed="biliFollowed"
+              @click="onBiliFollow"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10" cy="8" r="3.2" />
+                <path d="M4 20c.5-3.4 2.7-5.2 6-5.2s5.5 1.8 6 5.2M18 8v6M15 11h6" />
+              </svg>
+              {{ biliFollowed ? '已关注 UP 主' : `关注 ${biliFollowName}` }}
+            </button>
+            <button
+              v-if="biliMid"
+              type="button"
+              class="flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:border-accent/30 hover:bg-card-hover hover:text-ink"
+              @click="goBiliSpace"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10" cy="8" r="3.2" />
+                <path d="M4 20c.5-3.4 2.7-5.2 6-5.2s5.5 1.8 6 5.2M16 12h5m-2.5-2.5L21 12l-2.5 2.5" />
+              </svg>
+              进入空间
+            </button>
+            <button
+              v-if="biliUgcId"
+              type="button"
+              data-bili-more-btn
+              class="flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs transition"
+              :class="
+                biliMoreOpen || biliReportOpen
+                  ? 'border-accent/40 bg-accent/10 text-accent'
+                  : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
+              "
+              :aria-expanded="biliMoreOpen || biliReportOpen"
+              @click="biliMoreOpen = !biliMoreOpen; biliReportOpen = false"
+            >
+              更多
+            </button>
+            <span v-if="biliActBusy" class="text-xs text-ink-3">提交中…</span>
+          </div>
+          <!-- 更多操作：复制链接 / 分享 / 不感兴趣 / 举报视频 -->
+          <div
+            v-if="biliMoreOpen && biliUgcId"
+            data-tv-scope
+            data-tv-keep-open
+            class="mt-2 flex flex-wrap gap-1.5 rounded-lg border border-line bg-field/50 p-2"
+          >
+            <button
+              type="button"
+              class="rounded-md border border-line bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:border-accent/30 hover:text-ink"
+              @click="onBiliCopyLink"
+            >
+              复制链接
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-line bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:border-accent/30 hover:text-ink"
+              @click="onBiliShare"
+            >
+              分享<span v-if="biliShareCount" class="ml-1 text-[10px] opacity-70">{{ formatBiliCount(biliShareCount) }}</span>
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-line bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:border-accent/30 hover:text-ink"
+              @click="onBiliDislike"
+            >
+              不感兴趣
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-400 transition hover:bg-rose-500/15"
+              @click="openBiliReport"
+            >
+              举报视频
+            </button>
+          </div>
+          <!-- 举报视频面板（B 站稿件投诉） -->
+          <div
+            v-if="biliReportOpen && biliUgcId"
+            data-tv-scope
+            data-tv-keep-open
+            class="mt-2 rounded-lg border border-line bg-field/50 p-2.5 text-xs"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-medium text-ink">举报视频 · 选择原因</span>
+              <button
+                type="button"
+                data-bili-report-cancel
+                class="rounded px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-card-hover hover:text-ink"
+                @click="closeBiliReport"
+              >
+                取消
+              </button>
+            </div>
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              <button
+                v-for="(r, idx) in BILI_VIDEO_REPORT_REASONS"
+                :key="r.tid"
+                type="button"
+                :data-bili-report-first="idx === 0 ? '' : undefined"
+                class="rounded-full border px-2.5 py-1 text-[11px] transition"
+                :class="
+                  biliReportTid === r.tid
+                    ? 'border-rose-400/50 bg-rose-500/15 font-medium text-rose-400'
+                    : 'border-line bg-card text-ink-2 hover:text-ink'
+                "
+                @click="biliReportTid = r.tid"
+              >
+                {{ r.name }}
+              </button>
+            </div>
+            <textarea
+              v-model="biliReportDesc"
+              data-tv-native-input
+              rows="2"
+              maxlength="200"
+              spellcheck="false"
+              placeholder="补充说明（选填）"
+              class="mt-2 w-full resize-y rounded-md border border-line bg-field px-2.5 py-2 text-xs text-ink outline-none placeholder:text-ink-3 focus:border-accent"
+            />
+            <div class="mt-1.5 flex items-center gap-2">
+              <button
+                type="button"
+                class="rounded-md bg-rose-500/85 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-rose-500 disabled:opacity-50"
+                :disabled="biliReportBusy"
+                @click="submitBiliVideoReport"
+              >
+                {{ biliReportBusy ? '提交中…' : '提交举报' }}
+              </button>
+              <span v-if="biliReportErr" class="min-w-0 flex-1 text-[11px] leading-snug text-rose-400">
+                {{ biliReportErr }}
+              </span>
+            </div>
+          </div>
+          <span v-if="biliActErr" class="mt-2 block text-xs leading-snug text-rose-400">
+            {{ biliActErr }}
+          </span>
+          <span v-else-if="biliActMsg" class="mt-2 block text-xs leading-snug text-[#fb7299]">
+            {{ biliActMsg }}
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-sm font-medium text-ink">评论</h2>
+          <span v-if="commentsTotal > 0" class="text-xs text-ink-3">{{ commentsTotal }}</span>
+          <div class="ml-auto flex items-center gap-1">
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 text-xs transition"
+              :class="
+                onlyUpComments
+                  ? 'bg-hot/20 font-medium text-hot'
+                  : 'text-ink-3 hover:bg-card-hover hover:text-ink'
+              "
+              :aria-pressed="onlyUpComments"
+              @click="onlyUpComments = !onlyUpComments"
+            >
+              只看UP
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 text-xs transition"
+              :class="
+                onlyPicComments
+                  ? 'bg-accent/15 font-medium text-accent'
+                  : 'text-ink-3 hover:bg-card-hover hover:text-ink'
+              "
+              :aria-pressed="onlyPicComments"
+              @click="onlyPicComments = !onlyPicComments"
+            >
+              只看带图
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 text-xs transition"
+              :class="
+                commentsSort === 1
+                  ? 'bg-accent/15 font-medium text-accent'
+                  : 'text-ink-3 hover:bg-card-hover hover:text-ink'
+              "
+              :disabled="commentsLoading"
+              @click="changeCommentsSort(1)"
+            >
+              最热
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 text-xs transition"
+              :class="
+                commentsSort === 0
+                  ? 'bg-accent/15 font-medium text-accent'
+                  : 'text-ink-3 hover:bg-card-hover hover:text-ink'
+              "
+              :disabled="commentsLoading"
+              @click="changeCommentsSort(0)"
+            >
+              最新
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-if="commentActionErr || commentActionMsg"
+          class="mt-2 rounded-md px-2.5 py-2 text-[11px] leading-snug"
+          :class="commentActionErr ? 'bg-rose-500/10 text-rose-400' : 'bg-accent/10 text-accent'"
+        >
+          {{ commentActionErr || commentActionMsg }}
+        </div>
+
+        <!-- 发评论（写操作需要登录；动态/直播等不支持评论的类型不显示） -->
+        <div
+          v-if="!commentsDisabled && biliCommentId"
+          class="mt-3 rounded-lg border border-line bg-field/40 p-2.5"
+        >
+          <textarea
+            v-model="commentDraft"
+            data-tv-native-input
+            rows="2"
+            spellcheck="false"
+            maxlength="1000"
+            placeholder="发一条友善的评论…"
+            class="w-full resize-y rounded-md border border-line bg-field px-2.5 py-2 text-xs text-ink outline-none placeholder:text-ink-3 focus:border-accent"
+            @keydown.ctrl.enter.prevent="submitBiliComment"
+          />
+          <!-- 评论输入增强：快捷表情 / @用户 -->
+          <div class="mt-1.5 flex flex-wrap items-center gap-1">
+            <span class="mr-0.5 text-[11px] text-ink-3">表情</span>
+            <button
+              v-for="e in COMMENT_QUICK_EMOJIS"
+              :key="e"
+              type="button"
+              class="rounded border border-line bg-card px-1.5 py-0.5 text-sm leading-none transition hover:border-accent/40 hover:bg-card-hover"
+              :title="`插入表情 ${e}`"
+              @click="insertCommentDraft(e)"
+            >
+              {{ e }}
+            </button>
+            <template v-if="commentMentionNames.length">
+              <span class="ml-1 mr-0.5 text-[11px] text-ink-3">@</span>
+              <button
+                v-for="name in commentMentionNames"
+                :key="name"
+                type="button"
+                class="max-w-[7.5rem] truncate rounded-full border border-line bg-card px-2 py-0.5 text-[11px] text-ink-2 transition hover:border-accent/40 hover:text-accent"
+                :title="`@${name}`"
+                @click="insertCommentDraft('@' + name + ' ', true)"
+              >
+                @{{ name }}
+              </button>
+            </template>
+          </div>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-50"
+              :disabled="!commentDraft.trim() || commentPosting"
+              @click="submitBiliComment"
+            >
+              {{ commentPosting ? '发布中…' : '发布评论' }}
+            </button>
+            <span v-if="commentPostErr" class="basis-full text-[11px] leading-snug text-rose-400">
+              {{ commentPostErr }}
+            </span>
+            <span v-else-if="commentPostMsg" class="basis-full text-[11px] leading-snug text-accent">
+              {{ commentPostMsg }}
+            </span>
+          </div>
+        </div>
+
+        <div
+          v-if="commentsDisabled"
+          class="mt-3 rounded-lg bg-field/60 px-3 py-4 text-center text-xs text-ink-3"
+        >
+          {{ commentsDisabledText }}
+        </div>
+        <div v-else-if="commentsLoading" class="mt-3 space-y-3">
+          <div v-for="i in 3" :key="i" class="flex gap-2.5">
+            <div class="skeleton h-8 w-8 shrink-0 rounded-full" />
+            <div class="min-w-0 flex-1 space-y-1.5">
+              <div class="skeleton h-3 w-1/4 rounded" />
+              <div class="skeleton h-3 w-4/5 rounded" />
+            </div>
+          </div>
+        </div>
+        <div
+          v-else-if="commentsError && !commentsRef.length"
+          class="mt-3 flex items-center justify-between gap-2 rounded-lg bg-field/60 px-3 py-3 text-xs text-ink-2"
+        >
+          <span class="min-w-0 flex-1 leading-snug">评论加载失败：{{ commentsError }}</span>
+          <button
+            type="button"
+            class="shrink-0 rounded-md border border-line bg-card px-2.5 py-1 text-xs text-ink hover:bg-card-hover"
+            @click="loadComments(true, !commentsSortTouched)"
+          >
+            重试
+          </button>
+        </div>
+        <div
+          v-else-if="!visibleComments.length"
+          class="mt-3 rounded-lg bg-field/60 px-3 py-4 text-center text-xs text-ink-3"
+        >
+          {{
+            onlyUpComments || onlyPicComments
+              ? commentsRef.length
+                ? '当前筛选条件下暂无评论，可切换筛选查看全部'
+                : '暂无评论'
+              : '暂无评论'
+          }}
+        </div>
+        <template v-else>
+          <div class="mt-2">
+            <div
+              v-for="c in visibleComments"
+              :key="c.rpid"
+              class="border-t border-line/70 py-3 first:border-t-0"
+            >
+              <div class="flex gap-2.5">
+                <img
+                  v-if="c.avatar"
+                  :src="proxyImage(c.avatar)"
+                  alt=""
+                  class="h-8 w-8 shrink-0 rounded-full bg-field object-cover"
+                  referrerpolicy="no-referrer"
+                  loading="lazy"
+                />
+                <div
+                  v-else
+                  class="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-accent/15 text-xs font-medium text-accent"
+                >
+                  {{ (c.uname || '匿').slice(0, 1) }}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span class="font-medium text-ink">{{ c.uname || '匿名用户' }}</span>
+                    <span
+                      v-if="c.isTop"
+                      class="rounded bg-[#fb7299]/15 px-1 py-0.5 text-[10px] leading-none text-[#fb7299]"
+                    >置顶</span>
+                    <span
+                      v-if="c.isUp"
+                      class="rounded bg-hot/20 px-1 py-0.5 text-[10px] leading-none text-hot"
+                    >UP</span>
+                    <span class="text-ink-3">{{ c.timeText }}</span>
+                  </div>
+                  <div
+                    class="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-2"
+                    :class="isBiliCommentCollapsed(c) ? 'max-h-[4.8rem] overflow-hidden' : ''"
+                  >
+                    {{ c.message }}
+                  </div>
+                  <!-- 评论图片（B 站评论附带图片） -->
+                  <div v-if="c.pictures?.length" class="mt-1.5 flex flex-wrap gap-1.5">
+                    <img
+                      v-for="(src, pi) in c.pictures"
+                      :key="pi"
+                      :src="proxyImage(src)"
+                      alt="评论图片"
+                      class="h-20 w-20 rounded-md border border-line bg-field object-cover"
+                      referrerpolicy="no-referrer"
+                      loading="lazy"
+                    />
+                  </div>
+                  <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition hover:bg-accent/10 disabled:opacity-50"
+                      :class="c.liked ? 'text-accent' : ''"
+                      :disabled="!!commentLikeBusy[c.rpid]"
+                      :aria-pressed="!!c.liked"
+                      @click="toggleBiliCommentLike(c)"
+                    >
+                      {{ c.liked ? '已赞' : '赞' }} {{ c.like }}
+                    </button>
+                    <button
+                      type="button"
+                      :data-bili-reply-target="c.rpid"
+                      class="rounded px-1.5 py-0.5 text-[11px] text-ink-3 transition hover:bg-accent/10 hover:text-accent"
+                      @click="openBiliReply(c)"
+                    >
+                      回复
+                    </button>
+                    <span v-if="c.rcount">回复 {{ c.rcount }}</span>
+                    <button
+                      v-if="c.rcount || (c.replies && c.replies.length)"
+                      type="button"
+                      class="rounded px-1.5 py-0.5 text-[11px] text-accent transition hover:bg-accent/10"
+                      @click="toggleReplies(c)"
+                    >
+                      {{
+                        isRepliesExpanded(c)
+                          ? '收起回复'
+                          : (c.rcount || 0) > (c.replies?.length || 0)
+                            ? `展开全部 ${c.rcount} 条回复`
+                            : `查看回复 ${c.replies?.length || c.rcount || 0}`
+                      }}
+                    </button>
+                    <button
+                      v-if="isLongBiliComment(c)"
+                      type="button"
+                      class="rounded px-1.5 py-0.5 text-[11px] text-accent transition hover:bg-accent/10"
+                      @click="toggleBiliCommentFold(c)"
+                    >
+                      {{ isBiliCommentCollapsed(c) ? '展开全文' : '收起' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded px-1.5 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
+                      @click="openCommentReport(c)"
+                    >
+                      举报
+                    </button>
+                    <button
+                      v-if="isMyBiliComment(c)"
+                      type="button"
+                      class="rounded px-1.5 py-0.5 text-[11px] text-rose-400 transition hover:bg-rose-500/10"
+                      @click="openCommentDelete(c)"
+                    >
+                      删除
+                    </button>
+                  </div>
+                  <!-- 回复某条评论 / 楼中楼（B 站评论写操作） -->
+                  <div
+                    v-if="replyTarget && replyTarget.root === c.rpid"
+                    data-tv-scope
+                    data-tv-keep-open
+                    class="mt-2 rounded-lg border border-line bg-field/60 p-2"
+                  >
+                    <div class="mb-1 flex items-center gap-2 text-[11px] text-ink-3">
+                      <span class="min-w-0 flex-1 truncate">回复 @{{ replyTarget.uname }}</span>
+                      <button
+                        type="button"
+                        class="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-card-hover hover:text-ink"
+                        @click="cancelBiliReply"
+                      >
+                        取消
+                      </button>
+                    </div>
+                    <textarea
+                      v-model="replyDraft"
+                      data-bili-reply-input
+                      data-tv-first
+                      data-tv-native-input
+                      rows="2"
+                      spellcheck="false"
+                      maxlength="1000"
+                      placeholder="回复一条友善的评论…"
+                      class="w-full resize-y rounded-md border border-line bg-field px-2.5 py-2 text-xs text-ink outline-none placeholder:text-ink-3 focus:border-accent"
+                      @keydown.ctrl.enter.prevent="submitBiliReply(c)"
+                    />
+                    <div class="mt-1.5 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        class="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-50"
+                        :disabled="!replyDraft.trim() || replyPosting"
+                        @click="submitBiliReply(c)"
+                      >
+                        {{ replyPosting ? '发布中…' : '发布回复' }}
+                      </button>
+                      <span v-if="replyPostErr" class="basis-full text-[11px] leading-snug text-rose-400">
+                        {{ replyPostErr }}
+                      </span>
+                      <span v-else-if="replyPostMsg" class="basis-full text-[11px] leading-snug text-accent">
+                        {{ replyPostMsg }}
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    v-if="isRepliesExpanded(c)"
+                    class="mt-2 space-y-1.5 rounded-lg bg-field/60 px-2.5 py-2"
+                  >
+                    <div
+                      v-for="r in replyState(c.rpid)?.list || []"
+                      :key="r.rpid"
+                      class="flex items-start gap-2 text-xs leading-relaxed"
+                    >
+                      <div class="min-w-0 flex-1 whitespace-pre-wrap break-words text-ink-2">
+                        <span class="font-medium text-ink">{{ r.uname || '匿名用户' }}</span>
+                        <span v-if="biliReplyTargetName(c, r)" class="text-ink-3"> 回复 @{{ biliReplyTargetName(c, r) }}</span>：
+                        {{ r.message }}
+                      </div>
+                      <div class="flex shrink-0 items-center gap-1 text-[11px] text-ink-3">
+                        <button
+                          type="button"
+                          class="rounded px-1 py-0.5 transition hover:bg-accent/10 disabled:opacity-50"
+                          :class="r.liked ? 'text-accent' : ''"
+                          :disabled="!!commentLikeBusy[r.rpid]"
+                          :aria-pressed="!!r.liked"
+                          @click="toggleBiliCommentLike(c, r)"
+                        >
+                          {{ r.liked ? '已赞' : '赞' }} {{ r.like }}
+                        </button>
+                        <button
+                          type="button"
+                          :data-bili-reply-target="r.rpid"
+                          class="rounded px-1 py-0.5 transition hover:bg-accent/10 hover:text-accent"
+                          @click="openBiliReply(c, r)"
+                        >
+                          回复
+                        </button>
+                        <button
+                          type="button"
+                          class="rounded px-1 py-0.5 transition hover:bg-card-hover hover:text-ink"
+                          @click="openCommentReport(c, r)"
+                        >
+                          举报
+                        </button>
+                        <button
+                          v-if="isMyBiliComment(r)"
+                          type="button"
+                          class="rounded px-1 py-0.5 text-rose-400 transition hover:bg-rose-500/10"
+                          @click="openCommentDelete(c, r)"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                    <div v-if="replyState(c.rpid)?.loading" class="text-[11px] text-ink-3">
+                      正在加载回复…
+                    </div>
+                    <div v-else-if="replyState(c.rpid)?.error" class="flex items-center gap-2 text-[11px] text-hot">
+                      <span class="min-w-0 flex-1">回复加载失败：{{ replyState(c.rpid)?.error }}</span>
+                      <button
+                        type="button"
+                        class="shrink-0 rounded bg-card px-2 py-0.5 text-[11px] text-ink-2"
+                        @click="loadReplies(c, 1, false)"
+                      >
+                        重试
+                      </button>
+                    </div>
+                    <button
+                      v-else-if="hasMoreReplies(c)"
+                      type="button"
+                      class="rounded px-1 py-0.5 text-[11px] text-accent hover:bg-accent/10 disabled:opacity-50"
+                      :disabled="replyState(c.rpid)?.loadingMore"
+                      @click="loadReplies(c, (replyState(c.rpid)?.page || 1) + 1, true)"
+                    >
+                      {{ replyState(c.rpid)?.loadingMore ? '正在加载…' : `加载更多回复（${replyState(c.rpid)?.list.length || 0}/${replyState(c.rpid)?.total || c.rcount}）` }}
+                    </button>
+                    <div
+                      v-else-if="replyState(c.rpid)?.list?.length && !replyState(c.rpid)?.loading"
+                      class="text-[11px] text-ink-3"
+                    >
+                      已显示全部回复
+                    </div>
+                  </div>
+                  <div
+                    v-else-if="c.replies && c.replies.length"
+                    class="mt-2 space-y-1.5 rounded-lg bg-field/60 px-2.5 py-2"
+                  >
+                    <div
+                      v-for="r in c.replies"
+                      :key="r.rpid"
+                      class="flex items-start gap-2 text-xs leading-relaxed"
+                    >
+                      <div class="min-w-0 flex-1 whitespace-pre-wrap break-words text-ink-2">
+                        <span class="font-medium text-ink">{{ r.uname || '匿名用户' }}</span>
+                        <span v-if="biliReplyTargetName(c, r)" class="text-ink-3"> 回复 @{{ biliReplyTargetName(c, r) }}</span>：
+                        {{ r.message }}
+                      </div>
+                      <div class="flex shrink-0 items-center gap-1 text-[11px] text-ink-3">
+                        <button
+                          type="button"
+                          class="rounded px-1 py-0.5 transition hover:bg-accent/10 disabled:opacity-50"
+                          :class="r.liked ? 'text-accent' : ''"
+                          :disabled="!!commentLikeBusy[r.rpid]"
+                          :aria-pressed="!!r.liked"
+                          @click="toggleBiliCommentLike(c, r)"
+                        >
+                          {{ r.liked ? '已赞' : '赞' }} {{ r.like }}
+                        </button>
+                        <button
+                          type="button"
+                          :data-bili-reply-target="r.rpid"
+                          class="rounded px-1 py-0.5 transition hover:bg-accent/10 hover:text-accent"
+                          @click="openBiliReply(c, r)"
+                        >
+                          回复
+                        </button>
+                        <button
+                          type="button"
+                          class="rounded px-1 py-0.5 transition hover:bg-card-hover hover:text-ink"
+                          @click="openCommentReport(c, r)"
+                        >
+                          举报
+                        </button>
+                        <button
+                          v-if="isMyBiliComment(r)"
+                          type="button"
+                          class="rounded px-1 py-0.5 text-rose-400 transition hover:bg-rose-500/10"
+                          @click="openCommentDelete(c, r)"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="mt-2 flex justify-center">
+            <button
+              v-if="hasMoreComments"
+              type="button"
+              class="rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-50"
+              :disabled="commentsLoadingMore"
+              @click="loadComments(false, false)"
+            >
+              {{ commentsLoadingMore ? '正在加载…' : '加载更多评论' }}
+            </button>
+            <span v-else class="py-1 text-[11px] text-ink-3">已经到底了</span>
+          </div>
+        </template>
+      </section>
+
+      <!-- B 站 UP 主更多视频（来自 UP 主空间投稿列表） -->
+      <section
+        v-if="isBiliSite && item && biliMid && (spaceLoading || spaceRef.length)"
+        class="mt-5 rounded-xl border border-line bg-card/70 p-4 max-sm:px-3"
+        data-tv-section="bili-up-videos"
+      >
+        <div class="mb-3 flex items-center gap-2">
+          <h2 class="text-sm font-medium text-ink">UP主更多视频</h2>
+          <span class="truncate text-xs text-ink-3">{{ biliFollowName }}</span>
+          <span v-if="spaceLoading" class="text-xs text-ink-3">加载中…</span>
+          <button
+            type="button"
+            class="ml-auto shrink-0 rounded-md border border-line bg-field px-2.5 py-1 text-[11px] text-ink-2 transition hover:border-accent/40 hover:text-accent"
+            @click="goBiliSpace"
+          >
+            查看完整空间
+          </button>
+        </div>
+        <div v-if="spaceRef.length" class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          <button
+            v-for="r in spaceRef"
+            :key="r.vod_id"
+            type="button"
+            class="group min-w-0 text-left"
+            @click="openRelated(r)"
+          >
+            <div class="aspect-video overflow-hidden rounded-lg bg-field">
+              <PosterImage :src="r.vod_pic" :alt="r.vod_name" />
+            </div>
+            <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
+              {{ r.vod_name }}
+            </div>
+            <div class="mt-1 truncate text-[11px] text-ink-3">
+              {{ r.vod_remarks }}
+            </div>
+          </button>
+        </div>
+      </section>
+
+      <!-- B 站相关推荐（UGC 视频），独立于评论区卡片 -->
+      <section
+        v-if="isBiliSite && item && (relatedLoading || relatedRef.length || relatedError)"
+        class="mt-5 rounded-xl border border-line bg-card/70 p-4 max-sm:px-3"
+        data-tv-section="bili-related"
+      >
+        <div class="mb-3 flex items-center gap-2">
+          <h2 class="text-sm font-medium text-ink">相关推荐</h2>
+          <span v-if="relatedLoading" class="text-xs text-ink-3">加载中…</span>
+        </div>
+        <div v-if="relatedError && !relatedRef.length" class="text-xs text-ink-3">
+          相关推荐加载失败：{{ relatedError }}
+        </div>
+        <div v-else class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          <button
+            v-for="r in relatedRef"
+            :key="r.vod_id"
+            type="button"
+            class="group min-w-0 text-left"
+            @click="openRelated(r)"
+          >
+            <div class="aspect-video overflow-hidden rounded-lg bg-field">
+              <PosterImage :src="r.vod_pic" :alt="r.vod_name" />
+            </div>
+            <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
+              {{ r.vod_name }}
+            </div>
+            <div class="mt-1 truncate text-[11px] text-ink-3">
+              {{ r.vod_actor }}<span v-if="r.vod_remarks"> · {{ r.vod_remarks }}</span>
+            </div>
+          </button>
+        </div>
+      </section>
     </template>
+  </div>
+
+  <!-- 举报评论弹层：电视遥控用方向键选择原因 -->
+  <div
+    v-if="commentReportTarget"
+    data-tv-scope
+    data-tv-keep-open
+    class="fixed inset-0 z-[220] grid place-items-center bg-black/60 p-4"
+    @click.self="closeCommentReport"
+  >
+    <div class="w-full max-w-md rounded-xl border border-line bg-card p-4 text-ink shadow-2xl">
+      <div class="flex items-center gap-2">
+        <h3 class="flex-1 text-sm font-medium text-ink">举报评论</h3>
+        <button
+          type="button"
+          class="rounded px-2 py-0.5 text-xs text-ink-3 transition hover:bg-card-hover hover:text-ink"
+          @click="closeCommentReport"
+        >
+          关闭
+        </button>
+      </div>
+      <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-ink-3">
+        @{{ commentReportTarget.uname }}：{{ commentReportTarget.message }}
+      </p>
+      <p class="mt-3 text-[11px] text-ink-3">选择举报原因</p>
+      <div class="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+        <button
+          v-for="(r, i) in BILI_COMMENT_REPORT_REASONS"
+          :key="r.value"
+          type="button"
+          class="rounded-md border border-line bg-field px-2.5 py-1.5 text-xs text-ink-2 transition hover:border-accent/40 hover:bg-card-hover hover:text-ink disabled:opacity-50"
+          :disabled="commentReportBusy"
+          :data-bili-report-first="i === 0 ? '1' : undefined"
+          :data-tv-first="i === 0 ? 'true' : undefined"
+          @click="submitCommentReport(r.value)"
+        >
+          {{ r.label }}
+        </button>
+      </div>
+      <p v-if="commentReportErr" class="mt-2 text-[11px] leading-snug text-rose-400">{{ commentReportErr }}</p>
+      <p v-if="commentReportBusy" class="mt-2 text-[11px] text-ink-3">提交中…</p>
+    </div>
+  </div>
+
+  <!-- 删除评论确认弹层（只对自己发布的评论显示入口） -->
+  <div
+    v-if="commentDeleteTarget"
+    data-tv-scope
+    data-tv-keep-open
+    class="fixed inset-0 z-[220] grid place-items-center bg-black/60 p-4"
+    @click.self="closeCommentDelete"
+  >
+    <div class="w-full max-w-sm rounded-xl border border-line bg-card p-4 text-ink shadow-2xl">
+      <h3 class="text-sm font-medium text-ink">删除这条{{ commentDeleteTarget.isReply ? '回复' : '评论' }}？</h3>
+      <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-ink-3">
+        @{{ commentDeleteTarget.uname }}：{{ commentDeleteTarget.message }}
+      </p>
+      <p class="mt-1.5 text-[11px] text-ink-3">删除后无法恢复。</p>
+      <div class="mt-4 flex justify-end gap-2">
+        <button
+          type="button"
+          data-bili-delete-cancel
+          data-tv-first
+          class="rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+          @click="closeCommentDelete"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          class="rounded-md bg-hot px-3 py-1.5 text-xs font-medium text-white transition disabled:opacity-50"
+          :disabled="commentDeleteBusy"
+          @click="confirmCommentDelete"
+        >
+          {{ commentDeleteBusy ? '删除中…' : '确认删除' }}
+        </button>
+      </div>
+      <p v-if="commentDeleteErr" class="mt-2 text-[11px] leading-snug text-rose-400">{{ commentDeleteErr }}</p>
+    </div>
+  </div>
+
+  <!-- B 站收藏夹选择弹层 -->
+  <div
+    v-if="favPickerOpen"
+    data-tv-scope
+    data-tv-keep-open
+    class="fixed inset-0 z-[220] grid place-items-center bg-black/60 p-4"
+    @click.self="closeBiliFavPicker"
+  >
+    <div class="w-full max-w-md rounded-xl border border-line bg-card p-4 text-ink shadow-2xl">
+      <div class="flex items-center gap-2">
+        <h3 class="flex-1 text-sm font-medium text-ink">收藏到 B 站收藏夹</h3>
+        <button
+          type="button"
+          class="rounded px-2 py-0.5 text-xs text-ink-3 transition hover:bg-card-hover hover:text-ink"
+          @click="closeBiliFavPicker"
+        >
+          关闭
+        </button>
+      </div>
+      <div v-if="favPickerLoading" class="mt-3 space-y-1.5">
+        <div v-for="i in 3" :key="i" class="skeleton h-10 rounded-lg" />
+      </div>
+      <div v-else-if="favPickerError && !favPickerList.length" class="mt-3 rounded-lg bg-field/60 px-3 py-3 text-xs text-ink-2">
+        {{ favPickerError }}
+      </div>
+      <div v-else class="mt-2 max-h-[min(18rem,45vh)] space-y-1 overflow-y-auto pr-1">
+        <button
+          v-for="(f, i) in favPickerList"
+          :key="f.id"
+          type="button"
+          data-bili-fav-folder
+          class="flex w-full items-center gap-2 rounded-lg border border-line bg-field px-3 py-2 text-left text-xs transition hover:border-accent/40 hover:bg-card-hover disabled:opacity-50"
+          :disabled="!!favPickerBusyId || favPickerUnfavBusy"
+          :data-tv-first="i === 0 ? 'true' : undefined"
+          @click="pickBiliFavFolder(f)"
+        >
+          <span class="min-w-0 flex-1 truncate font-medium text-ink">{{ f.title || '未命名收藏夹' }}</span>
+          <span class="shrink-0 text-[11px] text-ink-3">{{ f.count }} 个内容</span>
+          <span v-if="favPickerBusyId === f.id" class="shrink-0 text-[11px] text-accent">收藏中…</span>
+        </button>
+      </div>
+      <p v-if="favPickerError && favPickerList.length" class="mt-2 text-[11px] leading-snug text-rose-400">{{ favPickerError }}</p>
+      <div v-if="!favPickerLoading" class="mt-3 flex flex-wrap items-center justify-end gap-2">
+        <button
+          v-if="biliFaved"
+          type="button"
+          class="rounded-md border border-line bg-field px-3 py-1.5 text-xs text-rose-400 transition hover:border-rose-400/50 disabled:opacity-50"
+          :disabled="favPickerUnfavBusy || !!favPickerBusyId"
+          @click="unfavoriteFromPicker"
+        >
+          {{ favPickerUnfavBusy ? '取消收藏中…' : '取消 B 站收藏' }}
+        </button>
+      </div>
+    </div>
   </div>
 </template>

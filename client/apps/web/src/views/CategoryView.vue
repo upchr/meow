@@ -55,6 +55,8 @@ const error = ref('')
 const { cols, compact } = useCardCols()
 const PRELOAD_PX = 900
 const MAX_PAGE = 50
+/** B 站源首页返回的伪胶囊（配置）：分类浏览页不展示、不选中。 */
+const BILI_ACCOUNT_TID = '__bili_account__'
 
 const hasMore = computed(
   () => page.value < MAX_PAGE && (pagecount.value === 0 || page.value < pagecount.value),
@@ -87,12 +89,14 @@ function catRestore(): boolean {
   const hit = cacheGet<CatSnap>(catKey(s))
   if (!hit || !hit.data?.list?.length) return false
   const d = hit.data
-  activeTid.value = d.tid || activeTid.value
+  activeTid.value = d.tid && d.tid !== BILI_ACCOUNT_TID ? d.tid : activeTid.value
   filterValues.value = d.filters || {}
   list.value = d.list
   page.value = d.page || 1
   pagecount.value = d.pagecount || 0
-  if (d.classes?.length) classes.value = d.classes
+  if (d.classes?.length) {
+    classes.value = d.classes.filter((c) => c.type_id !== BILI_ACCOUNT_TID)
+  }
   if (d.allFilters && Object.keys(d.allFilters).length) allFilters.value = d.allFilters
   return true
 }
@@ -115,10 +119,12 @@ async function loadClasses(silent = false) {
   if (!site.value) return
   try {
     const h = await fetchHome(site.value)
-    classes.value = h.class || []
+    classes.value = (h.class || []).filter((c) => c.type_id !== BILI_ACCOUNT_TID)
     // filters 是「分类 id → FilterGroup[]」；按当前分类取（见 filterGroups）
     allFilters.value = h.filters || {}
-    if (!activeTid.value && classes.value.length) activeTid.value = classes.value[0].type_id || ''
+    if ((!activeTid.value || activeTid.value === BILI_ACCOUNT_TID) && classes.value.length) {
+      activeTid.value = classes.value[0].type_id || ''
+    }
   } catch {
     // 静默刷新失败保留旧胶囊；首屏失败才清空（源可能真挂了）
     if (!silent) classes.value = []
@@ -199,7 +205,7 @@ function pickFilter(key: string, value: string) {
 }
 
 function pickClass(tid: string) {
-  if (!tid || tid === activeTid.value) return
+  if (!tid || tid === BILI_ACCOUNT_TID || tid === activeTid.value) return
   activeTid.value = tid
   // 换分类：旧筛选键可能不适用，清空重来
   filterValues.value = {}

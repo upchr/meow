@@ -50,6 +50,7 @@ public final class StateRoutes {
                     "danmaku", "danmakuDensity", "danmakuOpacity", "danmakuScale",
                     "danmakuDuration", "danmakuArea",
                     "autoNextMode", "autoNextDelay",
+                    "showDoubanSource", "showHongguoSource", "showBiliSource", "homeSourceOrder",
                     "skipIntro", "skipOutro", "skipMiddle", "skipCountdown",
                     "themeStyle", "themeMode"
             ));

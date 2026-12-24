@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { proxyImage } from '@/api'
 import type { VodItem } from '@/api/types'
 import PosterImage from './PosterImage.vue'
 import { posterBadges } from '@/utils/remarks'
 
-const props = defineProps<{ item: VodItem; site: string; /** 首屏卡：海报 eager 加载 */ priority?: boolean }>()
+const props = defineProps<{ item: VodItem; site: string; /** 首屏卡：海报 eager 加载 */ priority?: boolean; /** 提前 eager 加载（B 站小封面） */ eager?: boolean }>()
 const emit = defineEmits<{ (e: 'open', item: VodItem): void }>()
 const router = useRouter()
 
@@ -18,7 +19,14 @@ const badges = computed(() => posterBadges(props.item))
  * 都白白多出 15px 行高；竖屏 3 列时首屏少露半行。改成无内容直接不渲染。
  */
 const metaText = computed(() =>
-  [props.item.vod_year, props.item.vod_area].filter(Boolean).join(' · '),
+  [props.item.vod_pubdate || props.item.vod_year, props.item.vod_area].filter(Boolean).join(' · '),
+)
+const isBiliItem = computed(() => !!(props.item.bili_mid || props.item.bili_face))
+const biliAuthor = computed(() => String(props.item.vod_actor || '').trim())
+const avatarFailed = ref(false)
+watch(
+  () => props.item.vod_id,
+  () => { avatarFailed.value = false },
 )
 
 function open() {
@@ -49,6 +57,7 @@ function open() {
         :src="item.vod_pic"
         :alt="item.vod_name"
         :priority="priority"
+        :eager="eager"
         img-class="transition duration-300 group-hover:brightness-110"
       />
 
@@ -88,6 +97,25 @@ function open() {
         class="poster-meta mt-1 truncate text-[11px] text-ink-3 max-sm:mt-0.5 max-sm:text-[10px]"
       >
         {{ metaText }}
+      </div>
+      <div
+        v-if="isBiliItem && biliAuthor"
+        class="mt-1 flex min-w-0 items-center gap-1.5 text-[11px] text-ink-3 max-sm:mt-0.5 max-sm:text-[10px]"
+      >
+        <img
+          v-if="item.bili_face && !avatarFailed"
+          :src="proxyImage(item.bili_face)"
+          alt=""
+          class="h-4 w-4 shrink-0 rounded-full bg-card object-cover"
+          decoding="async"
+          referrerpolicy="no-referrer"
+          @error="avatarFailed = true"
+        />
+        <span
+          v-else
+          class="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-accent/20 text-[9px] font-medium text-accent"
+        >{{ biliAuthor.slice(0, 1) }}</span>
+        <span class="min-w-0 truncate">{{ biliAuthor }}</span>
       </div>
     </div>
   </button>

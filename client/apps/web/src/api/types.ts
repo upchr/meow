@@ -69,6 +69,8 @@ export interface VodItem {
    */
   vod_score?: string
   vod_year?: string
+  /** 完整发布日期（YYYY-MM-DD）；B 站 UGC 等提供 pubdate 的源会带，卡片优先于 vod_year 显示 */
+  vod_pubdate?: string
   vod_area?: string
   vod_actor?: string
   vod_director?: string
@@ -76,6 +78,22 @@ export interface VodItem {
   vod_play_from?: string
   vod_play_url?: string
   vod_tag?: string
+  /** B 站源附加字段：UP 主 UID/头像、历史删除标识、稍后再看/历史 aid */
+  bili_mid?: string
+  bili_face?: string
+  bili_kid?: string
+  bili_aid?: string
+  bili_biz?: string
+  /** B 站详情互动计数（点赞/投币/收藏/分享） */
+  bili_like?: number
+  bili_coin?: number
+  bili_fav?: number
+  bili_share?: number
+  /** B 站历史/稍后再看附加字段：进度（秒）、时长（秒）、观看/添加时间（秒级时间戳） */
+  bili_progress?: string
+  bili_duration?: string
+  bili_view_at?: number
+  bili_add_at?: number
 }
 
 export interface HomeResult {
@@ -96,6 +114,9 @@ export interface CategoryResult {
   pagecount?: number
   limit?: number
   total?: number
+  /** 后端给出的可读提示（如需要登录） */
+  msg?: string
+  code?: number
 }
 
 export interface DetailResult {

@@ -7,7 +7,7 @@ import { useAppStore } from '@/stores/app'
 import { listHistory } from '@/stores/history'
 import { listFavorites } from '@/stores/favorites'
 import { pendingUpdateCount } from '@/stores/favUpdates'
-import { getWebdav } from '@/stores/prefs'
+import { getPrefs, getWebdav, normalizeHomeSourceOrder, type HomeSourceKey, type Prefs } from '@/stores/prefs'
 import { getSyncStatus, onSyncStatus, type SyncStatus } from '@/stores/sync'
 import { fetchCacheTasks } from '@/api/library'
 import { beginWindowDrag, toggleMaximizeOnDblClick } from '@/composables/useWindowDrag'
@@ -21,14 +21,48 @@ const store = useAppStore()
 const router = useRouter()
 const route = useRoute()
 const showSites = ref(false)
+/** 外观里的首页源开关（响应设置页派发的 meow:prefs） */
+const prefs = ref<Prefs>(getPrefs())
+function builtinSourceKey(s: { key?: string; api?: string }): HomeSourceKey | '' {
+  const key = String(s.key || '')
+  const api = String(s.api || '')
+  if (key === 'Douban' || key === '豆瓣' || api === 'builtin:douban') return 'Douban'
+  if (key === '红果' || api === 'builtin:hongguo') return '红果'
+  if (key === 'bili' || key === '哔哩哔哩' || api.startsWith('bili:') || api === 'builtin:bili') return 'bili'
+  return ''
+}
+function isBuiltinSourceEnabled(s: { key?: string; api?: string }): boolean {
+  const k = builtinSourceKey(s)
+  if (k === 'Douban') return prefs.value.showDoubanSource
+  if (k === '红果') return prefs.value.showHongguoSource
+  if (k === 'bili') return prefs.value.showBiliSource
+  return true
+}
+
+/**
+ * 按设置页配置的 homeSourceOrder 排三个内置源；其余源保持 store.sortedSites
+ * 的原顺序跟在后面。只影响展示/回落顺序，不影响诊断或源健康排序。
+ */
+const orderedSites = computed(() => {
+  const order = normalizeHomeSourceOrder(prefs.value.homeSourceOrder)
+  const picked: typeof store.sortedSites = []
+  for (const k of order) {
+    const hit = store.sortedSites.find((s) => builtinSourceKey(s) === k)
+    if (hit) picked.push(hit)
+  }
+  const rest = store.sortedSites.filter((s) => !builtinSourceKey(s))
+  return [...picked, ...rest]
+})
+
 /**
  * 站点下拉按包分组：基础包不显示组头，追加包显示包名。
- * 顺序由 store.sortedSites 决定（豆瓣第一 → 基础包 → 追加包按顺序）。
+ * 顺序由设置页「首页源下拉」开关/排序决定（默认 豆瓣→红果→哔哩哔哩）。
  */
 const siteGroups = computed(() => {
   const groups: Array<{ id: string; label: string; sites: typeof store.sortedSites }> = []
   const index = new Map<string, number>()
-  for (const s of store.sortedSites) {
+  for (const s of orderedSites.value) {
+    if (!isBuiltinSourceEnabled(s)) continue
     const id = s.pack || ''
     let i = index.get(id)
     if (i === undefined) {
@@ -40,6 +74,33 @@ const siteGroups = computed(() => {
   }
   return groups
 })
+
+/** 关闭某个首页源入口时，如果当前正选着它，自动切到下拉里第一个可用源（顺序同下拉） */
+function ensureVisibleCurrentSite(): void {
+  const visible = orderedSites.value.filter(isBuiltinSourceEnabled)
+  if (!visible.length) return
+  if (!visible.some((s) => s.key === store.current)) {
+    showSites.value = false
+    store.setCurrent(visible[0].key)
+  }
+}
+function onPrefsChanged(e: Event): void {
+  const detail = (e as CustomEvent<Prefs>).detail
+  prefs.value = detail && typeof detail === 'object' ? detail : getPrefs()
+}
+watch(
+  () =>
+    [
+      prefs.value.showDoubanSource,
+      prefs.value.showHongguoSource,
+      prefs.value.showBiliSource,
+      (prefs.value.homeSourceOrder || []).join(','),
+      store.sites.length,
+      store.current,
+    ] as const,
+  () => ensureVisibleCurrentSite(),
+  { immediate: true },
+)
 /** 站点菜单容器：打开时把焦点/滚动落到当前站点（见 watch(showSites)） */
 const siteMenu = ref<HTMLElement>()
 /** 窄屏「更多」菜单；宽屏被 sm:hidden 藏起来，状态留着无害 */
@@ -307,6 +368,7 @@ function onDocScroll(e: Event) {
 onMounted(() => {
   offSync = onSyncStatus((s) => (syncStatus.value = s))
   window.addEventListener('meow:webdav', onWebdavChange)
+  window.addEventListener('meow:prefs', onPrefsChanged)
   window.addEventListener('meow:fav-updates-changed', onFavUpdatesChanged)
   // 页面错误态里的「换个站点」：下拉状态在顶栏，页面只能发事件
   window.addEventListener('meow:open-sites', onOpenSites)
@@ -320,6 +382,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   offSync?.()
   window.removeEventListener('meow:webdav', onWebdavChange)
+  window.removeEventListener('meow:prefs', onPrefsChanged)
   window.removeEventListener('meow:fav-updates-changed', onFavUpdatesChanged)
   window.removeEventListener('meow:open-sites', onOpenSites)
   document.removeEventListener('keydown', onDocKey)

@@ -4,7 +4,7 @@
   "capability": "runtime",
   "required": false,
   "fatal": false,
-  "version": "0.2.4",
+  "version": "0.2.5",
   "exec": "node",
   "execFallback": ["../node/node.exe", "../node/node", "node.exe"],
   "args": ["server.js"],
@@ -30,7 +30,9 @@
     "_hongguo_why": "红果短剧门面（/hongguo/*）的持久化目录：存上游 device_id/keystore 与列表缓存。必须放可写且升级不丢的目录，否则每次重新注册设备（上游有频控）。",
     "HONGGUO_DATA_DIR": "{appData}/data/hongguo",
     "_catrt_why": "猫源（猫爪/猫影视 Node 整包）缓存与配置状态目录：下载的壳/真身 bundle、cache 与 host-profile 都落这里，升级要保留。",
-    "CATRT_DATA": "{appData}/data/catnode"
+    "CATRT_DATA": "{appData}/data/catnode",
+    "_bili_why": "B 站引擎（bili:）的 Cookie 与画质/评论偏好目录：cookie.txt 不入库、不写日志，升级需保留登录态。",
+    "BILI_DATA_DIR": "{appData}/data/bili"
   },
   "inject": {
     "target": "{appData}/data/policy.json",

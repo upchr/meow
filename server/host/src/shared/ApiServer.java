@@ -105,12 +105,19 @@ public class ApiServer {
      * drpy 插件，TV/iOS 走端内 node 模块（同一份 server/drpy 载荷）。
      */
     private static final Map<String, String> BUILTIN_CMS = new HashMap<>();
+    /**
+     * 内置 B 站站点 key（不走配置导入，默认出现在站点列表）。
+     * 用短 key `bili` 与 api `bili:bili` / 历史记录里的源 key 保持一致；
+     * 旧版手工导入的同引擎配置在 sitesJson/implementedSiteKeys 里自动去重。
+     */
+    private static final String BUILTIN_BILI_KEY = "bili";
     /** 内置源走本机 Node 门面（签名+分页聚合），单独给更长读超时，不拖慢普通采集站。 */
     private static final int BUILTIN_CMS_READ_MS = 15_000;
     static {
         BUILTIN_CMS.put("红果", "/hongguo/cms");
         SITES.put("Douban", "豆瓣");
         SITES.put("红果", "红果短剧");
+        SITES.put(BUILTIN_BILI_KEY, "哔哩哔哩");
         SITES.put("YGP", "豆瓣预告");
         SITES.put("Config", "配置中心");
         SITES.put("Duopan", "闪电优汐");
@@ -2588,6 +2595,23 @@ public class ApiServer {
                 handleCatProxy(ex);
                 return;
             }
+            // B 站引擎的 MPD / XML 弹幕 / 直播清单 / 字幕（bili: 引擎在 Node 运行时里，这里做转发）
+            if ("/api/bili/mpd".equals(path)) {
+                handleBiliRelay(ex, "/bili/mpd");
+                return;
+            }
+            if ("/api/bili/danmaku".equals(path)) {
+                handleBiliRelay(ex, "/bili/danmaku");
+                return;
+            }
+            if ("/api/bili/live".equals(path)) {
+                handleBiliRelay(ex, "/bili/live");
+                return;
+            }
+            if ("/api/bili/subtitle".equals(path)) {
+                handleBiliRelay(ex, "/bili/subtitle");
+                return;
+            }
             if ("/api/proxy/test".equals(path)) {
                 handleProxyTest(ex);
                 return;
@@ -3788,8 +3812,8 @@ public class ApiServer {
             // 放进 warmup 只会多一条 fail。
             for (String k : implementedSiteKeys()) {
                 if (sources.NativeSources.get(k) != null) continue;
-                // 内置红果源走 Node 门面，没有 jar 类可预热；预热只会把它误标成 unsupported（TV 实测）
-                if (isBuiltinCmsSite(k)) continue;
+                // 内置源（红果/B站）走 Node 门面/引擎，没有 jar 类可预热；预热只会把它误标成 unsupported（TV 实测）
+                if (isBuiltinSite(k)) continue;
                 if (routes.HealthRoutes.isSkipped(k)) continue;
                 out.add(k);
             }
@@ -3822,7 +3846,7 @@ public class ApiServer {
          */
         if (site == null || site.isEmpty()) return false;
         if (CACHE.containsKey(site)) return false;
-        if (isBuiltinCmsSite(site)) return false;
+        if (isBuiltinSite(site)) return false;
         try {
             /*
              * ★ 预热也要有超时，否则一个慢源就把整轮预热卡死。
@@ -4428,6 +4452,21 @@ public class ApiServer {
             String guardOut = core.Jars.forwardGuard(site, action, body,
                     EXT.getOrDefault(site, ""));
             if (guardOut != null) return guardOut;
+
+            // 内置 B 站站点（api="bili:bili"）：无需导入配置，直接走 Node 里的 bili 引擎
+            if (isBuiltinBiliSite(site)) {
+                String out = callScriptRuntime(site, "bili:bili", action, body);
+                long cost = System.currentTimeMillis() - t0;
+                boolean ok = !isErrorPayload(out);
+                int count = 0;
+                try {
+                    JSONArray list = new JSONObject(out).optJSONArray("list");
+                    if (list != null) count = list.length();
+                } catch (Throwable ignored) {
+                }
+                routes.HealthRoutes.record(site, ok, ok ? null : "empty payload", cost, count);
+                return out;
+            }
 
             String directApi = API.get(site);
             boolean builtinCms = false;
@@ -7428,7 +7467,9 @@ public class ApiServer {
                 // HPP 插件（HGhub Plugin Protocol，drpy 内置 HPP 引擎）：`hpp:<meta.id>`
                 || a.startsWith("hpp:")
                 // 猫源（猫爪 / 猫影视 / xiugou-tv `.js.md5` Node 整包源）：`cat:node`
-                || a.startsWith("cat:");
+                || a.startsWith("cat:")
+                // B 站引擎（内置 `bili:`）：Web 接口 + DASH MPD + XML 弹幕
+                || a.startsWith("bili:");
     }
 
     /**
@@ -8070,6 +8111,36 @@ public class ApiServer {
     }
 
     /**
+     * B 站引擎（drpy 内置 `bili-engine.js`）的 Node 运行时地址。
+     *
+     * <p>顺序：drpyRuntimeAddr（移动端 19342 / Docker）→ hgxRuntimeAddr（19332）
+     * → parkRuntimeAddr → 非 QuickJS 的 jsRuntime。只剩 QuickJS 时返回空串，
+     * 调用方给出「该源需要 Node 运行时（B站引擎）」提示。
+     */
+    private static String biliRuntimeAddr() {
+        String d = drpyRuntimeAddr();
+        if (!d.isEmpty()) return d;
+        String hgx = hgxRuntimeAddr();
+        if (!hgx.isEmpty()) return hgx;
+        String park = parkRuntimeAddr();
+        if (!park.isEmpty()) return park;
+        String js = "";
+        boolean quick = false;
+        try {
+            JSONObject p = loadPolicy();
+            js = p.optString("jsRuntime", "").trim();
+            quick = "quickjs".equalsIgnoreCase(p.optString("jsRuntimeKind", ""));
+        } catch (Throwable ignored) {
+            /* policy 读失败按未配置处理 */
+        }
+        if (js.isEmpty()) js = System.getenv().getOrDefault("MEOW_JS_RUNTIME", "").trim();
+        js = js.replaceAll("/$", "");
+        if (isLocalQuickJsBase(js)) quick = true;
+        if (!js.isEmpty() && !quick) return js;
+        return "";
+    }
+
+    /**
      * 这个地址是否正好指向「本机的 Node 运行时」（drpy / 端内 node 模块）。
      *
      * <p>只给内置红果门面用（/hongguo/stream 在 127.0.0.1:<runtime port>，Docker
@@ -8208,11 +8279,33 @@ public class ApiServer {
         return key != null && BUILTIN_CMS.containsKey(key);
     }
 
+    private static boolean isBuiltinBiliSite(String key) {
+        return key != null && BUILTIN_BILI_KEY.equals(key);
+    }
+
+    /** 所有默认内置、不依赖导入配置/源包的站点（红果 / B 站）。 */
+    private static boolean isBuiltinSite(String key) {
+        return isBuiltinCmsSite(key) || isBuiltinBiliSite(key);
+    }
+
+    private static boolean isBiliApi(String api) {
+        return api != null && api.trim().toLowerCase().startsWith("bili:");
+    }
+
     /** 站点稳定排序权重：豆瓣 0，内置源 1，其余 2（见 sitesJson）。 */
     private static int siteOrderRank(String key, String name) {
         if ("Douban".equalsIgnoreCase(key) || "豆瓣".equals(name)) return 0;
-        if (isBuiltinCmsSite(key)) return 1;
+        if (isBuiltinSite(key)) return 1;
         return 2;
+    }
+
+    /** 对外下发的站点 api：内置 B 站走 bili: 引擎，红果走 builtin:hongguo。 */
+    private static String siteApiOut(String key) {
+        String api = API.get(key);
+        if (api != null && !api.isEmpty()) return api;
+        if (isBuiltinBiliSite(key)) return "bili:bili";
+        if (isBuiltinCmsSite(key)) return "builtin:hongguo";
+        return "csp_" + key;
     }
 
     /**
@@ -8332,7 +8425,9 @@ public class ApiServer {
         boolean usePy = !pyBase.isEmpty();
         boolean isCat = api != null && api.trim().toLowerCase().startsWith("cat:");
         String catBase = isCat ? catRuntimeAddr() : "";
-        boolean isJs = !isPark && !isHgx && !isCat && !isPyApi(api);
+        boolean isBili = api != null && api.trim().toLowerCase().startsWith("bili:");
+        String biliBase = isBili ? biliRuntimeAddr() : "";
+        boolean isJs = !isPark && !isHgx && !isCat && !isBili && !isPyApi(api);
         /*
          * `.js` 引擎选择（policy.jsRuntimePrefer）：
          * - node（默认）：有 drpy 地址就发 node，连不上回落 jsRuntime
@@ -8351,7 +8446,8 @@ public class ApiServer {
                 && (jsBase.isEmpty() || !preferQuickJs);
         String jsTarget = drpyFirst ? drpyBase : jsBase;
         String base = isCat ? catBase
-                : (isPark ? parkBase : (isHgx ? hgxBase : (usePy ? pyBase : jsTarget)));
+                : (isBili ? biliBase
+                : (isPark ? parkBase : (isHgx ? hgxBase : (usePy ? pyBase : jsTarget))));
         /*
          * TV 的 jsRuntime 是 QuickJS（policy.jsRuntimeKind=quickjs），它跑不了
          * park:/hgx:（两者都依赖 Node 载荷里的引擎）。没装 Node 时原来会回落到
@@ -8370,10 +8466,16 @@ public class ApiServer {
         if (quickjsOnly && isHgx && hgxRuntimeAddr().isEmpty()) {
             return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（HGhubX 引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
         }
+        if (quickjsOnly && isBili && biliRuntimeAddr().isEmpty()) {
+            return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（B站引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
+        }
         if (base.isEmpty()) {
-            // park:/hgx:/cat: 缺的是 Node 引擎，别让用户去翻 jsRuntime 配置
+            // park:/hgx:/cat:/bili: 缺的是 Node 引擎，别让用户去翻 jsRuntime 配置
             if (isCat) {
                 return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（猫源引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
+            }
+            if (isBili) {
+                return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（B站引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
             }
             return (isPark || isHgx)
                     ? "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（Park/HGhubX 引擎）；请先启动 Node 运行时\"}"
@@ -8383,7 +8485,7 @@ public class ApiServer {
         if (!usePy && isPyApi(api) && !runtimeSupportsPy()) {
             return "{\"code\":-1,\"msg\":\"jsRuntime 只支持 .js：.py 源需要 pyrt 或内嵌 CPython（当前运行时 /health 报告 py=false）\"}";
         }
-        String kind = isCat ? "cat runtime" : (isPark ? "park runtime" : (isHgx ? "hgx runtime" : (usePy ? "py runtime" : "js runtime")));
+        String kind = isCat ? "cat runtime" : (isBili ? "bili runtime" : (isPark ? "park runtime" : (isHgx ? "hgx runtime" : (usePy ? "py runtime" : "js runtime"))));
         try {
             String out = postToScriptRuntime(base, site, api, action, body);
             /*
@@ -8469,6 +8571,19 @@ public class ApiServer {
             if (isCat) {
                 // 移动端/Park fallback：状态文件里 drpy 端口过期时，19332 的 park-server
                 // 也挂了同一个 cat-engine，可以兜住；再不行才报 Connection refused。
+                for (String altRaw : new String[]{hgxRuntimeAddr(), parkRuntimeAddr(), jsBase}) {
+                    String alt = altRaw == null ? "" : altRaw.trim().replaceAll("/$", "");
+                    if (alt.isEmpty() || isLocalQuickJsBase(alt) || sameRuntime(alt, base)) continue;
+                    try {
+                        return postToScriptRuntime(alt, site, api, action, body);
+                    } catch (java.net.ConnectException ignored) {
+                        /* 继续试下一个 Node 运行时 */
+                    }
+                }
+                if (!drpyBase.isEmpty() && sameRuntime(base, drpyBase)) clearDrpyRuntimeState();
+            }
+            if (isBili) {
+                // B 站引擎同样挂在 drpy 与 park-server 上；drpy 状态过期时兜底到 19332/其它 Node
                 for (String altRaw : new String[]{hgxRuntimeAddr(), parkRuntimeAddr(), jsBase}) {
                     String alt = altRaw == null ? "" : altRaw.trim().replaceAll("/$", "");
                     if (alt.isEmpty() || isLocalQuickJsBase(alt) || sameRuntime(alt, base)) continue;
@@ -13017,6 +13132,11 @@ public class ApiServer {
             sendJson(ex, 200, "{\"ok\":false,\"msg\":\"name required\"}");
             return;
         }
+        if (direct.startsWith("/api/bili/")) {
+            // B 站弹幕按 cid 精确直取，不需要标题搜索预取，也不能把相对地址写进负缓存
+            sendJson(ex, 200, "{\"ok\":true,\"skipped\":true,\"bili\":true}");
+            return;
+        }
         // 设置页可关（policy.json 的 danmakuPrefetch，默认开）
         if (!isDanmakuPrefetchEnabled()) {
             sendJson(ex, 200, "{\"ok\":true,\"disabled\":true}");
@@ -15925,6 +16045,17 @@ public class ApiServer {
             String name, String episode) throws IOException {
         String viaRaw = q.getOrDefault("via", "").trim().toLowerCase(java.util.Locale.ROOT);
         String via = "spider".equals(viaRaw) ? "spider" : "direct";
+        // B 站引擎：spider 返回的相对地址 `/api/bili/danmaku?cid=...`，直连运行时取精确 XML
+        if (direct.startsWith("/api/bili/")) {
+            String xml = fetchBiliDanmaku(direct);
+            String raw = xml == null ? "" : xml.trim();
+            boolean hasData = countTags(raw) > 0;
+            boolean validEmpty = !hasData && !raw.isEmpty() && raw.contains("<i");
+            sendDanmakuXml(ex, xml, "bilibili", "via=bili&direct=1",
+                    hasData ? "" : (validEmpty ? "no-data" : "failed"),
+                    hasData ? "" : (validEmpty ? "source-empty" : "bili-load-failed"));
+            return;
+        }
         String self = extractSelfDanmakuId(direct);
         if (self != null) {
             String xml = loadDanmakuById(self);
@@ -22700,7 +22831,7 @@ public class ApiServer {
                     || !doc.optString("spiderJvm", "").trim().isEmpty();
             o.put("ownSpider", ownSpider);
             java.util.Set<String> known = jarSpiderClasses();
-            int csp = 0, inJar = 0, dir = 0, script = 0, scriptPy = 0, park = 0, hgx = 0, hpp = 0, cat = 0;
+            int csp = 0, inJar = 0, dir = 0, script = 0, scriptPy = 0, park = 0, hgx = 0, hpp = 0, cat = 0, bili = 0;
             for (int i = 0; i < sites.length(); i++) {
                 JSONObject s = sites.optJSONObject(i);
                 if (s == null) continue;
@@ -22728,6 +22859,10 @@ public class ApiServer {
                 }
                 if (apiLow.startsWith("cat:")) {
                     cat++;
+                    continue;
+                }
+                if (apiLow.startsWith("bili:")) {
+                    bili++;
                     continue;
                 }
                 if (apiLow.endsWith(".py")) {
@@ -22778,6 +22913,7 @@ public class ApiServer {
             o.put("hgx", hgx);
             o.put("hpp", hpp);
             o.put("cat", cat);
+            o.put("bili", bili);
             /*
              * 本端能不能解加密源包：iOS 恒 false（见 Jars.guardSupported）。
              * 前端/文案据此把「本端不支持」和「源包坏了」分开说。
@@ -22802,12 +22938,12 @@ public class ApiServer {
              * park:/hgx:/hpp: 只认 Node 引擎（判据见 nodeEngineUsable）。
              * 以前这两类根本没进统计，摊上"四个桶全 0"就被读成"仓坏了"。
              */
-            boolean engineUp = (park > 0 || hgx > 0 || hpp > 0 || cat > 0) && nodeEngineUsable();
+            boolean engineUp = (park > 0 || hgx > 0 || hpp > 0 || cat > 0 || bili > 0) && nodeEngineUsable();
             o.put("runtime", rtUp ? "up" : (script > 0 ? "down" : "na"));
             o.put("runtimePy", rtUp ? (rtPy ? "yes" : "no") : "unknown");
-            o.put("nodeEngine", (park + hgx + hpp + cat) > 0 ? (engineUp ? "up" : "down") : "na");
+            o.put("nodeEngine", (park + hgx + hpp + cat + bili) > 0 ? (engineUp ? "up" : "down") : "na");
             int scriptUsable = rtUp ? (script - scriptPy) + (rtPy ? scriptPy : 0) : 0;
-            int engineUsable = engineUp ? park + hgx + hpp + cat : 0;
+            int engineUsable = engineUp ? park + hgx + hpp + cat + bili : 0;
             int usable = inJar + dir + scriptUsable + engineUsable;
             /*
              * 给人看的一句话。用户不需要知道 csp_ 是什么，只需要知道
@@ -22819,7 +22955,7 @@ public class ApiServer {
              *   hintDetail = 长解释，留给 title
              */
             o.put("usable", usable);
-            int needNode = (engineUp ? 0 : park + hgx + hpp + cat) + ((!rtUp && script > scriptPy) ? (script - scriptPy) : 0);
+            int needNode = (engineUp ? 0 : park + hgx + hpp + cat + bili) + ((!rtUp && script > scriptPy) ? (script - scriptPy) : 0);
             int needPy = rtUp ? (rtPy ? 0 : scriptPy) : scriptPy;
             /*
              * 本机现用 jar 覆盖不到的类：切到这个仓会换成它自带的源包。
@@ -22847,7 +22983,7 @@ public class ApiServer {
             if (needNode > 0) gaps.add(needNode + " 站缺 Node 运行时");
             if (needPy > 0) gaps.add(needPy + " 站缺 Python 运行时");
             boolean nothingKnown = known == null && csp > 0
-                    && dir == 0 && script == 0 && park == 0 && hgx == 0 && hpp == 0 && cat == 0;
+                    && dir == 0 && script == 0 && park == 0 && hgx == 0 && hpp == 0 && cat == 0 && bili == 0;
             if (nothingKnown) {
                 // 本机没有内置 jar，也没有任何能直接判定的站：老实说"不知道"
                 o.put("hint", "判断不了（缺源包）");
@@ -23587,7 +23723,8 @@ public class ApiServer {
                 //   hgx: 同理（它是包 id，源包由 syncHgxSources 落到 hgx-sources）；
                 //   hpp: 同理（插件 id，插件由 hpp-sources 落盘）。
                 if (!api.startsWith("http") && !api.startsWith("js:") && !api.startsWith("park:")
-                        && !api.startsWith("hgx:") && !api.startsWith("hpp:") && !api.startsWith("cat:")) {
+                        && !api.startsWith("hgx:") && !api.startsWith("hpp:") && !api.startsWith("cat:")
+                        && !api.startsWith("bili:")) {
                     api = resolveUrl(configBase, api);
                 }
             } else if (api.startsWith("node:")) {
@@ -23765,6 +23902,7 @@ public class ApiServer {
             int hgxSites = 0;
             int hppSites = 0;
             int catSites = 0;
+            int biliSites = 0;
             for (int i = 0; i < kept.length(); i++) {
                 JSONObject s = kept.optJSONObject(i);
                 if (s == null) continue;
@@ -23773,6 +23911,7 @@ public class ApiServer {
                 else if (api.startsWith("hgx:")) hgxSites++;
                 else if (api.startsWith("hpp:")) hppSites++;
                 else if (api.startsWith("cat:")) catSites++;
+                else if (api.startsWith("bili:")) biliSites++;
                 else if (api.endsWith(".py")) pySites++;
                 else if (api.endsWith(".js") || api.contains(".js?")) jsSites++;
             }
@@ -23797,6 +23936,7 @@ public class ApiServer {
                     .put("hgxSites", hgxSites)
                     .put("hppSites", hppSites)
                     .put("catSites", catSites)
+                    .put("biliSites", biliSites)
                     // 引擎源页：这次导入会不会顺带拉脚本/插件（预览里先让用户看见）
                     .put("parkSources", absolutizeSpec(doc.optString("parkSources", "").trim(), url))
                     .put("hgxSources", absolutizeSpec(doc.optString("hgxSources", "").trim(), url))
@@ -24347,6 +24487,106 @@ public class ApiServer {
         }
     }
 
+    private static byte[] biliReadAll(InputStream in) throws IOException {
+        if (in == null) return new byte[0];
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[16 * 1024];
+        int n;
+        try {
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+        } finally {
+            try { in.close(); } catch (Exception ignored) { /* ignore */ }
+        }
+        return bo.toByteArray();
+    }
+
+    /**
+     * B 站引擎 GET 转发：`/api/bili/mpd`、`/api/bili/danmaku`、`/api/bili/live`、`/api/bili/subtitle`
+     * → Node 运行时的 `/bili/mpd`、`/bili/danmaku`、`/bili/live`、`/bili/subtitle`。
+     * 只转发固定路径 + 原 query，不接受任意目标。
+     */
+    private static void handleBiliRelay(HttpExchange ex, String runtimePath) throws Exception {
+        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        ex.getResponseHeaders().set("Access-Control-Expose-Headers",
+                "Content-Type, Content-Length, X-Danmaku-Source, X-Danmaku-Count, X-Danmaku-Empty, X-Danmaku-Params");
+        String method = ex.getRequestMethod();
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+            sendJson(ex, 405, "{\"code\":-1,\"msg\":\"method not allowed\"}");
+            return;
+        }
+        String base = biliRuntimeAddr();
+        if (base.isEmpty()) {
+            sendJson(ex, 503, "{\"code\":-1,\"msg\":\"B站引擎运行时未启动（需要 Node 运行时）\"}");
+            return;
+        }
+        String rawq = ex.getRequestURI().getRawQuery();
+        String target = base.replaceAll("/$", "") + runtimePath
+                + (rawq == null || rawq.isEmpty() ? "" : "?" + rawq);
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(target).openConnection();
+            c.setRequestMethod(method);
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(4_000);
+            c.setReadTimeout(15_000);
+            c.setRequestProperty("Accept", "text/xml, application/dash+xml, */*");
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            byte[] data = biliReadAll(in);
+            Headers oh = ex.getResponseHeaders();
+            String ct = c.getContentType();
+            if (ct != null && !ct.isEmpty()) oh.set("Content-Type", ct);
+            else if (code >= 400) oh.set("Content-Type", "application/json; charset=utf-8");
+            for (String h : new String[]{"X-Danmaku-Source", "X-Danmaku-Count", "X-Danmaku-Empty",
+                    "X-Danmaku-Params", "Cache-Control"}) {
+                String v = c.getHeaderField(h);
+                if (v != null && !v.isEmpty()) oh.set(h, v);
+            }
+            boolean isHead = "HEAD".equalsIgnoreCase(method);
+            if (isHead || data.length == 0) {
+                ex.sendResponseHeaders(code, -1);
+            } else {
+                ex.sendResponseHeaders(code, data.length);
+                ex.getResponseBody().write(data);
+            }
+            try { ex.getResponseBody().flush(); } catch (Exception ignored) { /* client gone */ }
+        } catch (Exception e) {
+            try {
+                sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(
+                        "B站引擎请求失败：" + String.valueOf(e.getMessage())) + "}");
+            } catch (Exception ignored) {
+                /* 已发响应头时无法再改状态码 */
+            }
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** 直取 B 站弹幕：把 spider 返回的相对地址 `/api/bili/danmaku?...` 转给运行时。 */
+    private static String fetchBiliDanmaku(String direct) {
+        try {
+            int qi = direct.indexOf('?');
+            String qp = qi >= 0 ? direct.substring(qi + 1) : "";
+            String base = biliRuntimeAddr();
+            if (base.isEmpty()) return "";
+            String url = base.replaceAll("/$", "") + "/bili/danmaku" + (qp.isEmpty() ? "" : "?" + qp);
+            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            try {
+                c.setRequestMethod("GET");
+                c.setConnectTimeout(4_000);
+                c.setReadTimeout(8_000);
+                c.setInstanceFollowRedirects(false);
+                int code = c.getResponseCode();
+                if (code >= 400) return "";
+                return new String(biliReadAll(c.getInputStream()), java.nio.charset.StandardCharsets.UTF_8);
+            } finally {
+                c.disconnect();
+            }
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     /**
      * 宽松解析：先按 JSON 试；失败了再剥一层伪装（BOM、前后非 JSON 垃圾、base64）。
      *
@@ -24533,8 +24773,8 @@ public class ApiServer {
      */
     private static boolean siteImplemented(String key) {
         if (key == null || key.isEmpty()) return false;
-        // 内置源（红果）：实现依赖 Node 运行时，但站点本身永远存在，不靠配置/类
-        if (isBuiltinCmsSite(key)) return true;
+        // 内置源（红果/B站）：实现依赖 Node 运行时，但站点本身永远存在，不靠配置/类
+        if (isBuiltinSite(key)) return true;
         if (sources.NativeSources.get(key) != null) return true;
         /*
          * 延迟转换窗口内（jar 还在后台转）不能把配置里声明的站点判成"没实现"。
@@ -24560,8 +24800,8 @@ public class ApiServer {
      * <p>原生源（豆瓣 / 预告 / 配置中心）不依赖配置，永远可见。
      */
     private static boolean siteVisible(String key) {
-        // 内置红果源不依赖配置：即使用户导入了替换式配置也应始终可用
-        if (isBuiltinCmsSite(key)) return true;
+        // 内置源不依赖配置：即使用户导入了替换式配置也应始终可用
+        if (isBuiltinSite(key)) return true;
         // 原生源（豆瓣 / 预告 / 配置中心）不依赖 jar，先答，省一次类查找
         if (sources.NativeSources.get(key) != null) return true;
         /*
@@ -24580,8 +24820,12 @@ public class ApiServer {
     private static List<String> implementedSiteKeys() {
         List<String> out = new ArrayList<>();
         synchronized (SITES) {
+            // 内置 B 站已是默认入口：用户此前手工导入的同引擎站点（key 不同）不再重复下发
+            boolean hasBuiltinBili = SITES.containsKey(BUILTIN_BILI_KEY);
             for (String key : SITES.keySet()) {
-                if (siteVisible(key)) out.add(key);
+                if (!siteVisible(key)) continue;
+                if (hasBuiltinBili && !BUILTIN_BILI_KEY.equals(key) && isBiliApi(API.get(key))) continue;
+                out.add(key);
             }
         }
         return out;
@@ -24662,9 +24906,10 @@ public class ApiServer {
             // 空壳里默认表有 44 个名字，但没有 jar 的站不能当“可用源”下发；
             // 有配置时，基线里没进配置的默认站也不再下发（见 siteVisible）
             if (!siteVisible(e.getKey())) continue;
+            if (!BUILTIN_BILI_KEY.equals(e.getKey()) && SITES.containsKey(BUILTIN_BILI_KEY)
+                    && isBiliApi(API.get(e.getKey()))) continue;
             JSONObject o = new JSONObject().put("key", e.getKey()).put("name", e.getValue())
-                    .put("api", API.getOrDefault(e.getKey(),
-                            isBuiltinCmsSite(e.getKey()) ? "builtin:hongguo" : "csp_" + e.getKey()));
+                    .put("api", siteApiOut(e.getKey()));
             String pk = SITE_PACK.get(e.getKey());
             if (pk != null && !pk.isEmpty()) {
                 JSONObject p = packs == null ? null : packs.optJSONObject(pk);
@@ -24858,7 +25103,7 @@ public class ApiServer {
                 if (key.isEmpty()) continue;
                 // 判类用 api 推导的运行时 key（见 probeKeyOf 注释），不能用中文展示 key
                 String probe = probeKeyOf(api, key);
-                if (isBuiltinCmsSite(key) || isBuiltinCmsSite(probe)) continue;
+                if (isBuiltinSite(key) || isBuiltinSite(probe)) continue;
                 if (siteVisible(probe)) continue;
                 markUnsupported(probe, unsupportedReasonFor(api));
             }
@@ -24874,7 +25119,7 @@ public class ApiServer {
             // 与 /api/sites 同源：没有实现的名字不下发（否则 TV 导入会拿到幽灵站）
             if (!siteImplemented(e.getKey())) continue;
             JSONObject o = new JSONObject().put("key", e.getKey()).put("name", e.getValue())
-                    .put("type", 3).put("api", "csp_" + e.getKey());
+                    .put("type", 3).put("api", siteApiOut(e.getKey()));
             String ext = EXT.get(e.getKey());
             if (ext != null) o.put("ext", ext);
             routes.HealthRoutes.SiteHealth h = routes.HealthRoutes.peek(e.getKey());

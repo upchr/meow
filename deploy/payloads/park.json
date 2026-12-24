@@ -12,6 +12,7 @@
     "*-engine.js",
     "*-worker.js",
     "*-host.js",
+    "bili-*.js",
     "sync-http*.js",
     "package.json",
     "package-lock.json"
@@ -38,6 +39,9 @@
     "hpp-host.js",
     "cat-engine.js",
     "cat-worker.js",
+    "bili-engine.js",
+    "bili-host.js",
+    "bili-api.js",
     "sync-http.js",
     "sync-http-worker.js"
   ],
@@ -51,6 +55,9 @@
     "hpp-host.js",
     "cat-engine.js",
     "cat-worker.js",
+    "bili-engine.js",
+    "bili-host.js",
+    "bili-api.js",
     "sync-http.js",
     "sync-http-worker.js",
     "package.json"

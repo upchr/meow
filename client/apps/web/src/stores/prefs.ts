@@ -19,6 +19,26 @@ import { exportLinePrefs, mergeLinePrefs } from './linePref'
 import { exportSeenRemarks, mergeSeenRemarks } from './favUpdates'
 import { getWatchStats, mergeWatchDays } from './watchStats'
 
+/** 首页源下拉里支持统一开关/排序的三个内置源（key 与站点表一致）。 */
+export const HOME_SOURCE_KEYS = ['Douban', '红果', 'bili'] as const
+export type HomeSourceKey = (typeof HOME_SOURCE_KEYS)[number]
+
+/** 规范化首页内置源顺序：去重、丢弃未知项、补齐缺失项（按默认顺序追加）。 */
+export function normalizeHomeSourceOrder(raw: unknown): HomeSourceKey[] {
+  const out: HomeSourceKey[] = []
+  const push = (v: unknown) => {
+    const k = String(v || '')
+    if ((HOME_SOURCE_KEYS as readonly string[]).includes(k) && !out.includes(k as HomeSourceKey)) {
+      out.push(k as HomeSourceKey)
+    }
+  }
+  if (Array.isArray(raw)) {
+    for (const x of raw) push(x)
+  }
+  for (const k of HOME_SOURCE_KEYS) push(k)
+  return out
+}
+
 export interface Prefs {
   // ---------------------------------------------------------------- 更新源
   /**
@@ -69,6 +89,14 @@ export interface Prefs {
    * 一个干净首屏（少一张 200+px 高的大卡，首屏多出两行卡片）。
    */
   homeHero: boolean
+  /** 外观 → 首页源下拉：是否显示豆瓣（关闭即禁用该入口） */
+  showDoubanSource: boolean
+  /** 外观 → 首页源下拉：是否显示红果短剧（关闭即禁用该入口） */
+  showHongguoSource: boolean
+  /** 外观 → 首页源下拉：是否显示哔哩哔哩 B 站（关闭即禁用该入口） */
+  showBiliSource: boolean
+  /** 外观 → 首页源下拉：豆瓣/红果/B站 的显示顺序 */
+  homeSourceOrder: HomeSourceKey[]
   /** 弹幕开关 */
   danmaku: boolean
   /**
@@ -393,6 +421,10 @@ export const DEFAULTS: Prefs = {
   gitAccel: DEFAULT_GIT_ACCEL,
   homeCols: 6,
   homeHero: true,
+  showDoubanSource: true,
+  showHongguoSource: true,
+  showBiliSource: true,
+  homeSourceOrder: [...HOME_SOURCE_KEYS],
   danmaku: true,
   // 2026-12-05 用户口径：默认稀疏（18s/55% 显示区）+ 65% 透明度，
   // 满屏弹幕在 TV 上又挤又挡脸，默认静一点。
@@ -568,6 +600,8 @@ export function getPrefs(): Prefs {
   }
   // GitHub 加速：嵌套对象，单独规范化（内置项补齐、非法前缀丢弃）
   out.gitAccel = normalizeGitAccel((raw as { gitAccel?: unknown }).gitAccel)
+  // 首页源顺序：数组字段不在上面的标量循环里，单独规范化
+  out.homeSourceOrder = normalizeHomeSourceOrder((raw as { homeSourceOrder?: unknown }).homeSourceOrder)
   // 枚举字段白名单（老数据的 'original' 不在这里 → 自动回落 contain）
   if (!['contain', 'cover', 'fill', 'stretchHigh', 'stretchWide'].includes(out.videoFit)) {
     out.videoFit = 'contain'
@@ -687,6 +721,9 @@ export function savePrefs(
     markSearchThreadsUserSet(patch)
   }
   const next = { ...getPrefs(), ...patch }
+  if ('homeSourceOrder' in patch) {
+    next.homeSourceOrder = normalizeHomeSourceOrder(patch.homeSourceOrder)
+  }
   cache = next
   try {
     localStorage.setItem(KEY, JSON.stringify(next))

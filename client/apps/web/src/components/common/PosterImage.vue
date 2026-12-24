@@ -27,8 +27,10 @@ const props = withDefaults(
      * 用户看到的就是"卡片先出来、图后到"（片库最明显）。前 12 张标 priority。
      */
     priority?: boolean
+    /** 普通提前加载：eager 但不抢高优先级（B 站封面体积小，整页先拉好，滚动时直接命中缓存） */
+    eager?: boolean
   }>(),
-  { src: '', alt: '', proxied: true, imgClass: '', priority: false },
+  { src: '', alt: '', proxied: true, imgClass: '', priority: false, eager: false },
 )
 
 const failed = ref(false)
@@ -81,7 +83,7 @@ function retry(e: Event) {
       v-if="url && !failed"
       :src="url"
       :alt="alt"
-      :loading="priority ? 'eager' : 'lazy'"
+      :loading="priority || eager ? 'eager' : 'lazy'"
       :fetchpriority="priority ? 'high' : 'auto'"
       decoding="async"
       referrerpolicy="no-referrer"

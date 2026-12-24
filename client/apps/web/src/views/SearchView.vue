@@ -86,6 +86,7 @@ import { hasNativeInput, nativeInputText, shouldUseNativeInput, beginInlineInput
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { isScoreRemarks } from '@/utils/remarks'
 import { isTvEnv, isWideLayout } from '@/compat/shell'
+import { fetchBiliSearchSuggest } from '@/api/bili'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
 useReturnRestore('search')
@@ -112,7 +113,87 @@ const emptyHint = computed(() => {
   return '换个关键词，或扩大搜索范围再试'
 })
 const scope = ref<'current' | 'all'>('all')
+// B 站源（仅当前站点搜索）：细分类型 / 排序 / 时长筛选
+const biliType = ref('all')
+const biliOrder = ref('totalrank')
+const biliDuration = ref('0')
+const currentIsBili = computed(() => {
+  const s = store.sites.find((x) => x.key === store.current)
+  const api = String(s?.api || '')
+  return api.startsWith('bili:') || api === 'builtin:bili'
+})
+const BILI_TYPES = [
+  { v: 'all', n: '综合' },
+  { v: 'video', n: '视频' },
+  { v: 'media_bangumi', n: '番剧' },
+  { v: 'media_ft', n: '影视' },
+  { v: 'live', n: '直播' },
+]
+const BILI_ORDERS = [
+  { v: 'totalrank', n: '综合排序' },
+  { v: 'click', n: '最多播放' },
+  { v: 'pubdate', n: '最新发布' },
+  { v: 'dm', n: '最多弹幕' },
+  { v: 'stow', n: '最多收藏' },
+]
+const BILI_DURATIONS = [
+  { v: '0', n: '全部时长' },
+  { v: '1', n: '10分钟以下' },
+  { v: '2', n: '10-30分钟' },
+  { v: '3', n: '30-60分钟' },
+  { v: '4', n: '60分钟以上' },
+]
+function biliSearchOpts(): Record<string, string> | undefined {
+  if (!currentIsBili.value) return undefined
+  const o: Record<string, string> = {}
+  if (biliType.value !== 'all') o.search_type = biliType.value
+  if (biliType.value === 'all' || biliType.value === 'video') {
+    if (biliOrder.value !== 'totalrank') o.order = biliOrder.value
+    if (biliDuration.value !== '0') o.duration = biliDuration.value
+  }
+  return Object.keys(o).length ? o : undefined
+}
+function pickBiliFilter(kind: 'type' | 'order' | 'duration', v: string): void {
+  if (kind === 'type') biliType.value = v
+  else if (kind === 'order') biliOrder.value = v
+  else biliDuration.value = v
+  void run()
+}
 const keyword = ref(wd.value)
+/** B 站搜索联想词（仅当前站点是 B 站时请求） */
+const biliSuggest = ref<string[]>([])
+const biliSuggestLoading = ref(false)
+let biliSuggestSeq = 0
+let biliSuggestTimer = 0
+watch(keyword, (val) => {
+  if (!currentIsBili.value) {
+    biliSuggest.value = []
+    biliSuggestLoading.value = false
+    return
+  }
+  const k = String(val || '').trim()
+  window.clearTimeout(biliSuggestTimer)
+  if (!k) {
+    biliSuggest.value = []
+    biliSuggestLoading.value = false
+    return
+  }
+  biliSuggestTimer = window.setTimeout(() => {
+    const seq = ++biliSuggestSeq
+    biliSuggestLoading.value = true
+    void fetchBiliSearchSuggest(store.current, k)
+      .then((r) => {
+        if (seq !== biliSuggestSeq) return
+        biliSuggest.value = (r.list || []).slice(0, 8)
+      })
+      .catch(() => {
+        if (seq === biliSuggestSeq) biliSuggest.value = []
+      })
+      .finally(() => {
+        if (seq === biliSuggestSeq) biliSuggestLoading.value = false
+      })
+  }, 220)
+})
 /** 搜索框（进页面自动聚焦，见 onMounted） */
 const inputEl = ref<HTMLInputElement | null>(null)
 /** 结果区锚点：手机上提交搜索后把结果滚进视野（键盘收起后不用手再滑一下） */
@@ -462,7 +543,7 @@ async function run(force = false, retry = 0, silent = false, resumeTaskId = '') 
       searchTaskId.value = ''
       // 单源搜索也建树：失败时至少能看到"请求发了、后端回了什么码"
       beginTrace('search', 'search')
-      const r = await fetchSearch(store.current, k, 1)
+      const r = await fetchSearch(store.current, k, 1, biliSearchOpts())
       if (runId !== runSeq) return
       const got = r.list || []
       // 静默刷新拿到空（源抖动）不要清掉上次的结果
@@ -719,7 +800,7 @@ async function loadMore() {
   loadingMore.value = true
   moreError.value = ''
   try {
-    const r = await fetchSearch(store.current, k, next)
+    const r = await fetchSearch(store.current, k, next, biliSearchOpts())
     if (runId !== runSeq) return
     const seen = new Set(list.value.map((i) => i.vod_id))
     const add = (r.list || []).filter((i) => !seen.has(i.vod_id))
@@ -828,6 +909,7 @@ watch(hotTab, () => void loadHot())
 /** 点热播榜条目 = 用这个片名发起搜索（进搜索态，让用户自己挑源） */
 function searchByName(name: string) {
   keyword.value = name
+  biliSuggest.value = []
   submit()
 }
 
@@ -1043,7 +1125,30 @@ onBeforeUnmount(() => {
       </button>
     </form>
 
-    
+    <!-- B 站搜索联想词（输入时下方展示，点选即搜） -->
+    <div
+      v-if="idle && currentIsBili && keyword.trim() && (biliSuggest.length || biliSuggestLoading)"
+      class="mx-auto mt-2 max-w-2xl rounded-xl border border-line bg-card/95 p-1.5 shadow-sm"
+    >
+      <div v-if="biliSuggestLoading && !biliSuggest.length" class="px-2.5 py-2 text-xs text-ink-3">
+        正在联想…
+      </div>
+      <button
+        v-for="s in biliSuggest"
+        :key="s"
+        type="button"
+        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
+        :title="s"
+        @click="searchByName(s)"
+      >
+        <svg class="h-3.5 w-3.5 shrink-0 text-ink-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
+        <span class="min-w-0 flex-1 truncate">{{ s }}</span>
+      </button>
+    </div>
+
     <!-- 结果区锚点：提交搜索后滚到这里（吸顶搜索条高度用 scroll-mt 让开） -->
     <div
       ref="resultsAnchor"
@@ -1167,6 +1272,67 @@ onBeforeUnmount(() => {
         仅当前站点
       </button>
       <span class="ml-auto text-[11px] text-ink-3 max-sm:hidden">下方胶囊是结果筛选，不重新搜索</span>
+    </div>
+
+    <!-- B 站搜索细分筛选：仅当前站点=B 站时显示；横向胶囊，TV 方向键可聚焦滚动 -->
+    <div
+      v-if="scope === 'current' && currentIsBili"
+      class="no-scrollbar mt-3 flex flex-col gap-1.5 overflow-x-auto pb-1"
+    >
+      <div class="flex w-max items-center gap-1.5">
+        <span class="shrink-0 text-[11px] text-ink-3">类型</span>
+        <button
+          v-for="t in BILI_TYPES"
+          :key="t.v"
+          type="button"
+          class="shrink-0 rounded-full border px-2.5 py-1 text-xs transition"
+          :class="
+            biliType === t.v
+              ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+              : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
+          "
+          :aria-pressed="biliType === t.v"
+          @click="pickBiliFilter('type', t.v)"
+        >
+          {{ t.n }}
+        </button>
+      </div>
+      <div v-if="biliType === 'all' || biliType === 'video'" class="flex w-max items-center gap-1.5">
+        <span class="shrink-0 text-[11px] text-ink-3">排序</span>
+        <button
+          v-for="o in BILI_ORDERS"
+          :key="o.v"
+          type="button"
+          class="shrink-0 rounded-full border px-2.5 py-1 text-xs transition"
+          :class="
+            biliOrder === o.v
+              ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+              : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
+          "
+          :aria-pressed="biliOrder === o.v"
+          @click="pickBiliFilter('order', o.v)"
+        >
+          {{ o.n }}
+        </button>
+      </div>
+      <div v-if="biliType === 'all' || biliType === 'video'" class="flex w-max items-center gap-1.5">
+        <span class="shrink-0 text-[11px] text-ink-3">时长</span>
+        <button
+          v-for="d in BILI_DURATIONS"
+          :key="d.v"
+          type="button"
+          class="shrink-0 rounded-full border px-2.5 py-1 text-xs transition"
+          :class="
+            biliDuration === d.v
+              ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+              : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
+          "
+          :aria-pressed="biliDuration === d.v"
+          @click="pickBiliFilter('duration', d.v)"
+        >
+          {{ d.n }}
+        </button>
+      </div>
     </div>
 
     <!-- 状态 -->

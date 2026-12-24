@@ -164,6 +164,13 @@ enum NodeBridge {
             let catData = docs.appendingPathComponent("gateway/catnode")
             try? FileManager.default.createDirectory(at: catData, withIntermediateDirectories: true)
             setenv("CATRT_DATA", catData.path, 1)
+            /*
+             * B 站引擎（`bili:`）：Cookie 与画质/评论偏好落 Documents/gateway/bili，
+             * 升级载荷不丢登录态；cookie.txt 不进日志、不入库。
+             */
+            let biliData = docs.appendingPathComponent("gateway/bili")
+            try? FileManager.default.createDirectory(at: biliData, withIntermediateDirectories: true)
+            setenv("BILI_DATA_DIR", biliData.path, 1)
         }
         let script = dir.appendingPathComponent("danmu_api/server.js").path
         guard FileManager.default.fileExists(atPath: script) else {

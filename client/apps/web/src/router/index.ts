@@ -31,6 +31,18 @@ const router = createRouter({
       name: 'play',
       component: () => import('@/views/PlayView.vue'),
     },
+    {
+      // B 站 UP 主完整空间（视频详情页「进入空间」/「查看完整空间」进入）
+      path: '/space/:mid',
+      name: 'bili-space',
+      component: () => import('@/views/SpaceView.vue'),
+    },
+    {
+      // B 站关注管理（UP 空间 / 我的关注进入）
+      path: '/bili/following',
+      name: 'bili-following',
+      component: () => import('@/views/FollowingView.vue'),
+    },
     // 投屏接收页：别人把会话投到本机时由它播放（保留弹幕）
     {
       path: '/ext-play',

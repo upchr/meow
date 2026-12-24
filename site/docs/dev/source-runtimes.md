@@ -688,3 +688,129 @@ node 模块）。
 
 * [配置系统](./config-system.md) · [API 契约](./api-contract.md) · [架构](./architecture.md)
 * [数据与状态](./data-state.md) · [Docker 部署](./docker.md) · [TV 接入](./tv-integration.md) · [iOS 运行时](./ios-runtime.md)
+
+## 十三、B 站内置源（`bili:`，2026-12-23）
+
+### 13.1 结论与配置
+
+独立 `bili:` 源引擎随 drpy Node 运行时发布，不新增端口/插件，也不复制 BBLLTV（MITNC-1.0）；
+接口实现参考 PiliPlus（GPL-3.0）与 newBV（MIT）的 Web 端公开接口。
+
+**站点已经是内置源**（与红果一样不用导入配置）：`ApiServer` 启动时把 key=`bili`、name=`哔哩哔哩`、
+api=`bili:bili` 写进内置站点基线（`BUILTIN_BILI_KEY` / `isBuiltinBiliSite`）；`/api/sites` 自动返回，
+`call()` 直接走 `callScriptRuntime(site, "bili:bili", action, body)`。旧版手工导入的 `bili:` 配置会从
+`sitesJson()` / `implementedSiteKeys()` 自动去重，不会出现两个 B 站入口；`/api/config/import` 也不会把
+`bili:` 前缀补成配置相对地址。后续如需拆成 `danmu_api` 式独立下载载荷，再从这里拆出。
+TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含 `bili-engine.js` /
+`bili-host.js` / `bili-api.js`。
+
+### 13.2 首页分类与自定义动作
+
+首页胶囊（开源应用式菜单索引）：**配置**（伪胶囊 `type_id=__bili_account__`，首页/分类页选中
+逻辑会跳过它，点击打开账号弹层）、推荐、热门、分区、动态、番剧、影视、直播、追番、收藏、历史、稍后再看。
+`filters` 给 `分区`（`rid`）、`追番`（`type=1..6`）、`番剧`（`season_type=1/4`）、`影视`（`season_type=2/3/5/7`）使用；
+`收藏` 的筛选组在前端切到该胶囊时通过 `fav_folders` 动态拉取收藏夹列表（横向胶囊）。筛选统一放在分类胶囊下方，
+**横向胶囊行**（不是左侧竖栏），TV 方向键聚焦时自动把当前项滚到该行可视区中间。
+历史/动态/收藏/追番/稍后再看未登录时返回可读的登录提示，不使用无意义重试；`动态` 的纯文字动态用
+`vod_id=dyn:<id>` 打开正文详情，`直播` 用 `vod_id=live:<roomid>`。
+历史/稍后再看列表条目携带 `bili_kid` / `bili_biz` / `bili_aid`，首页在该分类显示「可逐条移除 / 清空」工具栏
+（清空带 TV 焦点确认弹层）；单 P 视频 `part` 为 UUID 时回落显示视频标题。
+
+搜索（仅当前站点=B 站时）在搜索态显示细分筛选横向胶囊：类型（综合/视频/番剧/影视/直播）、排序
+（综合/最多播放/最新发布/最多弹幕/最多收藏）与时长（全部/10分钟以下/10-30/30-60/60分钟以上），
+透传 `/x/web-interface/wbi/search/type` 的 `search_type/order/duration`。
+
+| 动作 | 说明 |
+|---|---|
+| `home` / `category` / `search` / `detail` / `play` | CatVod 五动作；UGC `vod_id=BV...`，PGC `vod_id=ss<season_id>`，单集占位 `bili:ugc:<bvid>:<cid>:<aid>`、`bili:pgc:<ep_id>:<cid>:<bvid>`、`bili:live:<roomid>`；PGC 详情把 `section`（预告/PV/花絮）作为 `$$$` 额外线路追加；UGC 详情把 `ugc_season` 合集作为 `$$$` 额外线路追加，并带 `bili_mid` |
+| `account` | `op=status / qr_generate / qr_poll / set_cookie / logout / set_config`；扫码走 passport web qrcode，Cookie 落 `BILI_DATA_DIR/cookie.txt` 并同步 `pan-cookies.json` 的 `bili` 项；不写日志 |
+| `comments` | UGC 用视频 aid、PGC 用第一集 aid 作为 `oid`，WBI `/x/v2/reply/wbi/main` 游标分页（游客也能拿 20 条），旧版 `/x/v2/reply` 兜底 |
+| `replies` | `/x/v2/reply/reply` 楼中楼展开，按 `root`（主评论 rpid）+ `page` 分 20 条翻页 |
+| `related` | UGC `/x/web-interface/archive/related` 相关推荐（最多 12 条，详情页评论下方展示） |
+| `fav_folders` | 当前账号收藏夹列表（`/x/v3/fav/folder/created/list-all`），供首页收藏筛选胶囊使用 |
+| `space` | UP 主投稿列表（WBI `/x/space/wbi/arc/search`），UP 主空间页 `SpaceView` 展示头像/等级/签名/粉丝关注、关注按钮、投稿列表与排序分页 |
+| `space_info` | UP 主空间资料（WBI `/x/space/wbi/acc/info` + `/x/relation/stat` + `/x/relation`，失败回落 `/x/web-interface/card`） |
+| `like` / `coin` / `favorite` / `follow` / `triple` | 写操作：点赞/取消、投币、收藏/取消（可指定收藏夹 `media_id`，取消不指定时合并清全部收藏夹）、关注/取关、一键三连；表单 POST + `csrf=bili_jct`，需登录 |
+| `comment_add` | 发评论（`/x/v2/reply/add`），支持 `{root,parent}` 发楼中楼回复（有 `parent` 时缺 `root` 报错）；需登录 |
+| `comment_like` / `comment_del` / `comment_report` | 评论点赞/取消（`/x/v2/reply/action`）、删除（`/x/v2/reply/del`）、举报（`/x/v2/reply/report`，11 种原因）；需登录 |
+| `danmaku_send` / `danmaku_recall` / `danmaku_report` | 发弹幕（`/x/v2/dm/post`，返回 `dmid`）、撤回（`/x/dm/recall`）、举报（`/x/dm/report/add`，原因 1–12）；需登录 |
+| `history_del` / `history_clear` | 历史记录逐条删除（`/x/web-interface/history/delete`，kid 可由 kid/aid/bvid/ss 推导）与清空；需登录 |
+| `later_add` / `later_del` / `later_clear` | 稍后再看加入（`/x/v2/history/toview/add`，aid 可由 bvid 解析）、移除、清空；需登录 |
+
+设备指纹自举：写接口缺少 `buvid3` 时会请求 `/x/frontend/finger/spi` 取 `b_3/b_4`，补齐
+`buvid3/buvid4/b_nut` 后经 `saveCookie` 持久化，`account status` 返回 `buvidReady`。实测 `coin` 对少数视频仍可能返回
+`-401 非法访问`（补齐指纹后依旧，属视频/账号侧风控差异），另一视频投币成功；不要据此声称所有视频投币都已修复。
+
+### 13.3 播放 / 弹幕路由
+
+* `play` 返回 DASH MPD 相对地址 `/api/bili/mpd?type=mpd&kind=ugc|pgc&qn=...`、弹幕
+  `/api/bili/danmaku?cid=...` 以及字幕轨 `/api/bili/subtitle?url=...`（B 站字幕 JSON 转 WebVTT）；
+  直播 `play` 返回 `/api/bili/live?url=...`（HLS 清单改写分片/密钥走 `/api/proxy/stream`，仅限 B 站 CDN）。
+  DASH 请求固定用 `qn=127` 拉完整画质阶梯，`qualities` 返回全部可用档位；默认 `url` 仍按账号 `preferQn`
+  （`auto=80`，否则配置值）取最高可用 ≤ 配置档。前端切档保留当前播放位置，从该位置继续。
+  无 DASH 时回落 `durl` 代理。
+* 宿主 `/api/bili/mpd`、`/api/bili/danmaku`、`/api/bili/live`、`/api/bili/subtitle` 转发到 Node 运行时对应路径
+  （`biliRuntimeAddr()`：`drpyRuntimeAddr → hgxRuntimeAddr → parkRuntimeAddr → 非 QuickJS jsRuntime`）。
+  弹幕直取在 `handleDanmakuDirect` 里识别 `/api/bili/` 后直接取 XML，预取接口直接 skipped。
+* MPD 默认只保留 AVC 视频各档最高码率与最高码率 AAC 音频（可在账号弹层切换 `auto/avc/hevc/av1`，指定编码无片源时
+  回落 AVC），`SegmentBase` 透传；**每个画质 URL 的 MPD 只输出 `qn` 对应档位本身**（不再把 `≤qn` 整条阶梯放进
+  同一个 MPD，避免 dash.js ABR 自动切档造成画质标记不准/切档卡顿）；`BaseURL` 用相对
+  `../proxy/stream?url=...&referer=https%3A%2F%2Fwww.bilibili.com&ua=...`，兼容根路径与 fnOS 前缀。
+* MuMu TV 模拟器花屏排查：B 站浮层面板移除 `backdrop-blur-xl` 后，播放过程中打开 B 菜单/弹幕管理不再整块绿屏；
+  但部分视频（如 4:3 960x720 的 `BV1Lo1uBNEFC`）在 MuMu 上仍会偶发绿屏（已用 ffmpeg 抽帧确认源视频正常；
+  DASH 与渐进 MP4 均可复现，疑似模拟器 WebView/OMX 解码 surface 问题，真机待验证）。
+* 修复 `sync-http-worker.js` 对 B 站弹幕 `/x/v1/dm/list.so` 的 `Content-Encoding: deflate`
+  （实际为 raw deflate）的解压兜底，否则 TV/iOS worker 通道拿到压缩字节 → 空弹幕。
+
+### 13.4 环境变量与前端
+
+* `BILI_DATA_DIR`：drpy 插件 manifest 写 `{appData}/data/bili`；Docker `ENV BILI_DATA_DIR=/data/bili`
+  并挂 `/data/bili`；TV `meow-entry.cjs` 默认 `gateway/bili`；iOS `NodeBridge.swift` 设
+  `Documents/gateway/bili`。
+* 前端：`HomeView` 拦截伪胶囊打开 `components/bili/BiliAccountDialog.vue`（扫码/手动 Cookie/退出/
+  画质、编码与评论排序配置，Teleport + `data-tv-scope` + 返回键接管）；分类下筛选为横向胶囊行（收藏夹动态拉取）；
+  `CategoryView` 过滤伪胶囊；`DetailView` 为 `bili:` 源懒加载评论区（最热/最新、加载更多、楼中楼预览/展开全部回复、
+  只看 UP、超 180 字评论折叠/展开）、发评论、顶层与楼中楼每条评论的「赞/已赞」「回复」「举报」与自己的评论「删除」
+  （删除/举报均有确认/原因弹层，`data-tv-scope` + `data-tv-keep-open` + 返回键关闭）、行内回复框（`{root,parent}`
+  提交，`Escape` 关闭后延迟把焦点归还对应回复按钮）、B 站互动按钮（点赞/投币/一键三连/收藏夹选择弹层/稍后再看/
+  关注 UP/进入空间）、UP 主更多视频与相关推荐（UGC）；`SpaceView`（`/space/:mid`）展示 UP 主完整空间资料与投稿；
+  `SearchView` 当前站点为 B 站时展示细分筛选横向胶囊。
+* `PlayView`/`VideoPlayer` 直取 `/api/bili/subtitle` 的 WebVTT 字幕。B 站专属能力用 `isBiliPlay`
+  （站点 api 以 `bili:` 开头或 `builtin:bili`）门禁，其他源不渲染。入口在播放器底栏「弹」开关左侧：
+  `VideoPlayer` 新增 `#bar-extra` 插槽，`PlayView` 放一个粉色 B 图标按钮；点开是 B 站专属下拉菜单
+  （哔哩哔哩：播放画质〔显示当前档位〕、发弹幕、一键三连、弹幕管理）。子面板锚在底栏上方
+  `bottom-[4.25rem] right-3`：画质面板（当前档位 `data-tv-first`、切换保进度并持久化 `quality`、切档后延迟把焦点
+  钉回 B 图标）；发弹幕面板（滚动/顶部/底部、7 种颜色、当前进度、提交时按实际播放秒数发送，最近发送列表 2 分钟内可
+  撤回）；弹幕管理面板（「我发送的」/「举报弹幕」页签，举报列表按当前播放时间距离排序取 XML 里的 dmid，12 种原因，
+  TV 焦点在切页签/选条目后重新钉住）。底栏会随 5s 无操作自动隐藏，关闭面板/切档后先调用
+  `VideoPlayer` 暴露的 `wake()` 唤回底栏，再把焦点钉回 `[data-bili-menu-toggle]`（B 图标），否则隐藏态下
+  tv-nav 的 `items()` 会过滤掉该按钮、焦点退回暂停键。播放页壳层有 `__meowTvKeyOwner`，遥控 OK 走 `tgt.click()`
+  不经过 `tv-nav` 的 `enter()`，所以弹幕输入框自己在 `detail===0` 的 TV 点击里调用
+  `window.meowTv.inputText`；`DetailView` 的回复框仍走 `data-tv-native-input`。面板挂
+  `data-tv-keep-open`（`tv-nav.js` 新增支持）避免 `data-tv-scope` 20s 空闲自动派发 `Escape` 把回复/弹幕面板收起；
+  菜单与浮层互斥，并共用 `__meowTvConsumeBack` 返回链（先关浮层再走页面返回）。
+* 封面提速：`normalizePic()` 给 B 站 `hdslb.com` / `biliimg.com` 的 `/bfs/archive/` 与 `/bfs/live/` 封面自动追加 CDN 缩略图后缀
+  `@960w_540h_1c.webp`（实测单张 589KB/351ms → 73KB；原图直拉首屏多张易把电视本地图片代理占满），头像 `/bfs/face/` 保持原图；
+  本地 `PosterStore` 缓存键也随之变为缩略图地址。
+* 账号弹层配置项：常用画质（自动/1080P/720P/480P/360P）直接展示；高级设置用 `SettingsAdvanced` 折叠（更多画质档位
+  8K/杜比视界/HDR/4K/1080P60/1080P+、视频编码 `auto/avc/hevc/av1`、评论区默认排序 `1 最热 / 0 最新`），
+  不再在底部重复放「刷新登录状态」；保存到 `BILI_DATA_DIR/config.json`。
+* 设置 → 外观 → 首页源下拉：统一管理豆瓣/红果/B站三个内置源的开关与显示顺序（`showDoubanSource` /
+  `showHongguoSource` / `showBiliSource` 与 `homeSourceOrder`，默认全开、顺序 `豆瓣→红果→B站`，存 `meow.prefs`
+  并同步到 `SYNCED_PREF_KEYS` / `STATE_PREFS_SYNC`）。设置页每行有序号、上移/下移（TV 焦点重钉
+  `data-home-source-move`）和 Toggle；`AppHeader` 的源下拉按开关过滤并按顺序重排内置源，监听 `meow:prefs`，
+  关闭当前站点时自动回落到第一个可见源并 `setCurrent`。关闭只隐藏入口并避免停留在该源，不删除历史/收藏数据。
+* 2026-12-24 补全（详情/评论/首页/空间/历史）：
+  - 详情互动栏显示点赞/投币/收藏/分享数量，`interact_state` 初始化已赞/已投币/已收藏；「更多」含复制链接、分享、
+    不感兴趣（本地屏蔽并从推荐流隐藏）与举报视频（`video_report` 走 B 站稿件投诉接口）；
+  - 评论支持置顶徽标、评论图片展示、「只看带图」筛选、表情与 @ 用户快捷插入；排序/只看UP/加载更多沿用原实现；
+  - 首页新增「每周必看」「入站必刷」「排行榜」分类，推荐流「换一换」带 `_fresh` 触发刷新；搜索页当前为 B 站时
+    显示联想词（`search_suggest`）；
+  - `SpaceView` 新增「动态」「合集·系列」页签、空间内搜索与「我的关注」入口；`FollowingView`（`/bili/following`）
+    支持关注列表分页与取消关注（`space_dynamics` / `space_collections` / `following_list`）；
+  - 历史/稍后再看管理支持多选/全选批量移除、按 UP 与时间筛选；播放页 UGC 每 15 秒（及结束/切集）调用
+    `history_report` 上报观看进度。
+* 单测：`server/drpy/tests/bili.test.mjs`（WBI 向量、Cookie 解析、MPD/编码与单档位输出、QR 轮询、URLSearchParams、直播 HLS、
+  字幕 VTT、PGC 预告线路、历史/动态/稍后再看、收藏/追番/UP 主/合集、搜索细分筛选、互动写操作（含评论回复/点赞/删除/举报、
+  弹幕发送 `rnd`/撤回/举报）、三连、历史/稍后再看管理、空间信息与风控文案、完整画质阶梯与默认档位、相关推荐与楼中楼等，共 27 项）
+  已加入 `server/drpy/package.json` 的 `test` 链。

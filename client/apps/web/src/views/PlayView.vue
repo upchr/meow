@@ -41,6 +41,14 @@ import { skipWindowFrom, startAtFrom, subTracksFrom, subtitleFormat } from '@/ap
 import { isHi10p, nativeCanDecodeProbe, resolvePlaybackRoute, webCanDecodeVideo, webviewAudioCodecs } from '@/utils/playRoute'
 import type { MediaProbe } from '@/utils/playRoute'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
+import {
+  biliSaveConfig,
+  recallBiliDanmaku,
+  reportBiliDanmaku,
+  reportBiliHistory,
+  sendBiliDanmaku,
+  tripleBiliVideo,
+} from '@/api/bili'
 import { detectCodecCaps } from '@/utils/codecCaps'
 import { transcodeBadge, transcodeMediaInfo, type MediaSourceInfo } from '@/utils/mediaInfo'
 import { fmtSeekClock, transcodeRestartStart } from '@/utils/transcodeSeek'
@@ -990,7 +998,13 @@ const needsParser = computed(() => {
  */
 const spiderSkip = computed(() => skipWindowFrom(play.value?.skips))
 const spiderStartAt = computed(() => startAtFrom(play.value?.position))
-const playSubs = computed(() => subTracksFrom(play.value?.subs))
+const playSubs = computed(() =>
+  subTracksFrom(
+    (play.value?.subs || []).map((s) =>
+      s && typeof s.url === 'string' && s.url.startsWith('/api/') ? { ...s, url: absoluteApi(s.url) } : s,
+    ),
+  ),
+)
 /**
  * 端内原生播放器能直接吃的字幕地址（2026-11-27）。
  *
@@ -1002,6 +1016,8 @@ function nativeSubUrl(): string {
   for (const s of playSubs.value) {
     if (!s.url) continue
     if (subtitleFormat(s) === 'other') continue
+    // B 站字幕已由 /api/bili/subtitle 转成 VTT，直接给原生播放器，不再套外层代理
+    if (s.url.includes('/api/bili/subtitle')) return s.url
     return absoluteApi(proxyStream(s.url, undefined, { site }))
   }
   return ''
@@ -1607,6 +1623,430 @@ const currentIndex = computed(() => {
   if (byUrl >= 0) return byUrl
   if (!epName.value) return -1
   return playlist.value.findIndex((x) => x.name === epName.value)
+})
+
+// ---------------------------------------------------------------- B 站专属播放控制（发弹幕 / 播放页画质）
+
+const isBiliPlay = computed(() => {
+  const s = store.sites.find((x) => x.key === site)
+  const api = String(s?.api || '')
+  return api.startsWith('bili:') || api === 'builtin:bili'
+})
+const curBiliUgc = computed(() => {
+  if (!isBiliPlay.value) return null
+  const raw = String(playlist.value[currentIndex.value]?.url || rawId.value || '')
+  const m = /^bili:ugc:(BV[^:]+):(\d+):(\d+)$/.exec(raw)
+  if (!m) return null
+  return { raw, bvid: m[1], cid: m[2], aid: m[3] }
+})
+const BILI_DM_MODES = [
+  { label: '滚动', value: 1 },
+  { label: '顶部', value: 5 },
+  { label: '底部', value: 4 },
+] as const
+const BILI_DM_COLORS = [
+  { label: '白', value: 16777215, css: '#ffffff' },
+  { label: '红', value: 16711680, css: '#ff0000' },
+  { label: '橙', value: 16744192, css: '#ff7f00' },
+  { label: '黄', value: 16776960, css: '#ffff00' },
+  { label: '绿', value: 65280, css: '#00ff00' },
+  { label: '蓝', value: 255, css: '#0000ff' },
+  { label: '紫', value: 16711935, css: '#ff00ff' },
+] as const
+
+const biliDmOpen = ref(false)
+const biliDmText = ref('')
+const biliDmBusy = ref(false)
+const biliDmMsg = ref('')
+const biliDmErr = ref('')
+const biliDmMode = ref<number>(1)
+const biliDmColor = ref<number>(16777215)
+const biliDmProgress = ref(0)
+const biliQualityOpen = ref(false)
+const biliQualityBusy = ref(false)
+const biliMenuOpen = ref(false)
+
+// 一键三连（仅播放页 UGC）
+const biliTripleBusy = ref(false)
+const biliTripleDone = ref(false)
+const biliTripleMsg = ref('')
+const biliTripleErr = ref('')
+
+// 弹幕管理（撤回自己最近发送的 / 举报当前视频附近弹幕）
+interface BiliSentDm {
+  dmid: string
+  cid: string
+  bvid: string
+  text: string
+  at: number
+}
+const BILI_SENT_DM_KEY = 'meow.bili.dm.sent.v1'
+function readBiliSentDms(): BiliSentDm[] {
+  try {
+    const raw = localStorage.getItem(BILI_SENT_DM_KEY)
+    const arr = raw ? JSON.parse(raw) : []
+    if (!Array.isArray(arr)) return []
+    return arr.filter((x) => x && typeof x === 'object' && /^\d+$/.test(String(x.dmid || ''))).slice(0, 40)
+  } catch (_) {
+    return []
+  }
+}
+function persistBiliSentDms(): void {
+  try {
+    localStorage.setItem(BILI_SENT_DM_KEY, JSON.stringify(biliDmSent.value.slice(0, 40)))
+  } catch (_) { /* 配额满不阻断弹幕功能 */ }
+}
+const biliDmSent = ref<BiliSentDm[]>(readBiliSentDms())
+const biliCurrentSentDms = computed(() => {
+  const p = curBiliUgc.value
+  if (!p) return []
+  return biliDmSent.value.filter((x) => String(x.cid) === String(p.cid))
+})
+const biliDmManageOpen = ref(false)
+const biliDmView = ref<'mine' | 'report'>('mine')
+const biliMgmtMsg = ref('')
+const biliMgmtErr = ref('')
+const biliRecallingDmid = ref('')
+const biliDmReportList = ref<Array<{ dmid: string; text: string; time: number }>>([])
+const biliDmReportLoading = ref(false)
+const biliDmReportErr = ref('')
+const biliDmReportPicked = ref<{ dmid: string; text: string; time: number } | null>(null)
+const biliDmReportBusy = ref(false)
+const BILI_DM_REPORT_REASONS = [
+  { value: 7, label: '引战' },
+  { value: 9, label: '恶意刷屏' },
+  { value: 6, label: '垃圾广告' },
+  { value: 4, label: '人身攻击' },
+  { value: 8, label: '剧透' },
+  { value: 10, label: '视频无关' },
+  { value: 2, label: '色情低俗' },
+  { value: 1, label: '违法违禁' },
+  { value: 3, label: '赌博诈骗' },
+  { value: 5, label: '侵犯隐私' },
+  { value: 12, label: '青少年不良' },
+  { value: 11, label: '其他' },
+] as const
+const biliCurrentQualityName = computed(() => {
+  const i = currentQuality.value
+  const q = i >= 0 ? qualityList.value[i] : null
+  return q?.name || (i >= 0 ? `画质 ${i + 1}` : '默认')
+})
+
+function focusTvSelector(selector: string, delay = 0): void {
+  const apply = () => {
+    const el = document.querySelector<HTMLElement>(selector)
+    if (!el) return
+    // 不要在 TV 上调 el.focus()：壳的 TvBridge.isEditing() 会把方向键/OK 全部
+    // 放给 WebView，tv-nav 与 __meowTvKeyOwner 都收不到 enter，原生输入框也打不开。
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(el, true)
+    else el.focus()
+  }
+  if (delay > 0) {
+    setTimeout(apply, delay)
+    return
+  }
+  void nextTick(apply)
+}
+
+/** 底栏入口会随控制栏自动隐藏；关闭 B 站面板/切画质后要先唤回控制栏，B 图标才能被 tv-nav 聚焦。 */
+function wakeBiliBar(): void {
+  const p = player.value as unknown as { wake?: () => void } | undefined
+  p?.wake?.()
+}
+function closeBiliMenu(): void {
+  biliMenuOpen.value = false
+  wakeBiliBar()
+  focusTvSelector('[data-bili-menu-toggle]', 160)
+}
+function toggleBiliMenu(): void {
+  if (biliMenuOpen.value) {
+    closeBiliMenu()
+    return
+  }
+  biliQualityOpen.value = false
+  biliDmOpen.value = false
+  biliDmManageOpen.value = false
+  biliMenuOpen.value = true
+  biliTripleErr.value = ''
+  focusTvSelector('[data-bili-menu-panel] button[data-tv-first]')
+}
+function openBiliDm(): void {
+  biliMenuOpen.value = false
+  biliQualityOpen.value = false
+  biliDmManageOpen.value = false
+  biliDmOpen.value = true
+  biliDmErr.value = ''
+  biliDmMsg.value = ''
+  biliDmProgress.value = Math.max(0, Math.round(Number(player.value?.getTime?.() || 0) * 1000))
+  focusTvSelector('[data-bili-dm-input]')
+}
+/**
+ * 播放页有 `__meowTvKeyOwner`：遥控器 OK 走的是 `tgt.click()`，不会经过 tv-nav
+ * enter() 里的原生输入框分支（在手机端面板顶部也不会弹原生框）。所以 B 站弹幕
+ * 输入框自己在 TV 遥控触发（detail === 0）时弹原生输入框，触摸点击仍走聚焦。
+ */
+function onBiliDmInputClick(e: MouseEvent): void {
+  const el = e.currentTarget as HTMLTextAreaElement | null
+  if (!el || !isTvEnv() || e.detail !== 0) return
+  const bridge = (window as unknown as { meowTv?: { inputText?: (t: string, v: string, m: boolean) => unknown } }).meowTv
+  if (!bridge || typeof bridge.inputText !== 'function') return
+  const val = bridge.inputText(el.getAttribute('placeholder') || '发一条弹幕', el.value || '', false)
+  if (typeof val === 'string' && val !== el.value) {
+    el.value = val
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+}
+function closeBiliDm(): void {
+  biliDmOpen.value = false
+  wakeBiliBar()
+  focusTvSelector('[data-bili-menu-toggle]', 160)
+}
+function openBiliQuality(): void {
+  biliMenuOpen.value = false
+  biliDmOpen.value = false
+  biliDmManageOpen.value = false
+  biliQualityOpen.value = true
+  focusTvSelector('[data-bili-quality-panel] button[data-tv-first]')
+}
+function closeBiliQuality(): void {
+  biliQualityOpen.value = false
+  wakeBiliBar()
+  focusTvSelector('[data-bili-menu-toggle]', 160)
+}
+async function switchBiliQuality(url: string): Promise<void> {
+  if (!url || biliQualityBusy.value) return
+  if (url === String(play.value?.url || '')) {
+    closeBiliQuality()
+    return
+  }
+  biliQualityBusy.value = true
+  const at = Number(player.value?.getTime?.() || 0)
+  try {
+    biliQualityOpen.value = false
+    if (at > 1) refreshSeekAt.value = Math.floor(at)
+    await switchQuality(url)
+    // 画质偏好持久化：下次播放/切集默认沿用刚选的档位（仅保存 quality，保留 codec/commentsSort）
+    const qm = /[?&]qn=(\d+)/.exec(url)
+    if (qm && qm[1]) {
+      try {
+        await biliSaveConfig(site, { quality: qm[1] })
+      } catch (_) { /* 画质已切换；偏好保存失败不阻断播放 */ }
+    }
+    wakeBiliBar()
+    focusTvSelector('[data-bili-menu-toggle]', 180)
+  } finally {
+    biliQualityBusy.value = false
+  }
+}
+async function submitBiliDanmaku(): Promise<void> {
+  const p = curBiliUgc.value
+  const text = biliDmText.value.trim()
+  if (!p || !text || biliDmBusy.value) return
+  biliDmBusy.value = true
+  biliDmErr.value = ''
+  biliDmMsg.value = ''
+  try {
+    const sec = Number(player.value?.getTime?.() || 0)
+    if (sec >= 0) biliDmProgress.value = Math.round(sec * 1000)
+    const r = await sendBiliDanmaku(site, {
+      id: p.raw,
+      bvid: p.bvid,
+      cid: p.cid,
+      aid: p.aid,
+      msg: text,
+      progress: Math.max(0, Math.round(sec * 1000)),
+      mode: biliDmMode.value,
+      color: biliDmColor.value,
+      fontsize: 25,
+    })
+    const dmid = String(r?.dmid || '').trim()
+    if (dmid) {
+      const rec: BiliSentDm = { dmid, cid: p.cid, bvid: p.bvid, text, at: Date.now() }
+      biliDmSent.value = [rec, ...biliDmSent.value.filter((x) => x.dmid !== dmid)].slice(0, 40)
+      persistBiliSentDms()
+    }
+    biliDmText.value = ''
+    biliDmMsg.value = dmid ? '弹幕已发送（2 分钟内可撤回）' : '弹幕已发送'
+  } catch (e) {
+    biliDmErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    biliDmBusy.value = false
+  }
+}
+
+async function doBiliTriple(): Promise<void> {
+  const p = curBiliUgc.value
+  if (!p || biliTripleBusy.value || biliTripleDone.value) return
+  biliTripleBusy.value = true
+  biliTripleErr.value = ''
+  biliTripleMsg.value = ''
+  try {
+    await tripleBiliVideo(site, p.raw)
+    biliTripleDone.value = true
+    biliTripleMsg.value = '已三连：点赞 + 投币 + 收藏'
+  } catch (e) {
+    biliTripleErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    biliTripleBusy.value = false
+    if (biliMenuOpen.value) focusTvSelector('[data-bili-menu-triple]', 80)
+  }
+}
+
+function closeBiliDmManage(): void {
+  biliDmManageOpen.value = false
+  biliDmReportPicked.value = null
+  wakeBiliBar()
+  focusTvSelector('[data-bili-menu-toggle]', 160)
+}
+function openBiliDmManage(view: 'mine' | 'report' = 'mine'): void {
+  biliMenuOpen.value = false
+  biliQualityOpen.value = false
+  biliDmOpen.value = false
+  biliDmManageOpen.value = true
+  biliDmView.value = view
+  biliMgmtMsg.value = ''
+  biliMgmtErr.value = ''
+  biliDmReportPicked.value = null
+  if (view === 'report' && !biliDmReportList.value.length) void loadBiliDmReportList()
+  // 面板在同一拍内替换菜单，加一点延迟等 DOM/scope 稳定，避免焦点被底栏抢回
+  focusTvSelector(view === 'report' ? '[data-bili-dm-manage-tab="report"]' : '[data-bili-dm-manage-tab="mine"]', 120)
+}
+function switchBiliDmManageView(view: 'mine' | 'report'): void {
+  if (biliDmView.value === view) return
+  biliDmView.value = view
+  biliDmReportPicked.value = null
+  biliMgmtMsg.value = ''
+  biliMgmtErr.value = ''
+  if (view === 'report' && !biliDmReportList.value.length) void loadBiliDmReportList()
+  // 切换页签后焦点会因按钮重渲染落到面板外，钉回当前页签
+  focusTvSelector(view === 'report' ? '[data-bili-dm-manage-tab="report"]' : '[data-bili-dm-manage-tab="mine"]', 80)
+}
+async function recallBiliSentDm(rec: BiliSentDm): Promise<void> {
+  if (!rec?.dmid || biliRecallingDmid.value) return
+  biliRecallingDmid.value = rec.dmid
+  const inManage = biliDmManageOpen.value
+  if (inManage) {
+    biliMgmtMsg.value = ''
+    biliMgmtErr.value = ''
+  } else {
+    biliDmMsg.value = ''
+    biliDmErr.value = ''
+  }
+  try {
+    await recallBiliDanmaku(site, { cid: rec.cid, dmid: rec.dmid, bvid: rec.bvid })
+    biliDmSent.value = biliDmSent.value.filter((x) => x.dmid !== rec.dmid)
+    persistBiliSentDms()
+    if (inManage) biliMgmtMsg.value = '弹幕已撤回'
+    else biliDmMsg.value = '弹幕已撤回'
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    if (inManage) biliMgmtErr.value = msg
+    else biliDmErr.value = msg
+  } finally {
+    biliRecallingDmid.value = ''
+  }
+}
+async function loadBiliDmReportList(): Promise<void> {
+  if (biliDmReportLoading.value) return
+  biliDmReportLoading.value = true
+  biliDmReportErr.value = ''
+  biliDmReportPicked.value = null
+  try {
+    const url = danmakuUrl.value
+    if (!url) throw new Error('当前没有可用弹幕源')
+    const res = await fetch(url, { credentials: 'omit' })
+    if (!res.ok) throw new Error(`弹幕加载失败（HTTP ${res.status}）`)
+    const xml = await res.text()
+    const doc = new DOMParser().parseFromString(xml, 'text/xml')
+    const nodes = Array.from(doc.getElementsByTagName('d'))
+    const now = Number(player.value?.getTime?.() || 0)
+    const arr: Array<{ dmid: string; text: string; time: number }> = []
+    for (const el of nodes) {
+      const p = String(el.getAttribute('p') || '')
+      const parts = p.split(',')
+      const dmid = String(parts[7] || '').trim()
+      const text = String(el.textContent || '').replace(/\s+/g, ' ').trim()
+      if (!/^\d+$/.test(dmid) || !text) continue
+      const time = parseFloat(parts[0]) || 0
+      arr.push({ dmid, text, time })
+    }
+    arr.sort((a, b) => Math.abs(a.time - now) - Math.abs(b.time - now))
+    biliDmReportList.value = arr.slice(0, 16)
+    if (!arr.length) biliDmReportErr.value = '当前弹幕池为空，暂无可举报弹幕'
+  } catch (e) {
+    biliDmReportList.value = []
+    biliDmReportErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    biliDmReportLoading.value = false
+  }
+}
+function pickBiliDmReportTarget(item: { dmid: string; text: string; time: number }): void {
+  biliDmReportPicked.value = item
+  biliMgmtMsg.value = ''
+  biliMgmtErr.value = ''
+  focusTvSelector('[data-bili-dm-reason-first]', 120)
+}
+async function submitBiliDmReport(reason: number): Promise<void> {
+  const p = curBiliUgc.value
+  const item = biliDmReportPicked.value
+  if (!p || !item || biliDmReportBusy.value) return
+  biliDmReportBusy.value = true
+  biliMgmtMsg.value = ''
+  biliMgmtErr.value = ''
+  try {
+    await reportBiliDanmaku(site, { cid: p.cid, dmid: item.dmid, bvid: p.bvid, reason })
+    biliMgmtMsg.value = '已提交弹幕举报'
+    biliDmReportPicked.value = null
+  } catch (e) {
+    biliMgmtErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    biliDmReportBusy.value = false
+  }
+}
+
+watch(currentIndex, () => {
+  biliMenuOpen.value = false
+  biliDmOpen.value = false
+  biliQualityOpen.value = false
+  biliDmManageOpen.value = false
+  biliDmReportPicked.value = null
+  biliDmReportList.value = []
+  biliTripleDone.value = false
+  biliTripleMsg.value = ''
+  biliTripleErr.value = ''
+  biliDmMsg.value = ''
+  biliDmErr.value = ''
+  biliMgmtMsg.value = ''
+  biliMgmtErr.value = ''
+})
+const biliOverlayOpen = computed(
+  () => biliMenuOpen.value || biliDmOpen.value || biliQualityOpen.value || biliDmManageOpen.value,
+)
+let __biliOverlayBack: (() => boolean) | null = null
+let __biliOverlayBackPrev: (() => boolean) | null = null
+watch(biliOverlayOpen, (open) => {
+  const w = window as unknown as { __meowTvConsumeBack?: (() => boolean) | null }
+  if (open) {
+    const prev = w.__meowTvConsumeBack
+    __biliOverlayBackPrev = prev ?? null
+    __biliOverlayBack = () => {
+      if (biliQualityOpen.value) closeBiliQuality()
+      else if (biliDmOpen.value) closeBiliDm()
+      else if (biliDmManageOpen.value) {
+        if (biliDmReportPicked.value) biliDmReportPicked.value = null
+        else closeBiliDmManage()
+      } else if (biliMenuOpen.value) closeBiliMenu()
+      w.__meowTvConsumeBack = __biliOverlayBackPrev
+      __biliOverlayBack = null
+      return true
+    }
+    w.__meowTvConsumeBack = __biliOverlayBack
+  } else if (w.__meowTvConsumeBack === __biliOverlayBack) {
+    w.__meowTvConsumeBack = __biliOverlayBackPrev
+    __biliOverlayBack = null
+  }
 })
 
 /** 切到指定集（上一集 / 下一集 / 选集面板共用） */
@@ -5053,8 +5493,30 @@ function posterPic(): string {
   }
 }
 
+let biliHistoryReportRaw = ''
+let biliHistoryReportAt = 0
+function maybeReportBiliHistory(p: { pos: number; dur: number; final: boolean }): void {
+  const b = curBiliUgc.value
+  if (!b || !progressArmed || p.pos < 1) return
+  const now = Date.now()
+  const sameItem = biliHistoryReportRaw === b.raw
+  // 每 15 秒同步一次进度；切集第一帧与播完/暂停补报一次
+  if (!p.final && sameItem && now - biliHistoryReportAt < 15000) return
+  biliHistoryReportRaw = b.raw
+  biliHistoryReportAt = now
+  const progress = Math.max(0, Math.floor(p.final && p.dur > 4 ? Math.min(p.pos, p.dur - 1) : p.pos))
+  void reportBiliHistory(site, {
+    aid: b.aid,
+    cid: b.cid,
+    bvid: b.bvid,
+    progress,
+  }).catch(() => {
+    /* 上报失败不打断播放（未登录时后端直接跳过） */
+  })
+}
 function onProgress(p: { pos: number; dur: number; final: boolean; watched?: number }) {
   notePrefetchProgress(p.pos)
+  maybeReportBiliHistory(p)
   /*
    * 线路真的播起来了（progress 只在播放推进时发）：给这条线路记一次成功，
    * 下次同站直接排前面、用正常看门狗预算（#16）。
@@ -5855,6 +6317,7 @@ onBeforeUnmount(() => {
   // 投屏面板若还占着返回链，卸载前必须还原，否则下一页会继承这个 handler
   const w0 = window as unknown as { __meowTvConsumeBack?: (() => boolean) | null }
   if (__castBack && w0.__meowTvConsumeBack === __castBack) w0.__meowTvConsumeBack = __castBackPrev
+  if (__biliOverlayBack && w0.__meowTvConsumeBack === __biliOverlayBack) w0.__meowTvConsumeBack = __biliOverlayBackPrev
   ;(window as any).__playPrefetch = null
 })
 </script>
@@ -6142,6 +6605,27 @@ onBeforeUnmount(() => {
         真全屏只渲染全屏元素及其后代，挂在外面（原来的位置）会被整个藏掉，
         TV 假全屏下也会被播放器的 z-[100] 压住 —— 表现就是"倒计时点不到"。
       -->
+      <template #bar-extra>
+        <!-- B 站专属底栏入口：仅在 bili 源播放时出现在「弹」左侧；点开是 B 站下拉菜单 -->
+        <button
+          v-if="isBiliPlay && (curBiliUgc || qualityList.length > 1)"
+          type="button"
+          data-bili-menu-toggle
+          class="hit-44 grid h-7 w-7 shrink-0 place-items-center rounded-md text-[13px] font-black leading-none transition"
+          :class="
+            biliMenuOpen || biliQualityOpen || biliDmOpen
+              ? 'bg-[#fb7299] text-white'
+              : 'bg-white/10 text-[#fb7299] hover:bg-white/20'
+          "
+          title="B 站专属功能"
+          aria-label="B 站专属功能"
+          :aria-expanded="biliMenuOpen"
+          @click.stop="toggleBiliMenu"
+        >
+          B
+        </button>
+      </template>
+
       <template #overlay>
         <!--
           换集/换线/解析中的加载浮层。
@@ -6319,6 +6803,393 @@ onBeforeUnmount(() => {
           class="pointer-events-none absolute left-1/2 top-4 z-[140] -translate-x-1/2 rounded-full bg-black/85 px-4 py-1.5 text-xs text-ink shadow-2xl backdrop-blur"
         >
           {{ castToast }}
+        </div>
+
+        <!-- B 站底栏 B 图标的下拉菜单：仅 bili 源播放时出现，其他来源不渲染 -->
+        <div
+          v-if="biliMenuOpen && isBiliPlay && (curBiliUgc || qualityList.length > 1)"
+          data-tv-scope
+          data-tv-keep-open
+          data-bili-menu-panel
+          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[175] w-64 rounded-xl border border-white/10 bg-black/95 p-1.5 text-ink shadow-2xl"
+        >
+          <div class="flex items-center gap-2 px-2 py-1.5">
+            <span class="grid h-5 w-5 shrink-0 place-items-center rounded bg-[#fb7299] text-[11px] font-black leading-none text-white">
+              B
+            </span>
+            <span class="flex-1 text-xs font-medium">哔哩哔哩</span>
+            <button
+              type="button"
+              class="rounded px-1.5 py-0.5 text-[11px] text-ink-3 transition hover:bg-white/10 hover:text-ink"
+              @click="closeBiliMenu"
+            >
+              关闭
+            </button>
+          </div>
+          <button
+            v-if="qualityList.length > 1"
+            type="button"
+            data-bili-menu-quality
+            class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition hover:bg-white/10"
+            :data-tv-first="qualityList.length > 1 ? 'true' : undefined"
+            @click="openBiliQuality"
+          >
+            <span class="flex-1 font-medium">播放画质</span>
+            <span class="max-w-[7.5rem] truncate text-[11px] text-ink-3">{{ biliCurrentQualityName }}</span>
+          </button>
+          <button
+            v-if="curBiliUgc"
+            type="button"
+            data-bili-menu-dm
+            class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition hover:bg-white/10"
+            :data-tv-first="qualityList.length <= 1 ? 'true' : undefined"
+            @click="openBiliDm"
+          >
+            <span class="flex-1 font-medium">发弹幕</span>
+            <span class="text-[11px] text-ink-3">写一条弹幕</span>
+          </button>
+          <button
+            v-if="curBiliUgc"
+            type="button"
+            data-bili-menu-triple
+            class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition hover:bg-white/10 disabled:opacity-60"
+            :disabled="biliTripleBusy"
+            @click="doBiliTriple"
+          >
+            <span class="flex-1 font-medium">
+              {{ biliTripleBusy ? '三连中…' : biliTripleDone ? '已三连' : '一键三连' }}
+            </span>
+            <span class="max-w-[7.5rem] truncate text-[11px] text-ink-3">
+              {{ biliTripleDone ? '点赞·投币·收藏' : '点赞+投币+收藏' }}
+            </span>
+          </button>
+          <button
+            v-if="curBiliUgc"
+            type="button"
+            data-bili-menu-dm-manage
+            class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition hover:bg-white/10"
+            @click="openBiliDmManage('mine')"
+          >
+            <span class="flex-1 font-medium">弹幕管理</span>
+            <span class="text-[11px] text-ink-3">撤回 / 举报</span>
+          </button>
+          <p v-if="biliTripleErr" class="px-2 py-1.5 text-[11px] leading-snug text-rose-400">
+            {{ biliTripleErr }}
+          </p>
+          <p v-else-if="biliTripleMsg" class="px-2 py-1.5 text-[11px] leading-snug text-accent">
+            {{ biliTripleMsg }}
+          </p>
+        </div>
+
+        <!-- B 站播放页画质：只在 bili 源播放时提供，切档保留当前进度 -->
+        <div
+          v-if="biliQualityOpen && qualityList.length > 1"
+          data-tv-scope
+          data-tv-keep-open
+          data-bili-quality-panel
+          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[170] w-[min(24rem,calc(100%-1.5rem))] rounded-xl border border-white/10 bg-black/95 p-3 text-ink shadow-2xl"
+        >
+          <div class="mb-2 flex items-center gap-2">
+            <span class="flex-1 text-sm font-medium">播放画质</span>
+            <span class="text-[11px] text-ink-3">切换后从当前位置继续</span>
+            <button
+              type="button"
+              class="rounded px-2 py-0.5 text-xs text-ink-3 transition hover:bg-white/10 hover:text-ink"
+              @click="closeBiliQuality"
+            >
+              关闭
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <button
+              v-for="(q, i) in qualityList"
+              :key="q.url"
+              type="button"
+              class="rounded-lg border px-2.5 py-2 text-left text-xs transition disabled:opacity-70"
+              :class="
+                i === currentQuality
+                  ? 'border-accent bg-accent/15 font-medium text-accent'
+                  : 'border-white/10 bg-white/5 text-ink-2 hover:bg-white/10 hover:text-ink'
+              "
+              :disabled="biliQualityBusy"
+              :data-tv-first="i === (currentQuality >= 0 ? currentQuality : 0) ? 'true' : undefined"
+              @click="switchBiliQuality(q.url!)"
+            >
+              <span class="block truncate">{{ q.name || `画质 ${i + 1}` }}</span>
+              <span v-if="i === currentQuality" class="mt-0.5 block text-[10px] text-accent">当前</span>
+            </button>
+          </div>
+          <p class="mt-2 text-[11px] leading-relaxed text-ink-3">
+            仅 B 站源播放页专属能力；切换后从当前位置继续，并自动记住所选画质。
+          </p>
+        </div>
+
+        <!-- B 站发弹幕（仅 UGC 视频；需要登录，支持滚动/顶部/底部与颜色，TV 方向键可操作） -->
+        <div
+          v-if="biliDmOpen && curBiliUgc"
+          data-tv-scope
+          data-tv-keep-open
+          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[170] w-[min(24rem,calc(100%-1.5rem))] rounded-xl border border-white/10 bg-black/95 p-3 text-ink shadow-2xl"
+        >
+          <div class="mb-2 flex items-center gap-2">
+            <span class="flex-1 text-sm font-medium">发一条 B 站弹幕</span>
+            <span class="shrink-0 text-[11px] text-ink-3">{{ fmtSec(biliDmProgress / 1000) }}</span>
+            <button
+              type="button"
+              class="rounded px-2 py-0.5 text-xs text-ink-3 transition hover:bg-white/10 hover:text-ink"
+              @click="closeBiliDm"
+            >
+              关闭
+            </button>
+          </div>
+          <textarea
+            v-model="biliDmText"
+            data-bili-dm-input
+            data-tv-first
+            data-tv-native-input
+            rows="2"
+            maxlength="100"
+            spellcheck="false"
+            placeholder="发一条友善的弹幕…"
+            @click="onBiliDmInputClick"
+            class="w-full resize-y rounded-md border border-white/15 bg-white/5 px-2.5 py-2 text-xs text-ink outline-none placeholder:text-ink-3 focus:border-accent"
+          />
+          <div class="mt-2 flex items-center gap-2">
+            <span class="w-8 shrink-0 text-[11px] text-ink-3">模式</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                v-for="m in BILI_DM_MODES"
+                :key="m.value"
+                type="button"
+                class="rounded-md px-2.5 py-1 text-[11px] transition"
+                :class="
+                  biliDmMode === m.value
+                    ? 'bg-accent/20 font-medium text-accent'
+                    : 'bg-white/8 text-ink-2 hover:bg-white/15 hover:text-ink'
+                "
+                :aria-pressed="biliDmMode === m.value"
+                @click="biliDmMode = m.value"
+              >
+                {{ m.label }}
+              </button>
+            </div>
+          </div>
+          <div class="mt-2 flex items-center gap-2">
+            <span class="w-8 shrink-0 text-[11px] text-ink-3">颜色</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                v-for="c in BILI_DM_COLORS"
+                :key="c.value"
+                type="button"
+                class="h-6 w-6 rounded-full border-2 border-white/30 transition"
+                :class="biliDmColor === c.value ? 'ring-2 ring-accent ring-offset-2 ring-offset-black' : 'opacity-80 hover:opacity-100'"
+                :style="{ backgroundColor: c.css }"
+                :aria-label="`弹幕颜色：${c.label}`"
+                :title="c.label"
+                :aria-pressed="biliDmColor === c.value"
+                @click="biliDmColor = c.value"
+              />
+            </div>
+          </div>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="flex-1 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-50"
+              :disabled="!biliDmText.trim() || biliDmBusy"
+              @click="submitBiliDanmaku"
+            >
+              {{ biliDmBusy ? '发送中…' : '发送' }}
+            </button>
+            <span v-if="biliDmErr" class="basis-full text-[11px] leading-snug text-rose-400">
+              {{ biliDmErr }}
+            </span>
+            <span v-else-if="biliDmMsg" class="basis-full text-[11px] leading-snug text-accent">
+              {{ biliDmMsg }}
+            </span>
+          </div>
+          <!-- 最近发送：2 分钟内可撤回；也提供弹幕举报入口 -->
+          <div v-if="biliCurrentSentDms.length" class="mt-2 border-t border-white/10 pt-2">
+            <div class="flex items-center gap-2 text-[11px] text-ink-3">
+              <span class="flex-1">我最近发送的弹幕（2 分钟内可撤回）</span>
+              <button
+                type="button"
+                class="rounded px-1.5 py-0.5 text-accent transition hover:bg-white/10"
+                @click="openBiliDmManage('mine')"
+              >
+                全部管理
+              </button>
+            </div>
+            <div class="mt-1 space-y-1">
+              <div
+                v-for="rec in biliCurrentSentDms.slice(0, 3)"
+                :key="rec.dmid"
+                class="flex items-center gap-2 rounded-md bg-white/5 px-2 py-1.5 text-[11px]"
+              >
+                <span class="min-w-0 flex-1 truncate text-ink-2">{{ rec.text }}</span>
+                <button
+                  type="button"
+                  class="shrink-0 rounded bg-white/10 px-2 py-0.5 text-ink-2 transition hover:bg-white/20 hover:text-ink disabled:opacity-50"
+                  :disabled="biliRecallingDmid === rec.dmid"
+                  @click="recallBiliSentDm(rec)"
+                >
+                  {{ biliRecallingDmid === rec.dmid ? '撤回中…' : '撤回' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- B 站弹幕管理：撤回自己的弹幕 / 举报当前视频附近弹幕 -->
+        <div
+          v-if="biliDmManageOpen && curBiliUgc"
+          data-tv-scope
+          data-tv-keep-open
+          data-bili-dm-manage-panel
+          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[170] max-h-[min(28rem,calc(100vh-5.5rem))] w-[min(26rem,calc(100%-1.5rem))] overflow-y-auto rounded-xl border border-white/10 bg-black/95 p-3 text-ink shadow-2xl"
+        >
+          <div class="mb-2 flex items-center gap-2">
+            <span class="flex-1 text-sm font-medium">弹幕管理</span>
+            <button
+              type="button"
+              class="rounded px-2 py-0.5 text-xs text-ink-3 transition hover:bg-white/10 hover:text-ink"
+              @click="closeBiliDmManage"
+            >
+              关闭
+            </button>
+          </div>
+          <div class="mb-2 flex items-center gap-1.5">
+            <button
+              type="button"
+              data-bili-dm-manage-tab="mine"
+              class="rounded-md px-2.5 py-1 text-[11px] transition disabled:opacity-50"
+              :class="
+                biliDmView === 'mine'
+                  ? 'bg-accent/20 font-medium text-accent'
+                  : 'bg-white/8 text-ink-2 hover:bg-white/15 hover:text-ink'
+              "
+              :disabled="!!biliDmReportBusy"
+              :data-tv-first="biliDmView === 'mine' ? 'true' : undefined"
+              @click="switchBiliDmManageView('mine')"
+            >
+              我发送的（{{ biliCurrentSentDms.length }}）
+            </button>
+            <button
+              type="button"
+              data-bili-dm-manage-tab="report"
+              class="rounded-md px-2.5 py-1 text-[11px] transition disabled:opacity-50"
+              :class="
+                biliDmView === 'report'
+                  ? 'bg-accent/20 font-medium text-accent'
+                  : 'bg-white/8 text-ink-2 hover:bg-white/15 hover:text-ink'
+              "
+              :disabled="!!biliDmReportBusy"
+              :data-tv-first="biliDmView === 'report' ? 'true' : undefined"
+              @click="switchBiliDmManageView('report')"
+            >
+              举报弹幕
+            </button>
+          </div>
+
+          <template v-if="biliDmView === 'mine'">
+            <p class="text-[11px] leading-relaxed text-ink-3">
+              仅能撤回 2 分钟内自己发送的弹幕，每天最多 3 次。
+            </p>
+            <div v-if="!biliCurrentSentDms.length" class="mt-2 rounded-lg bg-white/5 px-2.5 py-3 text-center text-[11px] text-ink-3">
+              当前视频暂无最近发送的弹幕
+            </div>
+            <div v-else class="mt-2 space-y-1">
+              <div
+                v-for="rec in biliCurrentSentDms"
+                :key="rec.dmid"
+                class="flex items-center gap-2 rounded-md bg-white/5 px-2.5 py-1.5 text-[11px]"
+              >
+                <span class="min-w-0 flex-1 truncate text-ink-2">{{ rec.text }}</span>
+                <span class="shrink-0 text-[10px] text-ink-3">
+                  {{ new Date(rec.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}
+                </span>
+                <button
+                  type="button"
+                  class="shrink-0 rounded bg-white/10 px-2 py-0.5 text-ink-2 transition hover:bg-white/20 hover:text-ink disabled:opacity-50"
+                  :disabled="biliRecallingDmid === rec.dmid"
+                  @click="recallBiliSentDm(rec)"
+                >
+                  {{ biliRecallingDmid === rec.dmid ? '撤回中…' : '撤回' }}
+                </button>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="flex items-center gap-2">
+              <span class="flex-1 text-[11px] text-ink-3">按距离当前播放位置排序（最多 16 条）</span>
+              <button
+                type="button"
+                class="rounded bg-white/10 px-2 py-0.5 text-[11px] text-ink-2 transition hover:bg-white/20 hover:text-ink disabled:opacity-50"
+                :disabled="biliDmReportLoading"
+                @click="loadBiliDmReportList"
+              >
+                {{ biliDmReportLoading ? '加载中…' : '刷新弹幕' }}
+              </button>
+            </div>
+            <div v-if="biliDmReportErr" class="mt-2 rounded-md bg-rose-500/10 px-2.5 py-2 text-[11px] leading-snug text-rose-400">
+              {{ biliDmReportErr }}
+            </div>
+            <div v-else-if="biliDmReportLoading" class="mt-2 space-y-1">
+              <div v-for="i in 4" :key="i" class="skeleton h-8 rounded-md" />
+            </div>
+            <div v-else-if="!biliDmReportList.length" class="mt-2 rounded-lg bg-white/5 px-2.5 py-3 text-center text-[11px] text-ink-3">
+              暂无可举报的弹幕
+            </div>
+            <div v-else class="mt-2 max-h-[9.5rem] space-y-1 overflow-y-auto pr-1">
+              <button
+                v-for="item in biliDmReportList"
+                :key="item.dmid"
+                type="button"
+                class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition disabled:opacity-50"
+                :class="
+                  biliDmReportPicked && biliDmReportPicked.dmid === item.dmid
+                    ? 'bg-accent/15 text-accent'
+                    : 'bg-white/5 text-ink-2 hover:bg-white/10 hover:text-ink'
+                "
+                :disabled="biliDmReportBusy"
+                @click="pickBiliDmReportTarget(item)"
+              >
+                <span class="shrink-0 tabular-nums text-ink-3">{{ fmtSec(Math.round(item.time)) }}</span>
+                <span class="min-w-0 flex-1 truncate">{{ item.text }}</span>
+              </button>
+            </div>
+
+            <div v-if="biliDmReportPicked" class="mt-2 rounded-lg border border-white/10 bg-white/5 p-2">
+              <div class="flex items-center gap-2 text-[11px]">
+                <span class="min-w-0 flex-1 truncate text-ink-2">举报「{{ biliDmReportPicked.text }}」的原因</span>
+                <button
+                  type="button"
+                  class="shrink-0 rounded px-1.5 py-0.5 text-ink-3 hover:bg-white/10 hover:text-ink"
+                  @click="biliDmReportPicked = null"
+                >
+                  取消
+                </button>
+              </div>
+              <div class="mt-1.5 grid grid-cols-3 gap-1.5">
+                <button
+                  v-for="(r, i) in BILI_DM_REPORT_REASONS"
+                  :key="r.value"
+                  type="button"
+                  class="rounded-md border border-white/10 bg-white/5 px-2 py-1.5 text-[11px] text-ink-2 transition hover:border-accent/40 hover:bg-white/10 hover:text-ink disabled:opacity-50"
+                  :disabled="biliDmReportBusy"
+                  :data-bili-dm-reason-first="i === 0 ? '1' : undefined"
+                  :data-tv-first="i === 0 ? 'true' : undefined"
+                  @click="submitBiliDmReport(r.value)"
+                >
+                  {{ r.label }}
+                </button>
+              </div>
+              <p v-if="biliDmReportBusy" class="mt-1.5 text-[11px] text-ink-3">提交中…</p>
+            </div>
+          </template>
+
+          <p v-if="biliMgmtErr" class="mt-2 text-[11px] leading-snug text-rose-400">{{ biliMgmtErr }}</p>
+          <p v-else-if="biliMgmtMsg" class="mt-2 text-[11px] leading-snug text-accent">{{ biliMgmtMsg }}</p>
         </div>
       </template>
     </VideoPlayer>

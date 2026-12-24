@@ -947,10 +947,11 @@ export async function fetchSearch(
   site: string,
   wd: string,
   page = 1,
+  extra?: Record<string, string>,
 ): Promise<SearchResult> {
   return request<SearchResult>(`/api/${encodeURIComponent(site)}/search`, {
     method: 'POST',
-    body: { wd, pg: String(page) },
+    body: { wd, pg: String(page), ...(extra || {}) },
   })
 }
 
@@ -1930,6 +1931,10 @@ export type SyncedPrefs = Partial<{
   danmakuArea: number
   autoNextMode: string
   autoNextDelay: number
+  showDoubanSource: boolean
+  showHongguoSource: boolean
+  showBiliSource: boolean
+  homeSourceOrder: string[]
   skipIntro: number
   skipOutro: number
   skipCountdown: number
@@ -1952,6 +1957,10 @@ export const SYNCED_PREF_KEYS = [
   'danmakuArea',
   'autoNextMode',
   'autoNextDelay',
+  'showDoubanSource',
+  'showHongguoSource',
+  'showBiliSource',
+  'homeSourceOrder',
   'skipIntro',
   'skipOutro',
   'skipMiddle',

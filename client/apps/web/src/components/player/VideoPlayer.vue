@@ -1496,7 +1496,9 @@ async function loadSubtitle() {
     const fmt = subtitleFormat(s)
     if (fmt === 'other') continue
     try {
-      const r = await fetch(proxyStream(s.url))
+      // B 站字幕接口本身已是 WebVTT，直接取回，别再把本地接口当上游套一层代理
+      const target = s.url.includes('/api/bili/subtitle') ? s.url : proxyStream(s.url)
+      const r = await fetch(target)
       if (!r.ok) continue
       const text = await r.text()
       if (!text.trim()) continue
@@ -10860,6 +10862,7 @@ function pauseSilent() {
 
 defineExpose({
   restart,
+  wake,
   seekTo,
   getTime,
   /** 截当前视频帧为 320×180 JPEG dataURL；原生播放/画布污染/未就绪返回 null */
@@ -11945,6 +11948,9 @@ defineExpose({
         </template>
 
         <div class="min-w-0 flex-1" />
+
+        <!-- 来源专属底栏入口（目前 B 站内置源用来放 B 图标菜单，位于弹幕开关左侧） -->
+        <slot name="bar-extra" />
 
         <!-- 弹幕开关（高频，常驻） -->
         <!--

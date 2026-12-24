@@ -70,9 +70,31 @@ function request(target, opts, left) {
           let buf = Buffer.concat(chunks)
           const enc = String(res.headers['content-encoding'] || '').toLowerCase()
           try {
-            if (enc === 'gzip') buf = zlib.gunzipSync(buf)
-            else if (enc === 'deflate') buf = zlib.inflateSync(buf)
-            else if (enc === 'br') buf = zlib.brotliDecompressSync(buf)
+            if (enc === 'gzip' || enc === 'x-gzip') {
+              buf = zlib.gunzipSync(buf)
+            } else if (enc === 'deflate') {
+              /*
+               * B 站弹幕 /x/v1/dm/list.so 会返回 `Content-Encoding: deflate`，
+               * 实际负载却是 gzip（magic 1f 8b）：按 zlib.inflate 解会失败，
+               * 兜底再试 gunzip —— 否则拿到的是一坨压缩字节，XML 解析成空弹幕。
+               */
+              if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+                buf = zlib.gunzipSync(buf)
+              } else {
+                try {
+                  buf = zlib.inflateSync(buf)
+                } catch (e1) {
+                  try {
+                    // 也有站点发 raw deflate（无 zlib 头）
+                    buf = zlib.inflateRawSync(buf)
+                  } catch (e2) {
+                    buf = zlib.gunzipSync(buf)
+                  }
+                }
+              }
+            } else if (enc === 'br') {
+              buf = zlib.brotliDecompressSync(buf)
+            }
           } catch (e) {
             // 解压失败按原文返回：宁可给乱码也别让脚本拿不到响应
           }

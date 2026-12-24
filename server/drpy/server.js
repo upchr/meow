@@ -316,6 +316,8 @@ const hppEngine = require('./hpp-engine')
 const hongguoCms = require('./hongguo-cms')
 // 猫源（猫爪 / 猫影视 / xiugou-tv `.js.md5` Node 整包源）：独立 Worker 承载
 const catEngine = require('./cat-engine')
+// B 站引擎（`bili:`）：Web 接口 + DASH MPD + XML 弹幕 + 登录/评论
+const biliEngine = require('./bili-engine')
 
 function catProxy(req, res, url) {
   if (!authorized(req)) return sendJson(res, 403, { code: -1, msg: 'drpy: unauthorized' })
@@ -422,6 +424,8 @@ const server = http.createServer(async (req, res) => {
 
   // 红果短剧门面：GET /hongguo/{cms,stream,health}，不走 POST /{site}/{action} 分发
   if (hongguoCms.handle(req, res, url)) return
+  // B 站引擎的 GET 端点：/bili/mpd、/bili/danmaku（宿主 /api/bili/* 转发到这里）
+  if (biliEngine.serveHttp(req, res, url)) return
 
   if (req.method !== 'POST' || parts.length < 2) {
     return sendJson(res, 404, { code: -1, msg: 'use POST /{site}/{action}' })
@@ -524,6 +528,26 @@ const server = http.createServer(async (req, res) => {
         stat.ok++
         if (process.env.DRPY_DEBUG === '1') {
           console.log(`[drpy] cat ${site}/${action} -> ${String(text).length}B`)
+        }
+        send(res, 200, text || '{}')
+      } catch (e) {
+        stat.failed++
+        sendJson(res, 200, { code: -1, msg: String((e && e.message) || e) })
+      }
+      return
+    }
+    /*
+     * bili: 前缀 = B 站内置引擎（`bili:bili`）。
+     * 与 park/hgx/hpp 一样不进规则 worker：Web 接口多步请求 + WBI + Cookie 状态，
+     * 引擎内部自己兜成 {code:-1,msg}，避免落到下面通用 catch 被打成 drpy overloaded。
+     */
+    if (api.startsWith('bili:')) {
+      try {
+        const out = await biliEngine.handle(api.slice(5), action, body)
+        text = typeof out === 'string' ? out : JSON.stringify(out)
+        stat.ok++
+        if (process.env.DRPY_DEBUG === '1') {
+          console.log(`[drpy] bili ${site}/${action} -> ${String(text).length}B`)
         }
         send(res, 200, text || '{}')
       } catch (e) {
