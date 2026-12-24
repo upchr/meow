@@ -98,6 +98,10 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(scrape).toContain('else if (upstreamError) streak++')
     expect(scrape).toContain('else streak = 0')
     expect(scrape).toContain('if (upstreamError) {')
+    // 英文短词不能靠前缀把 The East Palace 挂成《The》
+    expect(scrape).toContain('isAscii(shorterText)')
+    expect(scrape).toContain('searchDoubanRexxar')
+    expect(scrape).toContain('weakFallbackToken(firstToken)')
   })
 
   it('后端每个 Provider 都有实现和目录/直链端点', () => {
@@ -242,6 +246,9 @@ describe('手动选豆瓣条目与扫码弹层样式', () => {
     expect(scrape).toContain('searchCandidates(String title)')
     expect(scrape).toContain('bindManual(String lib, String title, int year, JSONObject candidate)')
     expect(scrape).toContain('meta.put("manual", true)')
+    // subject_suggest 整段返回 [] 时走移动端搜索兜底，否则手动选条目永远搜不到
+    expect(scrape).toContain('searchDoubanRexxar')
+    expect(scrape).toContain('search/subjects?type=movie&start=0&count=8&q=')
   })
 
   it('详情页与卡片浮层都能打开手动选择，目录卡也支持长按/右键', () => {
@@ -322,6 +329,11 @@ describe('手动选豆瓣条目与扫码弹层样式', () => {
     expect(panLib).toContain('Pan115Crypto.decode')
     expect(panLib).toContain('resp.headers("Set-Cookie")')
     expect(panLib).toContain('LINK_CACHE')
+    // 连续 Range 不重复逐级列目录取链接：路径级短缓存要存在
+    expect(panLib).toContain('PATH_LINKS')
+    expect(panLib).toContain('PATH_LINK_TTL_MS')
+    expect(panLib).toContain('forgetLink')
+    expect(repo('server/host/src/shared/routes/LibraryRoutes.java')).toContain('forgetLink')
     expect(crypto).toContain('final class Pan115Crypto')
     expect(sources).toContain('server/host/src/shared/core/Pan115Crypto.java')
   })

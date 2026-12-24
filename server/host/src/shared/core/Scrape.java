@@ -336,7 +336,7 @@ public final class Scrape {
         }
         if (best == null) {
             String firstToken = firstToken(title);
-            if (!firstToken.isEmpty() && !firstToken.equals(title)) {
+            if (!firstToken.isEmpty() && !firstToken.equals(title) && !weakFallbackToken(firstToken)) {
                 SearchResult sr = searchDoubanResult(firstToken, 6_000, 8_000);
                 if (!sr.upstreamError) anyUpstreamOk = true;
                 best = pick(sr.items, firstToken, year);
@@ -440,8 +440,19 @@ public final class Scrape {
         if (want.equals(got)) return true;
         int shorter = Math.min(want.length(), got.length());
         if (shorter < 2) return false;
+        // 实测：The East Palace 被前缀匹配成 2015 年的《The》。
+        // 纯英文短词（the/a/of 之类）不能靠前缀/包含沾亲，否则长英文片名很容易挂错海报。
+        String shorterText = want.length() <= got.length() ? want : got;
+        if (shorter < 4 && isAscii(shorterText)) return false;
         if (want.startsWith(got) || got.startsWith(want)) return true;
         return shorter >= 4 && (want.contains(got) || got.contains(want));
+    }
+
+    private static boolean isAscii(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 127) return false;
+        }
+        return true;
     }
 
     /**
@@ -542,9 +553,69 @@ public final class Scrape {
                 if (ep > 0) item.put("episodes", ep);
                 out.put(item);
             }
-            return new SearchResult(out, false);
+            if (out.length() > 0) return new SearchResult(out, false);
+            /*
+             * 2026-12 实测：subject_suggest 会整段返回 200 []（换了 UA / query 仍为空，
+             * 不是「这部片没搜到」而是接口层软限流/降级）。手动选条目和自动刮削都会
+             * 因此变成永远搜不到。此时改走移动端搜索接口兜底；它不依赖 Cookie，
+             * 字段里直接带标题、年份、条目 id 和封面，刚好够我们的卡片用。
+             */
+            return searchDoubanRexxar(q, connectMs, readMs);
         } catch (Throwable t) {
             // 刮削失败必须静默退化：内网/离线是常态；这里标记上游失败供限流判定
+            return new SearchResult(out, true);
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** 豆瓣移动端搜索兜底：subject_suggest 返回空数组时用。 */
+    private static SearchResult searchDoubanRexxar(String encodedQuery, int connectMs, int readMs) {
+        JSONArray out = new JSONArray();
+        HttpURLConnection c = null;
+        try {
+            URL u = new URL("https://m.douban.com/rexxar/api/v2/search/subjects?type=movie&start=0&count=8&q="
+                    + encodedQuery);
+            c = httpConnection(u, connectMs, readMs);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                            + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1");
+            c.setRequestProperty("Accept", "application/json, text/plain, */*");
+            c.setRequestProperty("Referer", "https://m.douban.com/");
+            int code = c.getResponseCode();
+            if (code != 200) return new SearchResult(out, true);
+            String text;
+            try (InputStream in = c.getInputStream()) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+                text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            }
+            JSONObject root = new JSONObject(text);
+            JSONObject subjects = root.optJSONObject("subjects");
+            JSONArray items = subjects == null ? null : subjects.optJSONArray("items");
+            if (items == null) return new SearchResult(out, false);
+            for (int i = 0; i < items.length() && out.length() < 8; i++) {
+                JSONObject wrapper = items.optJSONObject(i);
+                JSONObject t = wrapper == null ? null : wrapper.optJSONObject("target");
+                if (t == null) continue;
+                String title = t.optString("title", "").trim();
+                if (title.isEmpty()) continue;
+                String id = t.optString("id", "").trim();
+                if (id.isEmpty()) continue;
+                JSONObject item = new JSONObject();
+                item.put("title", title);
+                item.put("year", parseIntSafe(t.optString("year", "")));
+                item.put("type", "movie");
+                item.put("id", id);
+                item.put("url", "https://movie.douban.com/subject/" + id + "/");
+                String cover = t.optString("cover_url", "");
+                if (!cover.isEmpty()) item.put("poster", bigPoster(cover));
+                out.put(item);
+            }
+            return new SearchResult(out, false);
+        } catch (Throwable t) {
             return new SearchResult(out, true);
         } finally {
             if (c != null) c.disconnect();
@@ -646,6 +717,22 @@ public final class Scrape {
             if (w.length() >= 2) return w;
         }
         return "";
+    }
+
+    /**
+     * 降级搜索不能拿 "The"/"With" 这类英文虚词当查询词。
+     * 实测 "The East Palace" 退成 "The" 后精确命中了 2015 年的电影《The》，海报整张挂错。
+     */
+    private static boolean weakFallbackToken(String token) {
+        if (token == null) return true;
+        String t = token.trim();
+        if (t.length() < 2) return true;
+        if (!isAscii(t)) return false;
+        if (t.length() < 4) return true;
+        String low = t.toLowerCase();
+        return low.equals("with") || low.equals("from") || low.equals("that") || low.equals("this")
+                || low.equals("into") || low.equals("your") || low.equals("movie") || low.equals("film")
+                || low.equals("season") || low.equals("episode");
     }
 
     private static int parseIntSafe(String s) {

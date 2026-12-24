@@ -591,6 +591,11 @@ public final class LibraryRoutes {
             Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
             return;
         }
+        pipeUpstreamResponse(ex, resp);
+    }
+
+    /** 把已经拿到的上游响应流式转发给客户端（不关闭上游连接由 finally 处理）。 */
+    private static void pipeUpstreamResponse(HttpExchange ex, okhttp3.Response resp) throws IOException {
         int code = resp.code();
         Headers out = ex.getResponseHeaders();
         Api.cors(ex);
@@ -657,28 +662,49 @@ public final class LibraryRoutes {
      */
     public static void sendPanLibraryFile(HttpExchange ex, JSONObject lib, String rel)
             throws IOException {
-        core.PanLibrary.Link link;
-        try {
-            link = core.PanLibrary.link(lib, rel);
-        } catch (Exception e) {
-            String raw = String.valueOf(e.getMessage());
-            if (raw.length() > 400) raw = raw.substring(0, 400) + "…";
-            core.LogBuffer.warn("library", "pan stream link failed: " + raw);
-            Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":"
-                    + JSONObject.quote(raw.isEmpty() ? core.Library.explain(e) : raw) + "}");
+        String range = ex.getRequestHeaders().getFirst("Range");
+        for (int attempt = 0; attempt < 2; attempt++) {
+            core.PanLibrary.Link link;
+            try {
+                link = core.PanLibrary.link(lib, rel);
+            } catch (Exception e) {
+                String raw = String.valueOf(e.getMessage());
+                if (raw.length() > 400) raw = raw.substring(0, 400) + "…";
+                core.LogBuffer.warn("library", "pan stream link failed: " + raw);
+                Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":"
+                        + JSONObject.quote(raw.isEmpty() ? core.Library.explain(e) : raw) + "}");
+                return;
+            }
+            okhttp3.Request.Builder rb;
+            try {
+                rb = new okhttp3.Request.Builder().url(link.url).get();
+            } catch (Exception e) {
+                Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"bad url\"}");
+                return;
+            }
+            for (java.util.Map.Entry<String, String> h : link.headers.entrySet()) {
+                if (h.getKey() != null && h.getValue() != null) rb.header(h.getKey(), h.getValue());
+            }
+            if (range != null && !range.isEmpty()) rb.header("Range", range);
+            okhttp3.Response resp;
+            try {
+                resp = LIBRARY_CLIENT.newBuilder()
+                        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                        .build().newCall(rb.build()).execute();
+            } catch (Exception e) {
+                Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
+                return;
+            }
+            int code = resp.code();
+            // 短缓存里的签名链接可能刚好过期（上游 401/403/404/410）：丢掉后再取一次。
+            if (attempt == 0 && (code == 401 || code == 403 || code == 404 || code == 410)) {
+                resp.close();
+                core.PanLibrary.forgetLink(lib, rel);
+                continue;
+            }
+            pipeUpstreamResponse(ex, resp);
             return;
         }
-        okhttp3.Request.Builder rb;
-        try {
-            rb = new okhttp3.Request.Builder().url(link.url).get();
-        } catch (Exception e) {
-            Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"bad url\"}");
-            return;
-        }
-        for (java.util.Map.Entry<String, String> h : link.headers.entrySet()) {
-            if (h.getKey() != null && h.getValue() != null) rb.header(h.getKey(), h.getValue());
-        }
-        pipeUpstreamHttp(ex, rb);
     }
 
     /**

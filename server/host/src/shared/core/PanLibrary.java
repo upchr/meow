@@ -69,6 +69,25 @@ public final class PanLibrary {
     /** 仅进程内保存刷新后的 token；原始 refreshToken 仍在 library.json 中。 */
     private static final ConcurrentHashMap<String, String[]> TOKENS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> AUX = new ConcurrentHashMap<>();
+    /**
+     * 路径 → 播放直链短缓存。
+     *
+     * <p>播放器起播/拖动会连续发多个 Range；每个 Range 都从路径逐级列目录找文件 id
+     * （网盘一次 list 往往几百毫秒），会把首播和 seek 拖到秒级。驱动层已有文件 id
+     * 级缓存，但拿到 id 之前仍要跑完整路径解析；这里把解析+取链结果一起缓存几十秒。
+     */
+    private static final ConcurrentHashMap<String, PathLink> PATH_LINKS = new ConcurrentHashMap<>();
+    private static final long PATH_LINK_TTL_MS = 300_000L;
+
+    private static final class PathLink {
+        final Link link;
+        final long at;
+
+        PathLink(Link link, long at) {
+            this.link = link;
+            this.at = at;
+        }
+    }
 
     public static final String[] PROVIDERS = {
             "baidu", "quark", "uc", "aliyun", "pan115", "pan123",
@@ -104,9 +123,36 @@ public final class PanLibrary {
         return driverFor(resolved).browse(resolved, rel == null ? "" : rel);
     }
 
+    private static String pathLinkKey(JSONObject resolved, String r) {
+        /*
+         * 缓存 key 带上解析后的完整配置指纹（含凭据/root）：同一路径换账号、换库根
+         * 或退出重登后不会误用旧签名链接。
+         */
+        return resolved.optString("id", "") + "|" + resolved.optString("provider", "")
+                + "|" + resolved.optString("root", "") + "|"
+                + Integer.toHexString(resolved.toString().hashCode()) + "|" + r;
+    }
+
     public static Link link(JSONObject lib, String rel) throws Exception {
         JSONObject resolved = PanAccounts.apply(lib);
-        return driverFor(resolved).link(resolved, rel == null ? "" : rel);
+        String r = rel == null ? "" : rel;
+        String key = pathLinkKey(resolved, r);
+        long now = System.currentTimeMillis();
+        PathLink hit = PATH_LINKS.get(key);
+        if (hit != null && now - hit.at < PATH_LINK_TTL_MS) return hit.link;
+        Link link = driverFor(resolved).link(resolved, r);
+        if (PATH_LINKS.size() > 128) PATH_LINKS.clear();
+        PATH_LINKS.put(key, new PathLink(link, now));
+        return link;
+    }
+
+    /** 上游拒绝旧签名链接时丢掉缓存，让下一次 link() 重新向网盘要地址。 */
+    public static void forgetLink(JSONObject lib, String rel) {
+        try {
+            JSONObject resolved = PanAccounts.apply(lib);
+            PATH_LINKS.remove(pathLinkKey(resolved, rel == null ? "" : rel));
+        } catch (Exception ignored) {
+        }
     }
 
     public static JSONObject test(JSONObject lib) throws Exception {
