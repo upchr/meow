@@ -140,7 +140,7 @@ CI 建 draft Release → 人工 Publish → release:published
 | 端 | 壳 | 模块 / 载荷 | 插件 | 读清单的路径 |
 |---|---|---|---|---|
 | PC（Tauri） | `meow-pc`（exe） | — | 插件源（`packages.json`/`index.json`） | JS 算候选 → Rust 单次 GET |
-| TV（Android） | `meow-tv`（apk） | `tv-node-<abi>` / `danmu-payload` | — | JS 算候选 → 原生 pipe 并发竞速 |
+| TV（Android） | `meow-tv`（apk） | `tv-node-<abi>` / `danmu-payload` / `drpy-engines` | — | JS 算候选 → 原生 pipe 并发竞速 |
 | macOS（Tauri） | `meow-pc-macos-arm64` / `meow-pc-macos-x64`（dmg） | — | `packages-macos-arm64.json` / `packages-macos-x64.json`（同 6 个插件 id，按架构） | JS 算候选 → Rust 单次 GET |
 | Web / Docker | 无自更新（更新中心隐藏该行） | — | — | — |
 | fnOS | fpk（FnDepot `fnpack.json` 主 + 主仓 `fpk-updates` 镜像） | — | — | `fpkUpgrade.ts` → meowd RPC |

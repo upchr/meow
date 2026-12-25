@@ -22,13 +22,14 @@ new DexClassLoader(moduleApk, odexDir, moduleApk + "!/lib/" + abi, hostLoader)
 
 :::
 
-## 模块提供什么
+## 组件提供什么
 
-| 模块 | 作用 | 依赖 |
+| 组件 | 作用 | 依赖 |
 |---|---|---|
 | Node 运行时 | 给 drpy 的 `.js` 源、猫源引擎与内置红果 / B站门面提供执行环境 | 无 |
 | Python 运行时 | 给 `.py` 源提供执行环境（CPython 3.10 + pyrt 载荷，Chaquopy 打包；PC 端 pyrt 才是 3.12） | 无 |
-| 弹幕聚合 | 弹幕源从 1 个变 20+ | Node 运行时 |
+| 弹幕聚合（载荷） | 弹幕源从 1 个变 20+ | Node 运行时 |
+| 脚本引擎（红果 / B 站，载荷） | 更新内置红果短剧与 B 站站点引擎（含共享请求工具）；随应用内置版本兜底 | Node 运行时 |
 
 Node 模块跑在 `:node` 进程、Python 模块跑在 `:py` 进程（端内网关在 `:spider`）。宿主分别通过
 `NodeRuntimeApi` / `PythonRuntimeApi` 接口调用，
@@ -96,6 +97,17 @@ adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
 `tv-node = <node 版本>.<次版本×100 + 修订号>`（1.3.0 → `18.20.4.300`）。
 旧式 `0.1.<壳补丁>` 在 minor 升级时会倒退（1.3.0 → `0.1.0`），已废弃；
 守门在 `deploy/scripts/check-plugin-versions.ps1`。
+
+## 脚本引擎载荷（红果 / B 站）
+
+内置红果短剧与 B 站的站点引擎不再只能跟着 APK 更新：TV / 安卓端把引擎文件作为独立载荷随清单下发。
+设置 →「运行时」里显示「脚本引擎（红果 / B 站）」与当前版本，可单独「检查更新」「更新」「回滚」。
+
+- 应用内置默认引擎作为兜底；没装过载荷或回滚到内置版本时不需要联网下载。
+- 在线载荷下载前校验 `sha256`，保留上一版用于回滚；装坏时可一键回到上一版或应用内置版本。
+- 清单条目 id 为 `drpy-engines`，`platform: ["android"]`，产物名为 `drpyengines-<版本>.zip`（随 Release 发布）。
+- 引擎版本与 `drpy` 插件同源；红果 / B 站引擎有修复时升级该载荷即可，不必重装 APK。
+- 该载荷仅 TV / 安卓端使用：PC 端随 `drpy` 插件更新，iOS 随应用打包，Docker / fnOS 随服务端整体更新。
 
 ## 版本兼容契约
 

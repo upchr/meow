@@ -108,17 +108,18 @@ adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
 
 :::
 
-::: details 运行时模块（Node / Python 运行时 · 弹幕组件）
+::: details 运行时模块（Node / Python 运行时 · 弹幕组件 · 脚本引擎）
 
 TV 的弹幕与脚本源走运行时模块（独立 APK：Node 跑在单独的 `:node` 进程，Python 跑在 Chaquopy 进程）。
 设置 →「运行时模块」：先装 Node 运行时（自动识别架构），再装弹幕组件（模块没装时按钮是灰的）；
-有 `.py` 源还要装 Python 运行时。
+有 `.py` 源还要装 Python 运行时。红果 / B 站脚本引擎会单独列在「运行时」里，支持检查更新与回滚。
 组件说明、版本线与清单校验见 [TV 运行时模块](/ecosystem/runtime-module)。
 
 <img src="/screenshots/tv-runtime-modules.png" alt="TV 设置页「运行时」：Node 运行时（按 CPU 架构单独安装）、Python 运行时与弹幕组件三项，各自有检查更新 / 重启 / 卸载" width="1533" height="863" loading="lazy" decoding="async">
 
-三个模块相互独立：Node 运行时给弹幕、`.js` 源、猫源与内置红果 / B站门面；Python 运行时给 `.py` 源；弹幕组件是业务载荷，
-换载荷不用重装模块。下载时应用会按设备 ABI 自动匹配，装错架构会在安装阶段被拒。
+Node 与 Python 是两个独立 APK 模块；弹幕组件与红果 / B 站脚本引擎是业务载荷，换载荷不用重装模块。
+Node 运行时给弹幕、`.js` 源、猫源与内置红果 / B站门面；Python 运行时给 `.py` 源。
+下载时应用会按设备 ABI 自动匹配模块，装错架构会在安装阶段被拒。
 
 装了 Node 运行时后，`.js` 源默认走 Node（与 PC 同一套 drpy，兼容 `import` / npm 包）；
 设置里会出现「`.js` 引擎」选项，可切到 QuickJS 省内存（需要模块系统的源仍会自动用 Node）。
