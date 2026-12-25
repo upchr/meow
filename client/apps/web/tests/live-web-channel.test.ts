@@ -150,6 +150,13 @@ describe('网页频道：各端原生出口接线', () => {
     expect(TV_ACT).toContain('playClickRipple')
     expect(TV_ACT).toContain('KEYCODE_CHANNEL_DOWN')
     expect(TV_ACT).toContain('KEYCODE_PAGE_DOWN')
+    // 虚拟鼠标贴边自动滚动 + 返回键先退网页上一页
+    expect(TV_ACT).toContain('window.__meowTvCursorScroll')
+    expect(TV_ACT).toContain('private void scrollWebBy')
+    expect(TV_ACT).toContain('scrollWebBy(atBottom ? delta : -delta)')
+    expect(TV_ACT).toContain('web.canGoBack()')
+    expect(TV_ACT).toContain('private void goBackOrFinish()')
+    expect(TV_ACT).toContain('web.goBack()')
     expect(BRIDGE).toContain('getComputedStyle(document.documentElement)')
     expect(BRIDGE).toContain("getPropertyValue('--color-accent')")
   })

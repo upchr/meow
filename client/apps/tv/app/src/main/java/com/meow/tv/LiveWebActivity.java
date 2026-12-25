@@ -191,8 +191,33 @@ public class LiveWebActivity extends Activity {
                 }
                 hideRing();
               }
+              /**
+               * 虚拟鼠标到屏幕上下边缘时滚动页面：先找当前悬浮元素所在的可滚动
+               * 容器（文档站/VitePress 常用内部滚动层），找不到再滚 window。
+               */
+              function scrollBy(dy) {
+                if (!dy) return false;
+                var n = last;
+                while (n && n !== document.body && n !== document.documentElement) {
+                  var st = window.getComputedStyle(n);
+                  if (/(auto|scroll|overlay)/.test(st.overflowY || '')
+                      && n.scrollHeight > n.clientHeight + 2) {
+                    var before = n.scrollTop;
+                    n.scrollTop = Math.max(0, Math.min(n.scrollHeight - n.clientHeight, before + dy));
+                    return n.scrollTop !== before;
+                  }
+                  n = n.parentElement;
+                }
+                var root = document.scrollingElement || document.documentElement;
+                var top0 = root ? root.scrollTop : (window.pageYOffset || 0);
+                try { window.scrollBy(0, dy); } catch (e) {}
+                if (root) root.scrollTop = Math.max(0, Math.min(root.scrollHeight - root.clientHeight, top0 + dy));
+                var top1 = root ? root.scrollTop : (window.pageYOffset || 0);
+                return top1 !== top0;
+              }
               window.__meowTvCursorMove = move;
               window.__meowTvCursorHide = hide;
+              window.__meowTvCursorScroll = scrollBy;
               window.__meowTvCursor = true;
             })();
             """;
@@ -271,7 +296,7 @@ public class LiveWebActivity extends Activity {
         // 不让初始焦点落到返回按钮上：TV 遥控器操作交给下面的虚拟鼠标层
         back.setFocusable(false);
         back.setContentDescription("返回" + backLabel);
-        back.setOnClickListener(v -> finish());
+        back.setOnClickListener(v -> goBackOrFinish());
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START);
@@ -281,7 +306,7 @@ public class LiveWebActivity extends Activity {
         // 设置页打开的文档页：给遥控器用户一句操作提示，几秒后自动消失
         if (!"直播".equals(backLabel)) {
             TextView hint = new TextView(this);
-            hint.setText("方向键移动鼠标 · OK 点击 · CH+/CH- 翻页 · 返回键退出");
+            hint.setText("方向键移动鼠标 · OK 点击 · 到边缘自动翻页 · 返回键后退");
             hint.setTextColor(0xFFF4F6FA);
             hint.setTextSize(12f);
             hint.setPadding(24, 10, 24, 10);
@@ -416,8 +441,28 @@ public class LiveWebActivity extends Activity {
         if (web == null) return;
         int w = Math.max(1, web.getWidth());
         int h = Math.max(1, web.getHeight());
-        cursorX = Math.max(0, Math.min(w - 1, cursorX));
-        cursorY = Math.max(0, Math.min(h - 1, cursorY));
+        // 小熊以 (cursorX, cursorY) 为热点、向四周各画 24dp；夹到 pad 以内，
+        // 指针贴边时整只小熊仍在画面里，不会出现“鼠标出界”。
+        int pad = cursor == null ? 0 : cursor.getHotspotPadPx();
+        int minX = Math.min(pad, Math.max(0, w / 2));
+        int minY = Math.min(pad, Math.max(0, h / 2));
+        cursorX = Math.max(minX, Math.min(Math.max(minX, w - 1 - pad), cursorX));
+        cursorY = Math.max(minY, Math.min(Math.max(minY, h - 1 - pad), cursorY));
+    }
+
+    /** 虚拟鼠标顶到上下边缘时滚动页面（优先滚动指针下的可滚动容器）。 */
+    private void scrollWebBy(int dy) {
+        if (web == null) return;
+        try {
+            String js = "window.__meowTvCursorScroll ? window.__meowTvCursorScroll("
+                    + dy + ") : (window.scrollBy(0," + dy + "),true)";
+            web.evaluateJavascript(js, value -> {
+                if (cursor != null && cursor.getVisibility() == View.VISIBLE) {
+                    sendCursorMove();
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     private void sendCursorMove() {
@@ -469,8 +514,26 @@ public class LiveWebActivity extends Activity {
 
     private void moveCursor(int dx, int dy) {
         ensureCursor();
-        cursorX += dx;
-        cursorY += dy;
+        if (web == null || cursor == null) return;
+        int w = Math.max(1, web.getWidth());
+        int h = Math.max(1, web.getHeight());
+        int pad = cursor.getHotspotPadPx();
+        int minX = Math.min(pad, Math.max(0, w / 2));
+        int minY = Math.min(pad, Math.max(0, h / 2));
+        int maxX = Math.max(minX, w - 1 - pad);
+        int maxY = Math.max(minY, h - 1 - pad);
+        int nextX = Math.max(minX, Math.min(maxX, cursorX + dx));
+        int nextY = Math.max(minY, Math.min(maxY, cursorY + dy));
+        boolean atBottom = dy > 0 && nextY >= maxY && cursorY + dy > maxY;
+        boolean atTop = dy < 0 && nextY <= minY && cursorY + dy < minY;
+        if (atBottom || atTop) {
+            // 指针已经贴边、再往同方向按：滚动网页而不是继续把指针推出去。
+            // 一次约 1/3 屏，连续按住会自动连滚；到底/到顶时 JS 返回 false，自然停住。
+            int delta = Math.max(dp(96), Math.round(h * 0.34f));
+            scrollWebBy(atBottom ? delta : -delta);
+        }
+        cursorX = nextX;
+        cursorY = nextY;
         clampCursor();
         positionCursor();
         sendCursorMove();
@@ -589,15 +652,23 @@ public class LiveWebActivity extends Activity {
         }
     }
 
+    /** 返回键/返回按钮：优先退网页上一页，只有网页历史到根才退出网页页。 */
+    private void goBackOrFinish() {
+        if (customView != null) {
+            exitCustomView();
+            return;
+        }
+        if (web != null && web.canGoBack()) {
+            web.goBack();
+            return;
+        }
+        finish();
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (customView != null) {
-                // 全屏视频优先退回网页，第二次返回再退直播页
-                exitCustomView();
-                return true;
-            }
-            finish();
+            goBackOrFinish();
             return true;
         }
         return super.onKeyDown(keyCode, event);
@@ -605,11 +676,7 @@ public class LiveWebActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (customView != null) {
-            exitCustomView();
-            return;
-        }
-        super.onBackPressed();
+        goBackOrFinish();
     }
 
     @Override
