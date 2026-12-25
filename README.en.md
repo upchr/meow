@@ -75,12 +75,13 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 
 ## What it does
 
-1. 🧩 **One frontend, every client** — phone, desktop, TV, NAS and fnOS share the same UI and watch progress.
-2. 🅱️ **Built-in Bilibili + Hongguo short dramas** — zero config; sign in to Bilibili for danmaku, comments, triple-action and other account features.
-3. ▶️ **Click and play, auto-switch when stuck** — HLS / DASH / HTTP-FLV; line switching, resume, subtitles and casting.
-4. 🗂️ **Cloud-drive & NAS library** — 10 cloud drives plus WebDAV / SMB / local, with poster scraping, on-demand transcoding and offline cache.
+1. 🧩 **One frontend, every client** — phone, desktop, TV, NAS and fnOS share the same UI and source ecosystem. Watch progress syncs over WebDAV.
+2. 🌐 **Open source ecosystem** — supports TVBox / Fongmi spider packs, drpy, Python, Cat sources and more.
+3. 🅱️ **Built-in Bilibili + Hongguo short dramas** — zero config; sign in to Bilibili for danmaku, comments, triple-action and other account features.
+4. ▶️ **Click and play, auto-switch when stuck** — HLS / DASH / HTTP-FLV; line switching, resume, subtitles and casting.
 5. 📺 **Live TV + danmaku** — aggregated live sites / IPTV / webpage live channels with EPG, catch-up and dead-channel skipping; multi-source danmaku with customizable styles.
-6. 🧠 **AI assistant + open source ecosystem** — search, source health and diagnostics; supports mainstream spider packs, drpy, Python, Cat sources and more.
+6. 🗂️ **Cloud-drive & NAS library** — 10 cloud drives plus WebDAV / SMB / local, with poster scraping, on-demand transcoding and offline cache.
+7. 🧠 **AI assistant** — search, source health and diagnostics.
 
 <details>
 <summary><strong>Known limitations (read before installing)</strong></summary>
@@ -111,7 +112,7 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 
 Meow ships no third-party scraper sources or pirated source packs; apart from a few zero-config public entry points (Douban metadata, Hongguo short dramas and the built-in Bilibili source), site configs, spider jars and tokens are prepared, imported and updated by you. The table lists common ecosystem names, config entry points and upstream references (upstream only means format/protocol origin, not bundled or endorsed content):
 
-<details>
+<details open>
 <summary><strong>Supported source ecosystem &amp; packs</strong> (CatVod/TVBox/Fongmi, drpy / drpy2, Python, Park, HGhubX, HPP, cat media / Cat source, Apple CMS, multi-repo / source service, live sources)</summary>
 
 | Common name | Config / site form | How Meow supports it | Upstream / reference |
