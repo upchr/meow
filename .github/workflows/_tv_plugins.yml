@@ -155,7 +155,7 @@ jobs:
           path: |
             client/apps/tv/runtime-node/.deps
             release/runtime-node-*
-          key: tv-plugins-${{ inputs.node_version }}-${{ hashFiles('client/apps/tv/runtime-node/src/main/cpp/node_bridge.cpp', 'client/apps/tv/runtime-node/src/main/AndroidManifest.xml', 'client/apps/tv/runtime-node/src/main/java/com/meow/runtime/node/NodeInfoActivity.java', 'client/apps/tv/runtime-node/build.gradle', 'client/apps/tv/runtime-node/build-runtime-module.ps1', 'client/apps/tv/app/src/main/assets/node-payload-danmu.zip', 'client/apps/tv/app/src/main/assets/launch.js') }}
+          key: tv-plugins-${{ inputs.node_version }}-${{ hashFiles('client/apps/tv/runtime-node/src/main/cpp/node_bridge.cpp', 'client/apps/tv/runtime-node/src/main/AndroidManifest.xml', 'client/apps/tv/runtime-node/src/main/res/**', 'client/apps/tv/runtime-node/src/main/java/com/meow/runtime/node/NodeInfoActivity.java', 'client/apps/tv/runtime-node/build.gradle', 'client/apps/tv/runtime-node/build-runtime-module.ps1', 'client/apps/tv/app/src/main/assets/node-payload-danmu.zip', 'client/apps/tv/app/src/main/assets/launch.js') }}
 
       - name: 构建三个 ABI
         shell: bash

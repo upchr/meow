@@ -118,11 +118,17 @@ function Ensure-Libnode([string]$abi) {
 $payload = Join-Path $tvDir 'app\src\main\assets\node-payload-danmu.zip'
 $bridge = Join-Path $modDir 'src\main\cpp\node_bridge.cpp'
 $gradleFile = Join-Path $modDir 'build.gradle'
+$manifest = Join-Path $modDir 'src\main\AndroidManifest.xml'
+# 图标等资源也进 inputs：改图标/清单要跟着涨补丁号，否则本地 reuse 会发旧图标
+$resSha = (@(Get-ChildItem (Join-Path $modDir 'src\main\res') -Recurse -File |
+        Sort-Object FullName | ForEach-Object { Get-Sha $_.FullName })) -join ''
 $inputs = (@(
     "node=$NodeVersion"
     "payload=$(Get-Sha $payload)"
     "bridge=$(Get-Sha $bridge)"
     "gradle=$(Get-Sha $gradleFile)"
+    "manifest=$(Get-Sha $manifest)"
+    "res=$resSha"
 ) -join "`n")
 $sha256 = [System.Security.Cryptography.SHA256]::Create()
 $inputsHash = -join ($sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($inputs)) |

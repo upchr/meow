@@ -21,7 +21,15 @@
     <application
         android:allowBackup="false"
         android:hasCode="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:banner="@mipmap/tv_banner"
         android:label="猫窝 Node 运行时">
+
+        <!-- 极米桌面的横版卡片只在读到这个 meta 时才会用 android:banner（与主应用一致） -->
+        <meta-data
+            android:name="xgimi.banner.support"
+            android:value="1" />
 
         <activity
             android:name=".NodeInfoActivity"
