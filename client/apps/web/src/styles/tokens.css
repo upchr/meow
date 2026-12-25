@@ -1567,6 +1567,18 @@ html[data-tv='1'] .cat-chips .meow-tv-focus {
 }
 
 /*
+ * 首页筛选胶囊：每行是独立的 overflow-x-auto 横滚容器，同样会裁掉外扩焦点环。
+ * 与分类胶囊同一套内嵌双环，避免上下/首尾聚焦时圆环被切掉（2026-12-25 图标）。
+ */
+html[data-tv='1'] .filter-chips-row .meow-tv-focus {
+  outline: none !important;
+  box-shadow:
+    inset 0 0 0 1px var(--tv-focus-inner, rgba(255, 255, 255, 0.75)),
+    inset 0 0 0 3px var(--color-accent),
+    0 0 10px 1px var(--color-accent) !important;
+}
+
+/*
  * 分类胶囊的横向渐隐（2026-11-18）。
  *
  * 桌面/平板上这一类横条会被硬切在容器边缘，看不出"右边还有分类"。

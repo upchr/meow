@@ -2,8 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchCategory, fetchDetail, fetchHome, proxyImage } from '@/api'
-import { networkErrorText, nextRetryDelay } from '@/api/networkRetry'
-import type { FilterGroup, HomeClass, HomeResult, VodItem } from '@/api/types'
+import { isNetworkFailure, networkErrorText, nextRetryDelay } from '@/api/networkRetry'
+import type { FilterGroup, HomeClass, VodItem } from '@/api/types'
 import PosterCard from '@/components/common/PosterCard.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -25,6 +25,7 @@ import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import { isLandscapeViewport } from '@/compat/deviceForm'
 import { cleanIntro } from '@/utils/introText'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
+import { normalizeFilterMap } from '@/utils/filterCache'
 import { listBiliDisliked } from '@/utils/biliInteract'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
@@ -32,14 +33,39 @@ useReturnRestore('home')
 
 const store = useAppStore()
 
-const home = ref<HomeResult | null>(null)
 const classes = ref<HomeClass[]>([])
 const activeTid = ref('')
 const activeFilters = ref<Record<string, string>>({})
+/**
+ * 当前源所有分类的筛选组定义（`/home` 的 filters 原样按分类 id 保存）。
+ *
+ * <p>不能只放在一次性的 home 响应里：从详情返回时组件会重挂，必须和片单一起
+ * 写进 HomeSnap，否则缓存片单先出来、筛选条要等静默 /home 回来才出现，静默
+ * 失败时整个页面生命周期都不显示。切源时由 restoreHomeSnap 整份覆盖，避免
+ * 上一源的 filters 串到当前分类 id 相同的源上。
+ */
+const allFilters = ref<Record<string, FilterGroup[]>>({})
 const filterGroups = computed<FilterGroup[]>(() => {
-  if (!activeTid.value || !home.value?.filters) return []
-  return home.value.filters[activeTid.value] || []
+  const tid = String(activeTid.value || '')
+  if (!tid) return []
+  return allFilters.value[tid] || []
 })
+/** 首页筛选默认只铺 2 行，每行最多 8 个选项；超出收进「更多筛选」弹框（方案 1）。 */
+const FILTER_INLINE_ROWS = 2
+const FILTER_INLINE_OPTIONS = 8
+const visibleFilterGroups = computed(() => filterGroups.value.slice(0, FILTER_INLINE_ROWS))
+const hiddenFilterGroupCount = computed(() =>
+  Math.max(0, filterGroups.value.length - FILTER_INLINE_ROWS),
+)
+const activeFilterCount = computed(() => {
+  let n = 0
+  for (const g of filterGroups.value) {
+    if (activeFilters.value[g.key] !== undefined) n++
+  }
+  return n
+})
+const filterMoreOpen = ref(false)
+const filterDraft = ref<Record<string, string>>({})
 const list = ref<VodItem[]>([])
 /**
  * 翻页预取出来的页面（index >= eagerFrom）封面直接 eager：
@@ -63,6 +89,21 @@ const isBiliSite = computed(() => {
 })
 function isBiliAccount(tid: string): boolean {
   return tid === BILI_ACCOUNT_TID
+}
+function isHongguoKey(key: string): boolean {
+  if (!key) return false
+  if (key === '红果') return true
+  const s = store.sites.find((x) => x.key === key)
+  return String(s?.api || '') === 'builtin:hongguo'
+}
+/** 红果 Node 门面未就绪时的单标签兜底（不是正常分类）。 */
+function isHongguoFallbackHome(h: { class?: HomeClass[] }): boolean {
+  const cs = h.class || []
+  return (
+    cs.length === 1 &&
+    String(cs[0]?.type_id || '') === '' &&
+    String(cs[0]?.type_name || '') === '最新更新'
+  )
 }
 /** 默认分类永远跳过「配置」伪胶囊。 */
 function firstRealTid(cs: HomeClass[]): string {
@@ -93,7 +134,10 @@ function retryHome() {
 }
 function onDeviceOnline() {
   deviceOffline.value = false
-  if (online.value && (!list.value.length || contentOffline.value)) void loadHome()
+  if (online.value && (silentHomeFailed || !list.value.length || contentOffline.value)) {
+    clearSilentRetry()
+    void loadHome(0, list.value.length > 0)
+  }
 }
 function onDeviceOffline() {
   deviceOffline.value = true
@@ -408,7 +452,12 @@ function openResumeDetail(): void {
  * 还要在窗口重新获得焦点 / 页面回到可见时重读一次（播放页返回首页时命中）。
  */
 function onResumeVisible(): void {
-  if (document.visibilityState === 'visible') refreshResume()
+  if (document.visibilityState !== 'visible') return
+  refreshResume()
+  if (silentHomeFailed && online.value && site.value) {
+    clearSilentRetry()
+    void loadHome(0, true)
+  }
 }
 
 onMounted(() => {
@@ -443,6 +492,9 @@ if (typeof window !== 'undefined') {
 }
 
 onBeforeUnmount(() => {
+  clearSilentRetry()
+  filterRefreshSeq++
+  filterRefreshPending = false
   window.removeEventListener('meow:home-refresh', onHomeRefresh)
   window.removeEventListener('focus', refreshResume)
   window.removeEventListener('meow:history-changed', refreshResume)
@@ -456,6 +508,10 @@ onBeforeUnmount(() => {
 function onBackendOnline(): void {
   refreshResume()
   if (online.value && !list.value.length) void loadHome()
+  else if (online.value && (silentHomeFailed || !Object.keys(allFilters.value).length)) {
+    clearSilentRetry()
+    void loadHome(0, true)
+  }
 }
 
 /** 后端通但一个站都没有：去设置页「搜索与源」导入配置，而不是让用户以为后端挂了 */
@@ -491,7 +547,7 @@ const firstRows = computed(() => (compact.value ? 2 : 3))
 const hasMore = computed(() => pagecount.value === 0 || page.value < pagecount.value)
 
 function reset() {
-  home.value = null
+  allFilters.value = {}
   classes.value = []
   activeTid.value = ''
   activeFilters.value = {}
@@ -510,6 +566,8 @@ interface HomeSnap {
   classes: HomeClass[]
   tid: string
   filters?: Record<string, string>
+  /** 每个分类的筛选组定义；旧版本缓存没有此字段，恢复为空后由静默刷新补齐 */
+  allFilters?: Record<string, FilterGroup[]>
   list: VodItem[]
   page: number
   pagecount: number
@@ -544,11 +602,13 @@ function saveTid(s: string, tid: string): void {
 /** @returns 是否成功用缓存铺了首屏（调用方据此决定要不要出骨架） */
 function restoreHomeSnap(): boolean {
   const s = site.value
+  allFilters.value = {}
   if (!s) return false
   const hit = cacheGet<HomeSnap>(homeCacheKey(s))
   if (!hit || !hit.data?.list?.length) return false
   const snap = hit.data
   classes.value = snap.classes || []
+  allFilters.value = normalizeFilterMap(snap.allFilters)
   list.value = snap.list
   page.value = snap.page || 1
   pagecount.value = snap.pagecount || 0
@@ -571,6 +631,7 @@ function saveHomeSnap(): void {
     classes: classes.value,
     tid: activeTid.value,
     filters: activeFilters.value,
+    allFilters: allFilters.value,
     list: list.value,
     page: page.value,
     pagecount: pagecount.value,
@@ -587,8 +648,70 @@ function saveHomeSnap(): void {
 let firstLoad = true
 /** 首屏请求序号：重试与换站点都换号，旧的那次不许再收尾（同 SearchView 的 runSeq） */
 let homeSeq = 0
+/** 是否有 /home 在途；用于避免切分类时再并发补一次 filters */
+let homePending = false
+/** 最近一次拿到有效 /home 响应的时间；同一站点近期已确认过 filters，切分类不再重复打 /home */
+let lastHomeOkAt = 0
+/** 静默刷新失败/拿到空响应后的有限次重试（不打扰用户，也不无限打源站） */
+let silentRetryTimer: number | null = null
+let silentRetryCount = 0
+let silentHomeFailed = false
+/** 按需补 filters 的请求序号（换站点时作废旧响应） */
+let filterRefreshSeq = 0
+let filterRefreshPending = false
 /** 退避用（仓库没有公共 sleep 工具） */
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+function clearSilentRetry(): void {
+  if (silentRetryTimer !== null) {
+    window.clearTimeout(silentRetryTimer)
+    silentRetryTimer = null
+  }
+  silentRetryCount = 0
+}
+
+function scheduleSilentHomeRetry(siteAtStart: string): void {
+  silentHomeFailed = true
+  if (silentRetryTimer !== null || silentRetryCount >= 2) return
+  if (!online.value || site.value !== siteAtStart) return
+  const delay = silentRetryCount === 0 ? 2000 : 5000
+  silentRetryCount++
+  silentRetryTimer = window.setTimeout(() => {
+    silentRetryTimer = null
+    if (!online.value || site.value !== siteAtStart) return
+    void loadHome(0, true)
+  }, delay)
+}
+
+/**
+ * 切分类时若当前分类没有任何筛选组，可能是上次静默 /home 失败（缓存恢复的旧
+ * 快照没有 allFilters）。补一次只更新筛选定义的 /home，不打断正在加载的分类
+ * 片单；同一站点近期成功拿过完整 /home 则不再重复请求。
+ */
+async function refreshFiltersIfNeeded(tid: string): Promise<void> {
+  if (!site.value || !online.value || homePending || filterRefreshPending) return
+  if (allFilters.value[String(tid)]?.length) return
+  if (lastHomeOkAt && Date.now() - lastHomeOkAt < HOME_CACHE_TTL) return
+  const siteAtStart = site.value
+  const seq = ++filterRefreshSeq
+  filterRefreshPending = true
+  try {
+    const h = await fetchHome(siteAtStart)
+    if (seq !== filterRefreshSeq || site.value !== siteAtStart) return
+    const next = normalizeFilterMap(h.filters)
+    const meaningful = Boolean(h.class?.length || Object.keys(next).length)
+    if (!meaningful) return
+    if (Object.keys(next).length) {
+      allFilters.value = next
+      saveHomeSnap()
+    }
+    lastHomeOkAt = Date.now()
+  } catch {
+    /* 补齐失败保持现状；下次切分类/恢复可见会再试 */
+  } finally {
+    if (seq === filterRefreshSeq) filterRefreshPending = false
+  }
+}
 
 /**
  * @param retry 内部用：本页首屏已经自动重试过几次（见 catch 里的退避）
@@ -611,6 +734,7 @@ async function loadHome(retry = 0, silent = false) {
   }
   const seq = ++homeSeq
   const siteAtStart = site.value
+  homePending = true
   if (!silent) {
     loading.value = true
     error.value = ''
@@ -618,9 +742,34 @@ async function loadHome(retry = 0, silent = false) {
   try {
     const h = await fetchHome(siteAtStart)
     if (seq !== homeSeq) return
-    contentOffline.value = false
-    home.value = h
-    classes.value = h.class || []
+    // 红果冷启动 Node 未就绪时的单「最新更新」兜底不能覆盖缓存里的完整分类
+    if (isHongguoKey(siteAtStart) && isHongguoFallbackHome(h) && silent && classes.value.length > 1) {
+      scheduleSilentHomeRetry(siteAtStart)
+      return
+    }
+    const nextClasses = h.class || []
+    const nextList = h.list || []
+    const nextFilters = normalizeFilterMap(h.filters)
+    const meaningful = Boolean(nextClasses.length || nextList.length || Object.keys(nextFilters).length)
+    if (!meaningful && silent) {
+      // 静默刷新拿到空对象（例如内置 B 站 Node 冷启动）：保留缓存里的分类/filters，退避重试
+      scheduleSilentHomeRetry(siteAtStart)
+      return
+    }
+    if (meaningful) {
+      contentOffline.value = false
+      clearSilentRetry()
+      silentHomeFailed = false
+      lastHomeOkAt = Date.now()
+      /*
+       * filters 按分类返回。静默刷新偶尔只给 class 不给 filters，不能拿空对象
+       * 把刚恢复出来的旧筛选组冲掉；非静默刷新（手动刷新/首次进入）才以源为准清空。
+       */
+      if (!silent || Object.keys(nextFilters).length || !Object.keys(allFilters.value).length) {
+        allFilters.value = nextFilters
+      }
+    }
+    classes.value = nextClasses
     if (classes.value.length) {
       // 记住用户上次选的分类：缓存恢复、静默刷新、换分类都靠它
       const want = activeTid.value || savedTid(siteAtStart)
@@ -654,7 +803,8 @@ async function loadHome(retry = 0, silent = false) {
     }
   } catch (e: any) {
     if (seq !== homeSeq) return
-    contentOffline.value = true
+    // 只有真正连不上后端/网络才算离线；源站报错不能显示成"当前离线"
+    contentOffline.value = isNetworkFailure(e)
     if (deviceOffline.value && !list.value.length && !silent) {
       // 已知离线：不再等退避重试，直接给离线缓存入口
       loading.value = false
@@ -662,10 +812,13 @@ async function loadHome(retry = 0, silent = false) {
       return
     }
     /*
-     * 静默刷新失败：旧内容已经在屏幕上，不报错、不重试 —— 用户不该因为
-     * 后台刷新失败看到一整块错误横幅。
+     * 静默刷新失败：旧内容已经在屏幕上，不报错；安排有限次退避重试，
+     * 恢复后补上分类/filters，不打扰用户。
      */
-    if (silent) return
+    if (silent) {
+      scheduleSilentHomeRetry(siteAtStart)
+      return
+    }
     /*
      * 冷启动竞态：保持 loading（界面是骨架屏而不是错误页），退避后再来一次。
      * 给用户的观感是"首屏慢了一点"，而不是先甩一整页 Failed to fetch。
@@ -685,6 +838,7 @@ async function loadHome(retry = 0, silent = false) {
     error.value = networkErrorText(e, '刷新')
   } finally {
     if (seq === homeSeq) {
+      homePending = false
       if (!silent) loading.value = false
       firstLoad = false
     }
@@ -752,7 +906,8 @@ async function fillFirstScreen(silent = false, retry = 0) {
     error.value = ''
     saveHomeSnap()
   } catch (e: any) {
-    contentOffline.value = true
+    // 源站返回空体/500 不是"My 设备离线"；否则源站抖一下整页会变成离线卡
+    contentOffline.value = isNetworkFailure(e)
     if (!silent) error.value = networkErrorText(e, '刷新')
   } finally {
     if (!silent) loading.value = false
@@ -804,29 +959,32 @@ function needsMoreFill() {
  */
 async function ensureFavFilters(): Promise<void> {
   if (!isBiliSite.value || activeTid.value !== 'favorite') return
-  if (home.value?.filters?.favorite) return
+  if (allFilters.value.favorite?.length) return
   try {
     const r = await fetchBiliFavFolders(site.value)
     if (!r.loggedIn || !Array.isArray(r.list) || !r.list.length) return
-    if (!home.value || activeTid.value !== 'favorite') return
-    home.value.filters = {
-      ...(home.value.filters || {}),
+    if (!isBiliSite.value || !site.value || activeTid.value !== 'favorite') return
+    allFilters.value = {
+      ...allFilters.value,
       favorite: [{
         key: 'media_id',
         name: '收藏夹',
         value: r.list.map((f) => ({ n: `${f.title} (${f.count})`, v: f.id })),
       }],
     }
+    // 收藏夹筛选是异步补的：马上写回快照，否则刚存的列表快照里没有它，返回后又会消失
+    saveHomeSnap()
   } catch {
     /* 收藏夹拉取失败不阻断收藏内容展示（后端会默认第一个收藏夹） */
   }
 }
 
 function onBiliAccountChanged(): void {
-  if (home.value?.filters && home.value.filters.favorite) {
-    const next = { ...home.value.filters }
+  if (allFilters.value.favorite) {
+    const next = { ...allFilters.value }
     delete next.favorite
-    home.value.filters = next
+    allFilters.value = next
+    saveHomeSnap()
   }
   void loadHome(0, true)
 }
@@ -1066,7 +1224,14 @@ async function confirmBiliClear(): Promise<void> {
   }
 }
 function onBiliListEscape(e: KeyboardEvent): void {
-  if (e.key !== 'Escape' || !biliClearConfirm.value) return
+  if (e.key !== 'Escape') return
+  if (filterMoreOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeFilterMore()
+    return
+  }
+  if (!biliClearConfirm.value) return
   e.preventDefault()
   e.stopPropagation()
   cancelBiliClear()
@@ -1074,6 +1239,8 @@ function onBiliListEscape(e: KeyboardEvent): void {
 onMounted(() => document.addEventListener('keydown', onBiliListEscape, true))
 onBeforeUnmount(() => document.removeEventListener('keydown', onBiliListEscape, true))
 watch(activeTid, () => {
+  filterMoreOpen.value = false
+  filterDraft.value = {}
   resetBiliManageUi()
   clearBiliListNotice()
 })
@@ -1095,6 +1262,8 @@ function switchClass(tid: string) {
   window.scrollTo({ top: 0 })
   void ensureFavFilters()
   fillFirstScreen()
+  // 旧快照没有 allFilters 且上次静默 /home 失败时，切分类顺手补一次筛选定义
+  void refreshFiltersIfNeeded(tid)
   // 左右滑切换时新分类胶囊不一定在可视区，和焦点/转屏一样把它居中
   void nextTick(() => {
     const el = chipsEl.value?.querySelector<HTMLElement>('[data-chip-active="1"]')
@@ -1124,29 +1293,83 @@ useSwipeTabs(rootEl, {
 })
 
 /** 分类筛选（B 站 分区/番剧/影视 等）：切换后重拉第一页；默认高亮每组第一项。 */
-function filterActive(g: FilterGroup, idx: number, v: string): boolean {
-  const cur = activeFilters.value[g.key]
+function filterActive(
+  values: Record<string, string>,
+  g: FilterGroup,
+  idx: number,
+  v: string,
+): boolean {
+  const cur = values[g.key]
   return cur === undefined ? idx === 0 : cur === v
 }
-function pickFilter(key: string, value: string): void {
-  const next = { ...activeFilters.value }
-  if (!value || next[key] === value) delete next[key]
-  else next[key] = value
+function inlineFilterOptions(g: FilterGroup): FilterGroup['value'] {
+  if (g.value.length <= FILTER_INLINE_OPTIONS) return g.value
+  const shown = g.value.slice(0, FILTER_INLINE_OPTIONS)
+  // 已选项若排在后面要带出来，否则收起时看不到当前选了什么
+  const cur = activeFilters.value[g.key]
+  if (cur !== undefined) {
+    const hit = g.value.find((o) => o.v === cur)
+    if (hit && !shown.some((o) => o.v === hit.v)) shown.push(hit)
+  }
+  return shown
+}
+function sameFilterValues(a: Record<string, string>, b: Record<string, string>): boolean {
+  const ak = Object.keys(a)
+  const bk = Object.keys(b)
+  if (ak.length !== bk.length) return false
+  return ak.every((k) => a[k] === b[k])
+}
+function commitFilters(next: Record<string, string>): void {
   activeFilters.value = next
   if (!site.value || !activeTid.value) return
   window.scrollTo({ top: 0 })
   void (async () => {
     await fillFirstScreen()
     await nextTick()
-    if (needsMoreFill()) loadMore()
+    // 拉取失败/空结果时不要续拉：否则源站抖一下会立刻重复打第二遍
+    if (!error.value && list.value.length && needsMoreFill()) loadMore()
   })()
+}
+function pickFilter(key: string, value: string): void {
+  const next = { ...activeFilters.value }
+  if (!value || next[key] === value) delete next[key]
+  else next[key] = value
+  commitFilters(next)
+}
+function openFilterMore(): void {
+  filterDraft.value = { ...activeFilters.value }
+  filterMoreOpen.value = true
+  void nextTick(() => {
+    const el = document.querySelector<HTMLElement>('[data-filter-more] [data-tv-first]')
+    if (!el) return
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(el, true)
+    else el.focus()
+  })
+}
+function closeFilterMore(): void {
+  filterMoreOpen.value = false
+}
+function toggleDraftFilter(key: string, value: string): void {
+  const next = { ...filterDraft.value }
+  if (!value || next[key] === value) delete next[key]
+  else next[key] = value
+  filterDraft.value = next
+}
+function resetFilterDraft(): void {
+  filterDraft.value = {}
+}
+function applyFilterDraft(): void {
+  const next = { ...filterDraft.value }
+  filterMoreOpen.value = false
+  if (sameFilterValues(next, activeFilters.value)) return
+  commitFilters(next)
 }
 
 /** 横向筛选胶囊行（分类胶囊下方）：TV 方向键聚焦时把当前项滚到该行可视区中间 */
 function centerFilterChip(el: HTMLElement | null, behavior: ScrollBehavior = 'smooth'): void {
   if (!el) return
-  const row = el.closest('.filter-chips-row') as HTMLElement | null
-  const box = row?.parentElement
+  const box = el.closest('.filter-chips-scroll') as HTMLElement | null
   if (!box) return
   const er = el.getBoundingClientRect()
   const br = box.getBoundingClientRect()
@@ -1384,6 +1607,21 @@ watch(
     // 离线期间不预取：等 meow:backend-online 再拉
     if (!online.value) return
     /*
+     * 换站点先作废旧请求与重试，再恢复新站点自己的缓存；restoreHomeSnap 会
+     * 把 allFilters 整份替换成新站点快照（旧快照没有就是空），不会把上一源的
+     * 筛选条残留到当前源。
+     */
+    clearSilentRetry()
+    silentHomeFailed = false
+    lastHomeOkAt = 0
+    homeSeq++
+    homePending = false
+    filterRefreshSeq++
+    filterRefreshPending = false
+    filterMoreOpen.value = false
+    filterDraft.value = {}
+    loading.value = false
+    /*
      * 有会话缓存就先铺上再后台刷新（返回体感，2026-11-30 性能批）。
      * 没有缓存（首次进 / 换站点）才 reset 出骨架。
      */
@@ -1498,32 +1736,51 @@ watch(
         {{ c.type_name }}
       </button>
     </div>
-    <!-- B 站分类下的筛选（分区/番剧/影视等）：横向胶囊行，放在分类胶囊下方；TV 方向键聚焦自动滚入可视区 -->
+    <!-- 筛选胶囊：默认最多 2 行、每行最多 8 项，超出走「更多筛选」弹框；每行独立横滑（方案 1） -->
     <div
       v-if="filterGroups.length"
-      class="no-scrollbar -mx-6 mb-3 flex flex-col gap-1.5 overflow-x-auto px-6 max-sm:-mx-3 max-sm:mb-2 max-sm:px-3"
+      class="-mx-6 mb-3 flex flex-col gap-1.5 px-6 max-sm:-mx-3 max-sm:mb-2 max-sm:px-3"
       @focusin="onFilterFocus"
     >
       <div
-        v-for="g in filterGroups"
+        v-for="g in visibleFilterGroups"
         :key="g.key"
-        class="filter-chips-row flex w-max items-center gap-1.5"
+        class="filter-chips-row flex min-w-0 items-center gap-1.5"
       >
         <span class="shrink-0 text-[11px] text-ink-3">{{ g.name }}</span>
+        <div class="filter-chips-scroll no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+          <button
+            v-for="(opt, oi) in inlineFilterOptions(g)"
+            :key="opt.v"
+            type="button"
+            :aria-pressed="filterActive(activeFilters, g, oi, opt.v)"
+            class="shrink-0 rounded-full border px-2.5 py-1 text-xs transition"
+            :class="
+              filterActive(activeFilters, g, oi, opt.v)
+                ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+                : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
+            "
+            @click="pickFilter(g.key, opt.v)"
+          >
+            {{ opt.n }}
+          </button>
+          <button
+            v-if="g.value.length > FILTER_INLINE_OPTIONS"
+            type="button"
+            class="shrink-0 rounded-full border border-dashed border-line bg-card px-2.5 py-1 text-xs text-ink-3 transition hover:border-accent/40 hover:text-accent"
+            @click="openFilterMore"
+          >
+            更多
+          </button>
+        </div>
+      </div>
+      <div v-if="hiddenFilterGroupCount > 0" class="flex items-center">
         <button
-          v-for="(opt, oi) in g.value"
-          :key="opt.v"
           type="button"
-          :aria-pressed="filterActive(g, oi, opt.v)"
-          class="shrink-0 rounded-full border px-2.5 py-1 text-xs transition"
-          :class="
-            filterActive(g, oi, opt.v)
-              ? 'border-accent/50 bg-accent/15 font-medium text-accent'
-              : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
-          "
-          @click="pickFilter(g.key, opt.v)"
+          class="rounded-full border border-accent/40 bg-accent/10 px-3 py-1 text-xs font-medium text-accent transition hover:bg-accent/20"
+          @click="openFilterMore"
         >
-          {{ opt.n }}
+          更多筛选<template v-if="activeFilterCount"> · 已选 {{ activeFilterCount }}</template>
         </button>
       </div>
     </div>
@@ -1951,6 +2208,84 @@ watch(
       </div>
     </div>
   </div>
+
+  <!-- 全部筛选弹框（方案 1）：默认行数/选项收起后从这里看全部 -->
+  <Teleport to="body">
+    <div
+      v-if="filterMoreOpen"
+      data-filter-more
+      data-tv-scope
+      data-tv-keep-open
+      class="fixed inset-0 z-[230] flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+      @click.self="closeFilterMore"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="全部筛选"
+        class="glass-dialog flex max-h-[85vh] w-full max-w-2xl flex-col rounded-t-2xl border border-line text-ink shadow-2xl sm:rounded-2xl"
+      >
+        <div class="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
+          <h3 class="text-sm font-medium">筛选</h3>
+          <button
+            type="button"
+            class="rounded-md border border-line bg-field px-2.5 py-1 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            @click="closeFilterMore"
+          >
+            关闭
+          </button>
+        </div>
+        <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+          <div v-for="(g, gi) in filterGroups" :key="'more-' + g.key">
+            <div class="mb-1.5 text-xs text-ink-3">{{ g.name }}</div>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="(opt, oi) in g.value"
+                :key="opt.v"
+                type="button"
+                :data-tv-first="gi === 0 && oi === 0 ? '' : undefined"
+                :aria-pressed="filterActive(filterDraft, g, oi, opt.v)"
+                class="rounded-full border px-3 py-1.5 text-xs transition"
+                :class="
+                  filterActive(filterDraft, g, oi, opt.v)
+                    ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+                    : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
+                "
+                @click="toggleDraftFilter(g.key, opt.v)"
+              >
+                {{ opt.n }}
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="flex shrink-0 items-center gap-2 border-t border-line px-4 py-3">
+          <button
+            type="button"
+            class="rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+            :disabled="!Object.keys(filterDraft).length"
+            @click="resetFilterDraft"
+          >
+            重置
+          </button>
+          <span class="min-w-0 flex-1" />
+          <button
+            type="button"
+            class="rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            @click="closeFilterMore"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="rounded-md bg-accent px-4 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim"
+            @click="applyFilterDraft"
+          >
+            完成
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 
   <!-- B 站源账号/登录/配置弹层（由第一个「配置」伪胶囊打开） -->
   <BiliAccountDialog

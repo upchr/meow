@@ -74,7 +74,7 @@ describe('移动端布局：历史页', () => {
   })
 
   it('统计数字在手机排一行，不占掉半屏', () => {
-    expect(history).toContain('max-sm:grid-cols-4')
+    expect(history).toContain('grid min-w-0 flex-1 grid-cols-4 gap-x-4 max-sm:gap-x-3')
   })
 })
 

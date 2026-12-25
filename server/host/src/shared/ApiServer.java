@@ -4508,6 +4508,23 @@ public class ApiServer {
             if (directApi != null && directApi.startsWith("http") && !isScriptApi(directApi)) {
                 String out = sources.CmsSource.invoke(directApi, action, body,
                         builtinCms ? BUILTIN_CMS_READ_MS : 0);
+                /*
+                 * 内置红果首启竞态：Node 门面端口刚起时 /home 会瞬时失败，CmsSource
+                 * 给出单「最新更新」兜底且不再缓存失败。这里短退避重试几次，等 Node
+                 * 就绪后直接返回完整分类，避免首页偶尔只剩一个分类胶囊（2026-12-25）。
+                 */
+                if (builtinCms && "home".equals(action)) {
+                    long[] waits = {250L, 500L, 800L, 1200L, 1800L, 2500L};
+                    for (int i = 0; i < waits.length && sources.CmsSource.isFallbackHome(out); i++) {
+                        try {
+                            Thread.sleep(waits[i]);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        out = sources.CmsSource.invoke(directApi, action, body, BUILTIN_CMS_READ_MS);
+                    }
+                }
                 if (out == null) out = emptyFallback(action, "");
                 long cost = System.currentTimeMillis() - t0;
                 boolean ok = !isErrorPayload(out);

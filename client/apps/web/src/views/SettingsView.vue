@@ -4706,6 +4706,8 @@ async function doPreviewImport(urlOverride?: string) {
     }
     // 消息只说"读到了什么"，不再提某种策略——策略改成读完再选（见 cfgDiff）
     cfgMsg.value = `读到了 ${r.sites || 0} 个可用站点，选好导入方式再确认`
+    // 读完/切仓后结果卡在下方（多仓列表下面），不滚过去用户看不到上面已经触发完
+    void revealCfgPreview()
   } catch (e: any) {
     cfgMsgOk.value = false
     cfgMsg.value = e?.message || String(e)
@@ -7922,6 +7924,27 @@ function scrollWindowTo(top: number) {
       }
     }),
   )
+}
+
+/**
+ * 读取/切换源完成后把导入预览卡滚到可视区。
+ *
+ * <p>预览卡在多仓列表/探测说明下方；不滚过去的话按钮变回可点、上方多出结果，
+ * 但用户停留在列表底部，以为还没触发完（2026-12-25 反馈）。复用设置页自己的
+ * 容器/窗口判定：宽屏滚右侧内容容器，窄屏滚 window 并让出吸顶顶栏。
+ */
+async function revealCfgPreview(): Promise<void> {
+  await nextTick()
+  const el = document.querySelector<HTMLElement>('[data-cfg-preview]')
+  if (!el) return
+  const c = contentRef.value
+  if (c && c.scrollHeight > c.clientHeight + 1) {
+    const top = c.scrollTop + (el.getBoundingClientRect().top - c.getBoundingClientRect().top) - 8
+    scrollContainerTo(c, Math.max(0, top))
+    return
+  }
+  const top = el.getBoundingClientRect().top + window.scrollY - stickyTopOffset()
+  scrollWindowTo(Math.max(0, top))
 }
 
 /**

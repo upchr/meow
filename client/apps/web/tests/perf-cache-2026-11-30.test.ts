@@ -51,8 +51,9 @@ describe('返回体感：页面先渲染旧数据，再静默刷新', () => {
     expect(home).toContain('function restoreHomeSnap()')
     expect(home).toContain('async function loadHome(retry = 0, silent = false)')
     expect(home).toContain('if (!silent) {\n    loading.value = true')
-    // 静默刷新失败不报错（旧内容还在屏幕上）
-    expect(home).toContain('if (silent) return')
+    // 静默刷新失败不报错（旧内容还在屏幕上），并安排有限次后台重试
+    expect(home).toContain('if (silent) {')
+    expect(home).toContain('scheduleSilentHomeRetry(siteAtStart)')
     // 当前分类按站点记住
     expect(home).toContain('function savedTid(')
     expect(home).toContain('localStorage.setItem(tidStoreKey(s), tid)')
