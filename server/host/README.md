@@ -1,73 +1,30 @@
 # host
 
-最小 JVM 宿主：把 `libs/spider.jar`（dex2jar 产物）加载到普通 JVM，并暴露 zyfun
-`T4_CATVOD` 所需的 HTTP 协议。
+JVM 后端宿主。生产后端主体在 `src/shared/`（`ApiServer.java` 与 `routes/` 等），PC、Docker、fnOS 与 TV 端内网关共用同一份源码；`src/SpiderHost.java` + `src/Test.java` 保留用于独立调试单个 spider jar。
 
-## 构建
-
-```bat
-build.bat
-```
-
-依赖（`libs/` 已包含）：
-
-- spider.jar（dex2jar）
-- okhttp 3.14.9 + okio 1.17.2
-- gson 2.10.1
-- android-json（Android 兼容 org.json，**必须**，新版 org.json 会拒绝数字转字符串）
-- bcprov（AES/CBC/PKCS7Padding）
-
-## 运行
+## 构建与运行
 
 ```bat
-run.bat
+build.bat          :: 编译到 classes\（产物不入库）
+start-api.bat      :: 起生产 ApiServer，默认 127.0.0.1:9979
+dev-serve.ps1 -DataDir tmp\<日期>-<主题>\inst   :: 开发用一次性实例（自动选 19800–19899 端口）
 ```
 
-默认 `http://127.0.0.1:9979`。
+- 依赖在 `libs/`：公开依赖（okhttp、gson、android-json、bcprov 等）随库提供；`spider.jar`（dex2jar）与真实站点配置**不入库**，由应用内导入源包生成（见 `site/docs/dev/config-system.md`）。
+- 开发实例统一走 `dev-serve.ps1`，勿手写 `java ... &` 留孤儿进程（登记与清理见 `dev-clean.ps1`、根 AGENTS §5.4）。
+- 必须带 `-Dfile.encoding=UTF-8`，否则中文乱码。
 
-## 端点
+## 端点与代码地图
 
-```
-GET  /config                     CatVod 配置（zyfun 导入用）
-GET  /config?only=A,B            只输出指定站点
-GET  /health
-POST /{Spider}/init
-POST /{Spider}/home
-POST /{Spider}/category          {"id":"1","page":"1","filters":{}}
-POST /{Spider}/detail            {"id":"123"}
-POST /{Spider}/search            {"wd":"关键词","pg":"1"}
-POST /{Spider}/play              {"flag":"线路","id":"123"}
-POST /{Spider}/action            {"action":"..."}
-```
+- 路由显式表 + `/api/{site}/{action}` 站点分派 + `/api/proxy/*` 兜底（顺序敏感，见根 AGENTS §4.3）；`routes/` 包含 `HealthRoutes`、`CacheRoutes`、`LibraryRoutes`、`PanRoutes`、`StateRoutes`、`TraceRoutes`、`LogRoutes`、`LlmRelay`。
+- `GET /api/health` 返回版本、站点/运行时数量、数据目录等；`/health` 为存活检查，`/config` 产出 CatVod 兼容配置。
+- 站点来源：`sources/` 原生源层优先于 jar，其次 `ApiServer` 的静态 `SITES`/`EXT` 表与 `config.sites.json` 数据目录站点表。
+- 只支持部分能力的站点：`NativeSource.search` 返回 `null` 时回退 jar/脚本运行时。
 
-返回体直接是 spider 的 JSON，不包 `{code,data}`。
-
-## zyfun 导入
-
-设置 → 数据配置 → 快捷配置 → **Catvod** →
-`http://127.0.0.1:9979/config` → 覆盖。
-
-## 加站点
-
-编辑 `src/SpiderHost.java`：
-
-```java
-SITES.put("ClassName", "显示名");
-EXT.put("ClassName", "站点 ext");
-```
-
-`ClassName` 是配置里 `csp_` 后面的部分。重新 `build.bat`。
-
-## 单 spider 调试
+## 独立 spider 调试
 
 ```bash
-java -cp "classes;libs/*" Test Jpys "https://y2s52n7.com"
+java -Dfile.encoding=UTF-8 -cp "classes;libs/*" Test Jpys "https://y2s52n7.com"
 ```
 
-`Test` 会依次跑 home / category / detail / play 并打印结果。
-
-## 注意
-
-- 必须带 `-Dfile.encoding=UTF-8`，否则中文乱码
-- `Init`、`Config`、`Push`、`Market` 依赖 Android UI，JVM 无法运行
-- 网盘类（WangPan/Ali/AList）需要额外适配代理
+`Test` 依次跑 home / category / detail / play 并打印结果；`SpiderHost` 仅覆盖其自身的静态 `SITES`/`EXT` 表，不是生产站点注册真源。

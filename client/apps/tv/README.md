@@ -1,42 +1,31 @@
 # 猫窝 TV（Android TV 壳）
 
-一个 WebView 壳：加载自研 Web 前端，用注入的 `tv-nav.js` 把遥控器方向键翻译成焦点移动。
-**UI 与 Web 完全一致**——因为就是同一份前端，不是"照着画一遍"。
+Android WebView 壳 + 端上原生能力，同一份 Web 前端打包进 APK，覆盖 Android TV、投影仪与 Android 手机/平板（竖屏自动切触屏布局）。
 
-## 为什么不是原生重写
+## 目录
 
-需求是「TV 的 UI 大致对齐自研 Web」。原生重写只能得到两份会漂移的界面；
-WebView 方案把"对齐"变成"同一个文件"。电视上真正缺的只有**遥控导航**，
-那部分由 `tv-nav.js` 补齐（几何最近邻选焦 + 确认键点击 + 焦点高亮）。
+- `app/`：主应用。`MainActivity` 内嵌前端（拦截 `http://meow.local` 供给 `assets` 里的 web dist），`tv-nav.js` 负责遥控几何选焦；`GatewayService`/`GatewayServer` 是端内网关（复用 `server/host/src/shared` 源码，回环 9978）；含本机 jar/dex 执行层、`NativePlayerActivity` 原生播放兜底、`LiveWebActivity` 网页直播频道（虚拟鼠标）与局域网推送/更新。
+- `runtime-node/`：`com.meow.runtime.node` 运行时模块（nodejs-mobile；`NodeService` 跑弹幕、drpy/park/hgx/猫源以及红果/B 站引擎）。
+- `runtime-python/`：`com.meow.runtime.python` Python 运行时模块（Chaquopy，`.py` 源 pyrt）。
+- 载荷脚本：`check-payload.py` 校验 TV node/park zip 与 `deploy/payloads/` 契约（`server/drpy` 真源）一致；`build-drpy-payload.ps1` / `build-park-payload.ps1` 重打；`repack-node-payload.ps1` 调包。
 
 ## 构建
 
-```bash
-cd client/apps/tv
-# local.properties 必须写 sdk.dir=C:/Android（反斜杠会被 properties 吃掉）
-./gradlew assembleDebug        # 或本机 /c/Android/gradle-8.9/bin/gradle.bat assembleDebug
+```powershell
+$env:ANDROID_HOME = 'C:\Android'
+$env:JAVA_HOME = '<JDK 17>'
+cd client\apps\tv
+.\build-apk.ps1                    # release 签名包 → release\v<版本>\猫窝-TV-<版本>.apk
+.\build-apk.ps1 -Variant debug     # 调试包
+.\build-apk.ps1 -FreshDist         # 强制重建前端 dist
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`（约 15KB，不含任何第三方依赖）
+- `build-apk.ps1` 依次校验/处理：TV node 载荷一致性（不一致自动重打）、web 与 TV 版本号及 `versionCode` 对齐、Vite `build.target` 必须 es2015–es2019（TV 要求 es2017，否则老 WebView 白屏）、release 必须有 `keystore.properties`（配 `meow-release.jks`，**均不入库、绝不提交**）、前端 `dist` 是否过期。
+- 手动构建才用 Gradle（`assembleRelease` / `assembleDebug`，JDK 17、Android SDK compileSdk 34、minSdk 26）；需要 `local.properties` 的 `sdk.dir` 用正斜杠（`C:/Android`）。
+- 安装：`adb install -r release/v<版本>/猫窝-TV-<版本>.apk`。release 包首次需在设置页手动开启「远程调试」并读取屏幕令牌才能连 TV MCP。
 
-## 安装与指定后端
+## 运行时与排障
 
-```bash
-adb install -r app-debug.apk
-# 默认后端 http://10.0.2.2:30010（模拟器访问宿主机）
-adb shell am start -n com.meow.tv/.MainActivity --es url http://192.168.1.2:30010
-```
-
-`--es url` 指向 **Web 前端地址**（不是 `/config.json`），因为壳加载的是网页本身。
-
-## 已实测（模拟器 meow_tv / android-35）
-
-- 首页渲染（豆瓣海报、分类 tab 与 Web 一致）
-- 方向键移动焦点（黄色描边）、确认键点击 tab、进入海报网格
-- 窗口全屏横屏、保持常亮
-
-## 已知限制
-
-- 遥控导航依赖 `tv-nav.js` 的几何选焦：极端布局（重叠、绝对定位）可能跳序
-- 没有自己的设置页：换后端只能靠 `--es url` 或重装
-- 需要 Web 后端可达；Web 前端本身不内嵌，因此 TV 端必须先有可访问的 Web 地址
+- Node 进程的临时目录由 `NodeService.prepareProcessTempDir()` 在启动前用 `Os.setenv` 注入到 `files/gateway/tmp`（Android TV 没有可写 `/tmp`；缺失会导致 B 站等 sync-http 源不可用）。
+- 载荷改动后先跑 `python check-payload.py -q`；改了 `server/drpy` 忘了升插件版本/重打载荷会被这道校验拦下。
+- 架构、遥控焦点、设备四层判据、运行时模块与签名：`site/docs/dev/tv-integration.md`、`site/docs/dev/device-adaptive.md`、`site/docs/ecosystem/runtime-module.md`。

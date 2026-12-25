@@ -534,6 +534,11 @@ nodejs-mobile 一进程只能 `node_start` 一次，不能各起一个进程。d
 同步 HTTP 强制走 worker（`MEOW_SYNC_HTTP=worker`，nodejs-mobile 的 `execPath`
 不可执行），避免和弹幕抢内存/卡事件循环。
 
+Android TV 没有可写 `/tmp`：`NodeService.boot()` 在 `api.startProcess()` 前调用
+`prepareProcessTempDir()`，用 `android.system.Os.setenv` 把 `TMPDIR/TMP/TEMP/MEOW_SYNC_HTTP_TMP`
+钉到 `files/gateway/tmp`（`meow-entry.cjs` 加载引擎前也做 envDefault）。`sync-http.js`
+通过该目录回传 worker 响应；读不到结果/worker 写入失败会显式报错，不能再当成空 body。
+
 ---
 
 ## 八、签名与分发（★ 密钥备份）

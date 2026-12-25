@@ -19,7 +19,7 @@
 | [直播](./live.md) | 两源聚合、跨源合并、线路池 |
 | [AI 助手](./ai-assistant.md) | 工具、编排、哑 REST 边界 |
 | [配置系统](./config-system.md) | 导入、落盘、jar 加载、站点分派 |
-| [源运行时矩阵与 HGhubX 接入](./source-runtimes.md) | jar/drpy/Park/pyrt/QuickJS 覆盖矩阵、缺口清单、`hgx:` 引擎设计与成本 |
+| [源运行时矩阵与内置引擎](./source-runtimes.md) | jar/drpy/Park/HGhubX/HPP/pyrt/QuickJS/红果/猫源/B 站覆盖矩阵、缺口清单与实现记录 |
 | [插件系统](./plugin-system.md) | manifest、插件源、校验 |
 | [插件生态统一规范](./plugin-ecosystem.md) | 三端清单/状态/生命周期、迁移路线 |
 | [TV 接入与 Fongmi](./tv-integration.md) | `/config.json`、加载器、签名与分发 |

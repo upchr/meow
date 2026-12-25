@@ -37,7 +37,7 @@
 - ⚙️ **One feature set**: playback, danmaku, live TV, library cache and the AI assistant ship across every client together, with no forks.
 - 🔌 **One source stack**: the same spider jar and config semantics, and the same source pack loads on every client.
 
-> This project ships no third-party scraper sources; it only includes a few zero-config public entry points (Douban metadata, Hongguo short dramas, Bilibili). Bilibili playback requires your own account; other site configs, spider jars and danmaku are imported and updated by you.
+> This project ships no third-party scraper sources; it only includes a few zero-config public entry points (Douban metadata, Hongguo short dramas, Bilibili). Bilibili supports guest browsing; signing in with your own account unlocks higher quality, danmaku, comments and triple-action, etc.; other site configs, spider jars and danmaku are imported and updated by you.
 
 <p align="center">
   <img src="docs/screenshots/readme-home.jpg" width="32%" alt="Home · Continue watching and categories" />
@@ -51,10 +51,10 @@
 
 1. 🔍 **Find: search every source at once** — Home recommendations, paginated categories and detail pages; aggregated search with result cache and automatic dead-source skipping; search history, favorites and follow-up updates are kept.
 2. 🅱️ **Built-in Bilibili: zero-config access** — Recommendations, popular, zones, anime, movies, live, dynamics, follows, favorites, history and watch-later; after login you can send danmaku, reply to/like comments and triple-action (including long-press OK on TV remotes). Playback supports quality/codec switching, multi-language subtitles, high-energy progress curve, official intro/outro markers (toggleable in the B menu), danmaku weight filtering and offline cache.
-3. ▶️ **Play: click and play, auto-switch when stuck** — HLS / DASH and resolved sources; resume, 0.5–3x speed, intro/outro and mid-roll skip, episode autoplay, subtitles (SRT / ASS / embedded), picture-in-picture and DLNA casting.
+3. ▶️ **Play: click and play, auto-switch when stuck** — HLS / DASH / HTTP-FLV and resolved sources; resume, 0.5–3x speed, intro/outro and mid-roll skip, episode autoplay, subtitles (SRT / ASS / embedded), picture-in-picture and DLNA casting.
 4. 💬 **Danmaku: multi-source fallback, tuned your way** — Aggregated danmaku falls back automatically and can be searched manually; blocking words, density, opacity, size and speed are adjustable and cached locally.
-5. 📺 **Live TV: skip dead channels, switch lines left/right** — Aggregated live sites + IPTV m3u/txt; channel switching, dead-channel skipping and left/right line switching.
-6. 🗂️ **Library & offline: your media, even offline** — WebDAV / local / SMB library with poster scraping and on-demand transcoding; per-episode or whole-season cache with resumable downloads and offline-first playback.
+5. 📺 **Live TV: skip dead channels, switch lines left/right** — Aggregated live sites + IPTV m3u/txt + webpage live channels (virtual cursor on TV); per-line headers, EPG / catch-up, TVBox / source-pack live source import and liveness summary; channel switching, dead-channel skipping and left/right line switching.
+6. 🗂️ **Library & offline: your media, even offline** — WebDAV / local / SMB and cloud-drive libraries (Quark, UC, Baidu, Aliyun, 115, 123 and more — 10 providers, unified cloud login with encrypted credentials and token refresh) with poster scraping, manual Douban matching and on-demand transcoding; per-episode or whole-season cache with resumable downloads and offline-first playback.
 7. 🔄 **Same state everywhere: start on phone, finish on TV** — Favorites, progress, history, watch stats and preferences sync across devices; WebDAV snapshot backup and restore.
 8. 🤖 **AI assistant: finds media and diagnoses problems** — Queries search, source health, playback URLs, logs and cache to give actionable answers; works locally without a model and scales up when you add one.
 9. 🧩 **Every client: one frontend, same experience** — Web (five Docker containers), Windows / macOS desktop (plugins + built-in MCP + in-app updates), iPhone / iPad, Android TV / projector (on-device gateway + remote navigation + QR config; the same APK also installs on phones / tablets), fnOS.
@@ -106,7 +106,7 @@ Meow ships no third-party scraper sources or pirated source packs; apart from a 
 | 🐱 Cat source packs | `index.js.md5` entry (`index.js` / `index.config.js` + remote bundle alongside) | drpy's built-in Cat source engine in an isolated Node worker; expands into standard sites with home / category / search / detail / play / multi-quality; supported on PC / TV / mobile / fnOS / Docker / iOS (Node runtime required) | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv) (`.js.md5` entry format) |
 | 🍎 Apple CMS direct | `type: 1`, `api` points to a CMS endpoint (`/api.php/provide/vod`) | Backend calls `ac=list/detail` directly; no spider jar needed | [magicblack/maccms10](https://github.com/magicblack/maccms10) |
 | 📦 Multi-repo indexes & source services | `{"urls":[...]}`; static-directory source service | Reading probes every repo and lets you pick one to import; publish `config.all.json` + spider jars + `park-sources/` / `hgx-sources/` / `hpp-sources/`; `config.json` supports image-pack / Base64 wrapping | [Fongmi/TV](https://github.com/Fongmi/TV) `parseDepot` semantics |
-| 📺 Live sources | IPTV m3u / txt, site-aggregated live sources | Managed, refreshed and sorted in Settings | — |
+| 📺 Live sources | IPTV m3u / txt, site-aggregated live sources, webpage live channels | Managed, refreshed and sorted in Settings; per-line headers, EPG / catch-up, TVBox / source-pack `lives[]` import and liveness summary | — |
 
 Import entry: `Settings → 搜索与源` (Search & Sources): enter the config URL → Read → Confirm import. For TV local execution, start the on-device gateway under `Settings → 本机执行` or use its quick-import section. For Cat sources, enter the `.js.md5` URL directly as the config address; no source service is needed (do not enter `index.js`, which is the bootstrap script).
 

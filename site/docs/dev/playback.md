@@ -325,6 +325,7 @@ export const RATE_RESTORE_BUFFER_SEC = 20    // 缓冲到 20 s 才恢复倍速
   **不再包 `/api/proxy/stream`**（回环会被 SSRF 拦）。`play.format` 含 `dash` 或地址带 `type=mpd` 时
   `VideoPlayer` 走 `dash.js`；后端把 B 站 DASH MPD 的 `BaseURL` 改写到 `/api/proxy/stream?url=…` 注入请求头，
   避免分片直连被 403。
+- HTTP-FLV（`play.format` 含 `flv`、地址带 `.flv` / `/flv`）在浏览器侧由 `VideoPlayer.vue` 懒加载 `mpegts.js` 解复用（`type:'flv'`、`isLive:true`），不支持 MSE 时回落原生 `<video>`；失败错误码 `PLAY_FLV_FAILED`，销毁时与 hls/dash 一起释放。
 
 ## 八、改这块之前
 
@@ -341,7 +342,7 @@ export const RATE_RESTORE_BUFFER_SEC = 20    // 缓冲到 20 s 才恢复倍速
 - 统一对象：`playError.ts` 的 `PlayFailure`（`code/stage/source/httpStatus/retryable/userMessage/detail/line/traceId/actions`）。
   主文案只读 `userMessage`；原始 `detail` 只进"技术详情"和复制诊断。
 - 错误码命名空间：`PLAY_RESOLVE_*`、`PLAY_PARSE_*`、`PLAY_PROBE_*`、`PLAY_HTTP_*`、`PLAY_HLS_*`、
-  `PLAY_MEDIA_*`、`PLAY_TRANSCODE_*`、`PLAY_NATIVE_*`、`PLAY_PROXY_FAKE`。
+  `PLAY_DASH_*`、`PLAY_FLV_*`、`PLAY_MEDIA_*`、`PLAY_TRANSCODE_*`、`PLAY_NATIVE_*`、`PLAY_PROXY_FAKE`。
 - 502 只有带后端 `X-Meow-Fake-Stream: 1` 或 `fakeStream:true` 标记才判假流；普通 502 走上游/代理错误。
 - 错误页首屏展示错误码、trace 短 ID、平台/版本、线路、阶段与 HTTP 状态；`复制诊断` 生成
   `meow.playFailure.v1` JSON（不含完整 URL/token）。`needsParser` 不再是覆盖真实错误的独立分支。

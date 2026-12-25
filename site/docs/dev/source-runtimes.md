@@ -1,4 +1,4 @@
-# 源运行时矩阵与 HGhubX v1 接入设计
+# 源运行时矩阵与内置引擎
 
 > 结论先行：
 >
@@ -731,7 +731,7 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
 | `account` | `op=status / qr_generate / qr_poll / set_cookie / logout / set_config`；扫码走 passport web qrcode，Cookie 落 `BILI_DATA_DIR/cookie.txt` 并同步 `pan-cookies.json` 的 `bili` 项；不写日志 |
 | `comments` | UGC 用视频 aid、PGC 用第一集 aid 作为 `oid`，WBI `/x/v2/reply/wbi/main` 游标分页（游客也能拿 20 条），旧版 `/x/v2/reply` 兜底 |
 | `replies` | `/x/v2/reply/reply` 楼中楼展开，按 `root`（主评论 rpid）+ `page` 分 20 条翻页 |
-| `related` | UGC 走 `/x/web-interface/archive/related`；PGC（`ss<season_id>` / `ep<ep_id>`）走 `/pgc/view/web/season` 的 `seasons[]` 取同系列其他季（排除当前季，最多 12 条）；详情页与播放页相关推荐共用 |
+| `related` | UGC 走 `/x/web-interface/archive/related`（单页约 40 条，保留前 40，`BILI_RELATED_LIMIT`）；PGC（`ss<season_id>` / `ep<ep_id>`）走 `/pgc/view/web/season` 的 `seasons[]` 取同系列其他季（排除当前季，最多 12 条）；详情页与播放页相关推荐共用 |
 | `fav_folders` | 当前账号收藏夹列表（`/x/v3/fav/folder/created/list-all`），供首页收藏筛选胶囊使用 |
 | `space` | UP 主投稿列表（WBI `/x/space/wbi/arc/search`），UP 主空间页 `SpaceView` 展示头像/等级/签名/粉丝关注、关注按钮、投稿列表与排序分页 |
 | `space_info` | UP 主空间资料（WBI `/x/space/wbi/acc/info` + `/x/relation/stat` + `/x/relation`，失败回落 `/x/web-interface/card`） |
@@ -774,6 +774,7 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
 * `BILI_DATA_DIR`：drpy 插件 manifest 写 `{appData}/data/bili`；Docker `ENV BILI_DATA_DIR=/data/bili`
   并挂 `/data/bili`；TV `meow-entry.cjs` 默认 `gateway/bili`；iOS `NodeBridge.swift` 设
   `Documents/gateway/bili`。
+* TV 临时目录：Android TV 没有可写 `/tmp`，`NodeService.boot()` 在 `api.startProcess()` 前用 `Os.setenv` 注入 `TMPDIR/TMP/TEMP/MEOW_SYNC_HTTP_TMP` 到 `files/gateway/tmp`，`meow-entry.cjs` 加载引擎前也 envDefault；`sync-http.js` 的 `ensureTmpDir()` 探测可写目录，worker 写结果失败或主线程读不到结果时显式抛错，不再静默返回空 body（投影仪 B 站源故障根因）。
 * 前端：`HomeView` 拦截伪胶囊打开 `components/bili/BiliAccountDialog.vue`（扫码/手动 Cookie/退出/
   画质、编码与评论排序配置，Teleport + `data-tv-scope` + 返回键接管）；分类下筛选为横向胶囊行（收藏夹动态拉取）；
   `CategoryView` 过滤伪胶囊；`DetailView` 为 `bili:` 源懒加载评论区（最热/最新、加载更多、楼中楼预览/展开全部回复、
@@ -823,7 +824,7 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
     显示类型多选过滤（mode 5 顶部、4 底部，其余滚动），切换立即重过滤当前弹幕，不另建弹幕引擎；
   - 多语言字幕：`VideoPlayer` 支持 `subs` 多轨切换（`setSubtitleTrack` / `disableSubtitle` / `subtitle-change`），
     B 菜单「字幕」打开语言选择面板（可关闭字幕）；`play` 返回 UGC 的 `bvid/cid/aid`，裸 `BV` 页也能识别为 B 站 UGC；
-  - 相关推荐 / 自动连播：UGC 自动拉取 `related` 面板（电视焦点可进入列表，点击整页跳转到新 BV 播放）；播完无下一集时
+  - 相关推荐 / 自动连播：UGC 自动拉取 `related` 面板（最多 40 条，播放页底栏上方横向卡片轨道 `bili-related-rail`，`data-tv-scroll` + `overflow-x-auto`，电视左右键逐卡移焦并由 tv-nav 自动横滚；点击整页跳转到新 BV 播放）；播完无下一集时
     按全局 `autoNextMode` 跳转或倒计时相关推荐，`meow.bili.autonext.v1` 开关持久化；
   - 缓存/下载复用现有片库缓存队列：`ApiServer.isOwnCacheProxyUrl` 放行本机 `/api/bili/mpd` 与 `/api/proxy/stream`；
     缓存弹幕识别 `/api/bili/danmaku` 直取（`source=bilibili`）。B 菜单提供「缓存本集 / 缓存整季」，实测 MPD+弹幕
@@ -833,8 +834,9 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
     `currentIndex` 支持按 `bvid+cid` / PGC `ep` 对齐；相关推荐/历史裸 BV 也能显示上一集/下一集和原「选集」面板。
   - 一键三连改为居中弹框：分别「点赞 / 投币 / 收藏 / 一键三连」，复用 `likeBiliVideo` / `coinBiliVideo` /
     `favoriteBiliVideo` / `tripleBiliVideo` 与 `fetchBiliInteractState`，显示当前已操作状态。
-  - 遥控器在控制栏可见且已有焦点时再次按下键：仅 B 站 UGC 通过 `VideoPlayer` 的 `down-again` 事件打开相关推荐
-    （`tv-nav.js` 的 `__meowTvDownFocused` 钩子，其他源不生效）。
+  - 遥控器在控制栏可见且已有焦点时再次按下键：仅 B 站 UGC 通过 `VideoPlayer` 的 `down-again` 事件打开「更多推荐」
+    （`tv-nav.js` 的 `__meowTvDownFocused` 钩子，其他源不生效）。`biliRelatedFromMenu` 区分入口：B 菜单进入的面板返回仍回 B 菜单；下键快捷进入关闭后回播放主按钮且不重开 B 菜单。B 站浮层打开时 `VideoPlayer.onKey` 直接让权给 tv-nav，不抢左右键。
+  - Chromium 66 兼容：面板定位必须用物理 `left-3 right-3`，不能写 `inset-x-3`（Tailwind v4 会编译成 `inset-inline`，投影仪 Chrome 66 不识别，面板会撑到全部卡片总宽、轨道 clientWidth===scrollWidth 不产生横向滚动，表现为右键翻不过去）。
   - B 菜单「视频信息」抽屉：展示简介（可折叠）、UP/发布时间/分区、互动计数、标签与热门评论前 6 条，并可跳转详情页看全部评论。
   - B 站弹幕增强（复用同一 dm 面板，仅 `biliPlay` 显示）：字幕防挡（有字幕时弹幕区域压到上方 72%）、屏蔽彩色弹幕、
     屏蔽超过 30 字的长弹幕；XML p 第 9 项是权重（0–10），见下方权重过滤。

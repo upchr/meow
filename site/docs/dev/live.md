@@ -194,13 +194,13 @@ zho 独有 78 个（港澳台、CCTV-4 各洲版、CGTN 等）。一条顶替 cn
 
 | 端 | 打开方式 | 实现 |
 |---|---|---|
-| Android TV | 端内全屏 WebView 页 | `meowTv.openLiveWebThemed` → `LiveWebActivity`（桌面 UA、媒体自动播放、返回键回直播页；方向键驱动主题色「围巾小熊」虚拟鼠标（概念稿三态贴纸：正常坐姿小熊 / 悬浮举爪跳跃小熊 / 点击趴地眯眼小熊；素材青色围巾/耳内在运行时替换为当前强调色，发送原生 hover + mouseover/mousemove 事件，OK 键在指针位置注入原生触摸点击，CH+/CH- 或 PageUp/PageDown 翻页；强调色取页面 `--color-accent`，返回文案由调用方传入；步伐 12/24/36/48dp 由设置页「直播源 → 网页直播鼠标」在 TV 横屏显示并同步到 `LiveWebActivity` 的 SharedPreferences） |
+| Android TV | 端内全屏 WebView 页 | `meowTv.openLiveWebThemed` → `LiveWebActivity`（桌面 UA、媒体自动播放、返回键/返回按钮先 `goBackOrFinish()` 退网页上一页，网页历史到根才回直播页；方向键驱动主题色「围巾小熊」虚拟鼠标（概念稿三态贴纸：正常坐姿小熊 / 悬浮举爪跳跃小熊 / 点击趴地眯眼小熊；素材青色围巾/耳内在运行时替换为当前强调色，发送原生 hover + mouseover/mousemove 事件，OK 键在指针位置注入原生触摸点击，指针贴到上下边缘再按同方向时调用 `__meowTvCursorScroll` 自动滚动页面（优先滚指针所在可滚动容器，找不到再滚 window），CH+/CH- 或 PageUp/PageDown 翻页；强调色取页面 `--color-accent`，返回文案由调用方传入；步伐 12/24/36/48dp 由设置页「直播源 → 网页直播鼠标」在 TV 横屏显示并同步到 `LiveWebActivity` 的 SharedPreferences） |
 | iOS | 端内 Safari 视图 | `meowIos.openLiveWeb` → `SFSafariViewController` |
 | Windows / macOS 桌面 | 系统默认浏览器 | 复用现有 `desktop_open_url` Tauri 命令 |
 | 纯浏览器 | 当前错误浮层的 `target=_blank` 打开链接 | 无原生桥时的兜底 |
 
 设置页各配置区的「看《…》说明」在 TV 横屏复用同一端内网页（`openLiveWebPage(url, what, '设置')`），
-带虚拟鼠标与主题色；TV 竖屏或老壳仍走复制链接兜底。
+带虚拟鼠标、边缘滚动与逐级返回；TV 竖屏或老壳仍走复制链接兜底。
 
 注意：`Newbox_webview.txt` 中大多数 `live.ottiptv.cc` 链接实测会 302 到斗鱼/虎牙/YY 的 FLV，
 现有“代理跟随跳转 + Content-Type 嗅探 + mpegts.js”链路即可播放；只有最终响应为 HTML 的
