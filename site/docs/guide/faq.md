@@ -15,7 +15,7 @@
 | iPhone / iPad 装不上 / 签名失败 / 黑屏 | [iOS 安装](#iphone-ipad-装不上-签名失败-打开黑屏) |
 | 飞牛版页面白屏 / 接口全挂 | [fnOS 专项](#fnos-专项) |
 | 导入成功但站点全是红的 | [站点全红](#导入提示成功-但站点全是红的) |
-| 聚合源导入后只有 69 站 / 怎么换仓 | [聚合源](#聚合源导入后为什么只有-69-个站) |
+| 聚合源导入后不是全部仓 / 怎么换仓 | [聚合源](#聚合源导入后为什么不是全部仓)
 | 提示「该源在当前设备已崩溃 2 次，已自动禁用」 | [源被自动禁用](#源被自动禁用-熔断) |
 | 报 `ClassNotFoundException` / `NoClassDefFoundError` | [类加载失败](#报-classnotfoundexception-noclassdeffounderror) |
 | 能搜到，点进去没有线路 | [没有线路](#能搜到、点进去没有线路) |
@@ -157,13 +157,16 @@ Docker 若报 `猫源引擎 HTTP 403：... drpy: unauthorized`，是 apiserver �
 接口：`POST /api/debug/guard-breaker`，`{"site":"<站点key>","clear":true}` 解禁单个，`{"all":true}` 全部解禁；
 `GET /api/debug/guard-breaker` 查看当前熔断快照。详见 [诊断手册](/reference/diagnostics)。
 
-### 聚合源导入后为什么只有 69 个站
+### 聚合源导入后为什么不是全部仓
 
-`https://upchr.github.io/meow-sources-hub/vod` 是**多仓索引**，不是把 4 个仓一次性全导进去：
+`https://upchr.github.io/meow-sources-hub/vod` 是**多仓索引**，不是把所有仓一次性全导进去：
 
-- 读取后会列出 LunaTV（69）、Park（85）、肥猫单仓（实测 41）、肥猫多仓；
+- 读取后会列出当前 9 个仓：肥猫单仓、肥猫多仓、脚本源、HPP源、aiwex、Park源、
+  LunaTV源、Fndepot来源、18no；页面合计约 559 条站点（每日更新，以读取探测为准）。
   确认导入只写入你选中的那个仓。
 - 想换仓回「设置 → 搜索与源」点「切到这个仓」；同一时刻只有一个仓生效。
+- 同源的 `/live` 是直播源（约 130 频道），`/live-web` 是网页直播源（约 496 个网页频道），
+  在「设置 → 直播源」或直播页源管理里单独导入，不会随点播配置一起写进来。
 - Pages 打不开就用 raw 备用入口 `.../meow-sources-hub/main/docs/vod-raw`；
   两个都不通就改用 `chrplus/meow-sources` 镜像或自建。
 - Pages / raw 有 CDN 缓存，地址后加 `?t=时间戳` 可以立刻拿最新版。

@@ -114,6 +114,19 @@ class IntentMatchTest(unittest.TestCase):
         answer = facts.answer("哪里获取源")
         self.assertIsNotNone(answer)
         self.assertIn("meow-sources-hub/vod", answer)
+        self.assertIn("当前 9 个仓", answer)
+        self.assertIn("/live-web", answer)
+
+    def test_source_catalog_lists_current_builtin_and_hub(self):
+        config = Config.from_env(require_credentials=False)
+        hit = intents.match("目前已知的源有哪些")
+        self.assertIsNotNone(hit)
+        self.assertTrue(hit.direct)
+        self.assertEqual(hit.name, "source_catalog")
+        answer = intents.render(hit, config)
+        for text in ("红果短剧", "哔哩哔哩", "当前 9 个仓", "559", "/live-web", "meow-sources-hub/vod"):
+            self.assertIn(text, answer)
+        self.assertEqual(intents.match("导入源包后没有站点").name, "source_issue")
 
     def test_fault_cast_subtitle_danmaku_do_not_hit_direct(self):
         for q in ("投屏失败怎么办", "字幕报错", "弹幕卡住了"):

@@ -13,8 +13,10 @@
 | 已有自己的源包，不想重建镜像 | 官方镜像 + 挂载 | `-v /path/to/sources:/mounted-sources:ro` |
 | 想做成自己的镜像 / 分发给别人 | 公开骨架 + 自己的 `default-sources` | `docker build` |
 
-聚合源当前 4 个仓（LunaTV 69 / Park 85 / 肥猫单仓、多仓），读取后挑一个导入；
-用法与换仓见 [导入源包](/guide/source-pack#现成的聚合源-github-pages)。
+聚合源当前 9 个仓（肥猫单仓、肥猫多仓、脚本源、HPP源、aiwex、Park源、LunaTV源、
+Fndepot来源、18no；页面合计约 559 条站点），读取后挑一个导入；同源还提供 `/live`
+（约 130 个直播频道）和 `/live-web`（约 496 个网页直播频道）。用法与换仓见
+[导入源包](/guide/source-pack#现成的聚合源-github-pages)。
 
 三条路都指向同一个入口：客户端填 `http://<主机IP>:18080/vod`（短路径，
 等价于 `/config.all.json`），然后「读取 → 确认导入」。
