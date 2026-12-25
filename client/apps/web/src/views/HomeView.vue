@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchCategory, fetchDetail, fetchHome, proxyImage } from '@/api'
-import { networkErrorText, nextRetryDelay } from '@/api/networkRetry'
+import { isNetworkFailure, networkErrorText, nextRetryDelay } from '@/api/networkRetry'
 import type { FilterGroup, HomeClass, VodItem } from '@/api/types'
 import PosterCard from '@/components/common/PosterCard.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
@@ -803,7 +803,8 @@ async function loadHome(retry = 0, silent = false) {
     }
   } catch (e: any) {
     if (seq !== homeSeq) return
-    contentOffline.value = true
+    // 只有真正连不上后端/网络才算离线；源站报错不能显示成"当前离线"
+    contentOffline.value = isNetworkFailure(e)
     if (deviceOffline.value && !list.value.length && !silent) {
       // 已知离线：不再等退避重试，直接给离线缓存入口
       loading.value = false
@@ -905,7 +906,8 @@ async function fillFirstScreen(silent = false, retry = 0) {
     error.value = ''
     saveHomeSnap()
   } catch (e: any) {
-    contentOffline.value = true
+    // 源站返回空体/500 不是"My 设备离线"；否则源站抖一下整页会变成离线卡
+    contentOffline.value = isNetworkFailure(e)
     if (!silent) error.value = networkErrorText(e, '刷新')
   } finally {
     if (!silent) loading.value = false
@@ -1324,7 +1326,8 @@ function commitFilters(next: Record<string, string>): void {
   void (async () => {
     await fillFirstScreen()
     await nextTick()
-    if (needsMoreFill()) loadMore()
+    // 拉取失败/空结果时不要续拉：否则源站抖一下会立刻重复打第二遍
+    if (!error.value && list.value.length && needsMoreFill()) loadMore()
   })()
 }
 function pickFilter(key: string, value: string): void {

@@ -85,6 +85,11 @@ describe('首页筛选快照与切源隔离', () => {
     expect(view).toContain('scheduleSilentHomeRetry(siteAtStart)')
   })
 
+  it('只有网络级失败才判离线，源站报错不显示成「当前离线」', () => {
+    expect(view).toContain('contentOffline.value = isNetworkFailure(e)')
+    expect(view).toContain("if (!error.value && list.value.length && needsMoreFill()) loadMore()")
+  })
+
   it('静默 /home 失败有限次重试，恢复可见/联网/后端恢复也会补拉', () => {
     expect(view).toContain('silentRetryCount >= 2')
     expect(view).toContain('silentHomeFailed')
