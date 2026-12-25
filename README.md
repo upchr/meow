@@ -14,58 +14,32 @@
 </p>
 
 <p align="center">
-  <a href="https://upchr.github.io/meow/">文档站</a>
-  ·
-  <a href="https://github.com/upchr/meow/releases/latest">下载</a>
-  ·
-  <a href="https://upchr.github.io/meow/reference/changelog.html">更新日志</a>
-  ·
+  <a href="https://github.com/upchr/meow/releases/latest"><strong>⬇️ 下载最新版</strong></a>
+  · <a href="https://upchr.github.io/meow/guide/quick-start.html">快速开始</a>
+  · <a href="https://upchr.github.io/meow/">文档站</a>
+  · <a href="https://upchr.github.io/meow/reference/changelog.html">更新日志</a>
+</p>
+
+<p align="center">
   <a href="https://upchr.github.io/meow/reference/contributing.html">参与贡献</a>
-  ·
-  <a href="#交流群">交流群</a>
-  ·
-  <a href="docs/00-目录索引.md">技术文档</a>
+  · <a href="#交流群">交流群</a>
+  · <a href="docs/00-目录索引.md">技术文档</a>
 </p>
 
 # 猫窝 Meow
 
-> **AI 全链路开发声明**：代码、文档、测试与发版流程全程由 AI 驱动，作者精力有限无法逐版本人工验证；升级请自行斟酌风险，遇问题可提 issue 或降低版本处理。
-
-**跨端影视客户端：手机、电脑、电视、NAS 同源同进度。** 支持弹幕、直播、个人片库、应用内投屏与 DLNA 投屏。
+**手机、电脑、电视、NAS，同源同进度。** 一套前端覆盖 Web / Windows / macOS / iOS / Android TV / fnOS；弹幕、直播、网盘片库与 AI 助手开箱即用。
 
 - 🎨 **同一份 UI**：浏览器、Windows / macOS、iOS、Android TV 共用一套 Vue 前端，界面、交互与设置一致。
 - ⚙️ **同一套功能**：播放、弹幕、直播、片库缓存、AI 助手各端同步迭代，不分叉。
 - 🔌 **同一份源能力**：同一套 spider jar 与配置语义，同一份源包各端都能加载。
 
-> 本项目不内置第三方爬虫片源；仅提供少量免配置公开入口（豆瓣元数据、红果短剧、哔哩哔哩）；哔哩哔哩支持游客浏览，登录自己的账号后可看更高清晰度、发弹幕、评论与一键三连等；其他站点配置、爬虫包与弹幕数据由用户自行导入和更新。
-
-<p align="center">
-  <img src="docs/screenshots/readme-home.jpg" width="32%" alt="首页 · 继续观看与分类" />
-  <img src="docs/screenshots/readme-player.jpg" width="32%" alt="播放 · 弹幕与选集" />
-  <img src="docs/screenshots/readme-search.jpg" width="32%" alt="搜索 · 多源结果" />
-</p>
-
----
-
-## 能做什么
-
-1. 🔍 **找片：一次搜遍多个源** —— 首页推荐、分类分页与详情；跨源聚合搜索带结果缓存、失效源自动跳过，搜索历史、收藏与追更都记着。
-2. 🅱️ **内置 B 站：免配置直接看哔哩哔哩** —— 推荐、热门、分区、番剧、影视、直播、动态、追番、收藏、历史、稍后再看；登录后可发弹幕、评论回复/点赞、一键三连（含遥控器长按 OK）。播放支持清晰度/编码切换、多语言字幕、高能进度条、官方片头片尾（B 弹框可开关接收）、弹幕权重过滤与离线缓存。
-3. ▶️ **播放：点开就播，卡了自动换线** —— HLS / DASH / HTTP-FLV 与解析源；续播、0.5–3x 倍速、片头尾与中插跳过、选集连播、字幕（SRT / ASS / 内嵌）、画中画、DLNA 投屏。
-4. 💬 **弹幕：多源兜底，样式随你调** —— 聚合弹幕自动降级，找不到可手动搜；屏蔽词、密度、透明度、字号、速度可调，本地缓存。
-5. 📺 **直播：坏台自动跳，线路左右换** —— 站点聚合直播 + IPTV m3u/txt + 网页直播频道（电视端虚拟鼠标）；支持逐线路请求头、EPG 节目单与回看、TVBox / 源包导入直播源与验活摘要；换台、坏台自动跳过、左右切线路。
-6. 🗂️ **片库与离线：自己的片，离线也能看** —— WebDAV / 本地 / SMB 与网盘片库（夸克、UC、百度、阿里云盘、115、123 等 10 家，统一网盘登录、凭据加密与 Token 刷新），海报刮削、手动选豆瓣条目、按需转码；单集或整季缓存，断点续传、离线优先。
-7. 🔄 **跨端同源：手机看一半，电视接着看** —— 收藏、进度、历史、观看统计与偏好各端同步；WebDAV 快照备份与恢复。
-8. 🤖 **AI 助手：会找片，也会排错** —— 直接查搜索、片源健康、播放地址、日志与缓存，给出能照做的结论；不接模型也能本地判断，接上模型更灵活。
-9. 🧩 **各端形态：一套前端，到哪都一样** —— Web（Docker 五容器）、Windows / macOS 桌面（插件化 + 内置 MCP + 应用内更新）、iPhone / iPad、安卓 TV / 投影仪（端内网关 + 遥控导航 + 扫码配置；同一 APK 也能装手机 / 平板）、飞牛 fnOS。
-
-已知限制：
-
-- **源站时效**：不少源的播放地址绑定客户端 IP，几分钟后过期。
-- **线路存活**：上游源经常整条失效，需要手动换线。
-- **type 0 源**：需要浏览器解析，后端没有 WebView，Web 端不支持。
-- **多画质**：多数第三方源只在播放失败页提供「换个画质」，没有常驻选择器；**内置 B 站源**在播放页 B 菜单支持清晰度/编码切换。
-- **部分投影仪**：Android 9 / armeabi-v7a 设备上聚合搜索可能崩溃，尚未修复。
+<table align="center">
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/readme-home.jpg" alt="桌面首页 · 继续观看与分类" /><br /><sub>首页 · 继续观看与分类</sub></td>
+    <td align="center" width="50%"><img src="docs/screenshots/readme-player.jpg" alt="播放页 · 弹幕与选集" /><br /><sub>播放 · 弹幕与选集</sub></td>
+  </tr>
+</table>
 
 ---
 
@@ -88,25 +62,73 @@
 
 更完整的构建、源包和部署说明见[文档站](https://upchr.github.io/meow/)。
 
+<details>
+<summary><strong>开发声明与内容边界</strong></summary>
+
+> **AI 全链路开发声明**：代码、文档、测试与发版流程全程由 AI 驱动，作者精力有限无法逐版本人工验证；升级请自行斟酌风险，遇问题可提 issue 或降低版本处理。
+>
+> 本项目不内置第三方爬虫片源；仅提供少量免配置公开入口（豆瓣元数据、红果短剧、哔哩哔哩）；哔哩哔哩支持游客浏览，登录自己的账号后可看更高清晰度、发弹幕、评论与一键三连等；其他站点配置、爬虫包与弹幕数据由用户自行导入和更新。
+
+</details>
+
+---
+
+## 能做什么
+
+1. 🧩 **一套前端，全端同源** —— 手机、电脑、电视、NAS、飞牛共用同一套界面与观看进度。
+2. 🅱️ **内置 B 站与红果短剧** —— 免配置直接用；B 站登录后可用弹幕、评论、三连等账号功能。
+3. ▶️ **点开就播，卡了自动换线** —— HLS / DASH / HTTP-FLV；自动换线、续播、字幕、投屏。
+4. 🗂️ **网盘与 NAS 片库** —— 10 家网盘 + WebDAV / SMB / 本地，海报刮削、按需转码、离线缓存。
+5. 📺 **直播与弹幕** —— 站点聚合 / IPTV / 网页直播，EPG、回看、坏台自动跳过；弹幕多源兜底、样式可调。
+6. 🧠 **AI 助手与开放源生态** —— 查片、查源、排错；支持主流爬虫包、drpy、Python、猫源等生态。
+
+<details>
+<summary><strong>已知限制（使用前请看）</strong></summary>
+
+- **源站时效**：不少源的播放地址绑定客户端 IP，几分钟后过期。
+- **线路存活**：上游源经常整条失效，需要手动换线。
+- **type 0 源**：需要浏览器解析，后端没有 WebView，Web 端不支持。
+- **多画质**：多数第三方源只在播放失败页提供「换个画质」，没有常驻选择器；**内置 B 站源**在播放页 B 菜单支持清晰度/编码切换。
+- **部分投影仪**：Android 9 / armeabi-v7a 设备上聚合搜索可能崩溃，尚未修复。
+
+</details>
+
+---
+
+## 最近更新
+
+<!-- 发版时同步更新本节 -->
+
+- **网盘片库上线**：10 家网盘直接浏览与播放，统一登录、凭据加密与 Token 自动刷新。
+- **B 站内置源 + 红果短剧**：免配置直接用，支持账号登录、弹幕、评论与三连。
+- **直播与电视增强**：网页直播频道与虚拟鼠标、逐线路请求头、EPG / 回看、TVBox / 源包导入。
+
+[查看完整更新日志 →](https://upchr.github.io/meow/reference/changelog.html)
+
 ---
 
 ## 源生态与源包
 
-猫窝不内置第三方爬虫片源或盗版源包；除少量免配置公开入口（豆瓣元数据、红果短剧、哔哩哔哩内置源）外，站点配置、爬虫包与令牌均由用户自行准备、导入和更新。当前支持的源生态与上游格式如下（上游仅表示格式/协议来源，不代表项目内置或背书其内容）：
+猫窝不内置第三方爬虫片源或盗版源包；除少量免配置公开入口（豆瓣元数据、红果短剧、哔哩哔哩内置源）外，站点配置、爬虫包与令牌均由用户自行准备、导入和更新。下表列出常见生态叫法、配置入口与上游参考（上游仅表示格式/协议来源，不代表项目内置或背书其内容）：
 
-| 源生态 | 站点形态 / 配置 | 支持说明 | 上游 |
+<details>
+<summary><strong>支持的源生态与源包</strong>（CatVod/TVBox/Fongmi、drpy / drpy2、Python、Park、HGhubX、HPP、猫影视/猫源、苹果CMS、多仓/源服务、直播源）</summary>
+
+| 常见叫法 | 配置 / 站点写法 | 猫窝怎么支持 | 上游 / 参考 |
 |---|---|---|---|
-| 🅱️ 内置免配置入口 | 豆瓣元数据、红果短剧、`bili:`（哔哩哔哩） | 免配置直接使用；红果短剧与 B 站需 Node 运行时；B 站支持账号登录、推荐/热门/分区/番剧/直播/历史等分类、清晰度/编码、字幕、弹幕、评论、一键三连、官方片头片尾与缓存 | — |
-| 🔌 CatVod / TVBox / Fongmi 爬虫包 | `csp_XXX`；`config.json` / `config.all.json` + `spider` jar | 支持 dex / class、站点级扩展 jar、加固 Guard 壳与 `spiderJvm` 兼容字段 | [Fongmi/TV](https://github.com/Fongmi/TV)、[FongMi/CatVodSpider](https://github.com/FongMi/CatVodSpider) |
-| 🧩 drpy 规则源 | `api` 为 `.js` / `.mjs` 或 `js:` / `node:` 开头 | drpy Node 运行时执行（TV / iOS 端内运行时，PC / Docker 插件） | [hjdhnx/dr_py](https://github.com/hjdhnx/dr_py) |
-| 🐍 Python 脚本源 | `api` 为 `.py` 或 `py:` 开头 | pyrt（CPython）执行；TV 装「Python 运行时」模块，iOS 端内自带，PC / Docker / 飞牛自带 pyrt | — |
-| 🎡 Park 源 | `park:<key>`，顶层 `parkSources` | drpy 内置 Park 引擎，标准 DOM 插件；`index.json` + 逐文件下载 | [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) |
-| 🧬 HGhubX 源包 | `hgx:<id>`，顶层 `hgxSources` | drpy 内置 HGhubX v1 引擎，整包 JSON（manifest + code） | [zxsos/HGhubX](https://github.com/zxsos/HGhubX) |
-| ⚡ HPP 插件源 | `hpp:<id>`，顶层 `hppSources` | drpy 内置 HPP 1.0 引擎，单文件 ES 模块，支持 manifest / 插件目录 | [Minireel/HGhub](https://github.com/Minireel/HGhub)（HGhub Plugin Protocol） |
-| 🐱 猫源整包配置 | `index.js.md5` 入口（同目录 `index.js` / `index.config.js` + 远程真身 bundle） | drpy 内置猫源引擎，Node Worker 隔离执行；导入后展开为标准站点，支持首页 / 分类 / 搜索 / 详情 / 播放 / 多清晰度；电脑 / 电视 / 手机 / 飞牛 / Docker / iOS 全端适配（需 Node 运行时） | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv)（`.js.md5` 入口形态） |
-| 🍎 苹果CMS 直连 | `type: 1`，`api` 指向 CMS 接口（`/api.php/provide/vod`） | 后端按 `ac=list/detail` 直拉，不需要爬虫包 | [magicblack/maccms10](https://github.com/magicblack/maccms10) |
-| 📦 多仓索引与源服务 | `{"urls":[...]}`；静态目录源服务 | 读取时探测各仓、选一个导入；可发布 `config.all.json` + 爬虫包 + `park-sources/` / `hgx-sources/` / `hpp-sources/`；`config.json` 支持图片包 / Base64 伪装 | [Fongmi/TV](https://github.com/Fongmi/TV) 的 `parseDepot` 语义 |
-| 📺 直播源 | IPTV m3u / txt、站点聚合直播、网页直播频道 | 设置页统一维护、刷新和排序；逐线路请求头、EPG / 回看、TVBox / 源包 `lives[]` 导入与验活摘要 | — |
+| 🅱️ 内置免配置入口 | 豆瓣元数据、红果短剧、B 站（`bili:`） | 免配置直接用；红果与 B 站需 Node 运行时，B 站支持登录与账号功能 | 内容平台公开接口（内置适配） |
+| 🔌 CatVod / TVBox / Fongmi 爬虫包 | `csp_XXX`；`config.json` / `config.all.json` + `spider` jar | 支持 dex / class、站点级扩展 jar、Guard 加固壳与 `spiderJvm` 兼容字段 | [Fongmi/TV](https://github.com/Fongmi/TV)、[FongMi/CatVodSpider](https://github.com/FongMi/CatVodSpider) |
+| 🧩 drpy / drpy2 规则源（JS 源） | `api` 为 `.js` / `.mjs` 或 `js:` / `node:` 开头 | drpy Node 运行时执行（TV / iOS 端内，PC / Docker 插件） | [hjdhnx/dr_py](https://github.com/hjdhnx/dr_py) |
+| 🐍 Python 脚本源 | `api` 为 `.py` 或 `py:` 开头 | pyrt（CPython）执行；TV 装 Python 运行时模块，iOS / PC / Docker / 飞牛自带 | —（pyrt 内置） |
+| 🎡 Park 源 | `park:<key>`，顶层 `parkSources` | 内置 Park 引擎，标准 DOM 插件；`index.json` + 逐文件下载 | [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) |
+| 🧬 HGhubX 源包（v1） | `hgx:<id>`，顶层 `hgxSources` | 内置 HGhubX 引擎，整包 JSON（manifest + code） | [zxsos/HGhubX](https://github.com/zxsos/HGhubX) |
+| ⚡ HPP 插件源 | `hpp:<id>`，顶层 `hppSources` | 内置 HPP 1.0 引擎，单文件 ES 模块，支持 manifest / 插件目录 | [Minireel/HGhub](https://github.com/Minireel/HGhub)（HGhub Plugin Protocol） |
+| 🐱 猫影视 / 猫源整包配置 | `index.js.md5` 入口（同目录 `index.js` / `index.config.js`） | 内置猫源引擎（Node Worker 隔离），导入后展开为标准站点；需 Node 运行时 | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv)（`.js.md5` 入口形态） |
+| 🍎 苹果CMS V10 直连 | `type: 1`，`api` 指向 `/api.php/provide/vod` | 后端按 `ac=list/detail` 直拉，不需要爬虫包 | [magicblack/maccms10](https://github.com/magicblack/maccms10) |
+| 📦 多仓 / 源仓索引与源服务 | `{"urls":[...]}`；静态目录源服务 | 探测各仓选一个导入；可发布 `config.all.json` + 爬虫包 + `park-sources/`、`hgx-sources/`、`hpp-sources/`；支持图片包 / Base64 伪装 | [Fongmi/TV](https://github.com/Fongmi/TV)（`parseDepot` 语义） |
+| 📺 直播源 | IPTV `m3u` / `txt`、TVBox / 源包 `lives[]`、网页直播频道 | 设置页维护、刷新和排序；逐线路请求头、EPG / 回看、验活摘要；TV 网页直播虚拟鼠标 | [Fongmi/TV](https://github.com/Fongmi/TV)（`lives[]` 兼容） |
+
+</details>
 
 导入入口：`设置 →「搜索与源」` 填配置地址 → 读取 → 确认导入；TV 本机执行先在 `设置 →「本机执行」` 启动本机网关或使用折叠的快捷导入。猫源直接把 `.js.md5` 入口填在配置地址即可，不需要源服务；不要填 `index.js`（那是引导脚本）。
 
@@ -151,6 +173,8 @@ cd client && pnpm install && pnpm dev
 完整架构、构建与部署说明见[开发文档](https://upchr.github.io/meow/dev/)。
 
 </details>
+
+
 
 ---
 

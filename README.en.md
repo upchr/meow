@@ -14,58 +14,32 @@
 </p>
 
 <p align="center">
-  <a href="https://upchr.github.io/meow/">Docs</a>
-  ·
-  <a href="https://github.com/upchr/meow/releases/latest">Download</a>
-  ·
-  <a href="https://upchr.github.io/meow/reference/changelog.html">Changelog</a>
-  ·
+  <a href="https://github.com/upchr/meow/releases/latest"><strong>⬇️ Download latest</strong></a>
+  · <a href="https://upchr.github.io/meow/guide/quick-start.html">Quick start</a>
+  · <a href="https://upchr.github.io/meow/">Docs</a>
+  · <a href="https://upchr.github.io/meow/reference/changelog.html">Changelog</a>
+</p>
+
+<p align="center">
   <a href="https://upchr.github.io/meow/reference/contributing.html">Contributing</a>
-  ·
-  <a href="#community">Community</a>
-  ·
-  <a href="docs/00-目录索引.md">Dev Docs</a>
+  · <a href="#community">Community</a>
+  · <a href="docs/00-目录索引.md">Dev Docs</a>
 </p>
 
 # Meow
 
-> **AI end-to-end development notice**: code, documentation, tests and releases in this project are developed end-to-end with AI assistance, and the author has limited capacity to verify every release. Evaluate upgrade risks yourself; file an issue or roll back to an earlier version if you hit a problem.
-
-**A cross-platform media client: phone, desktop, TV and NAS share the same sources and playback progress.** Danmaku, live TV, a personal media library, in-app casting and DLNA casting.
+**One frontend, every screen: phone, desktop, TV and NAS share the same sources and progress.** Danmaku, live TV, cloud-drive libraries and the AI assistant work out of the box across Web, Windows, macOS, iOS, Android TV and fnOS.
 
 - 🎨 **One UI**: the browser, Windows / macOS, iOS and Android TV share a single Vue frontend — identical layout, interactions and settings.
 - ⚙️ **One feature set**: playback, danmaku, live TV, library cache and the AI assistant ship across every client together, with no forks.
 - 🔌 **One source stack**: the same spider jar and config semantics, and the same source pack loads on every client.
 
-> This project ships no third-party scraper sources; it only includes a few zero-config public entry points (Douban metadata, Hongguo short dramas, Bilibili). Bilibili supports guest browsing; signing in with your own account unlocks higher quality, danmaku, comments and triple-action, etc.; other site configs, spider jars and danmaku are imported and updated by you.
-
-<p align="center">
-  <img src="docs/screenshots/readme-home.jpg" width="32%" alt="Home · Continue watching and categories" />
-  <img src="docs/screenshots/readme-player.jpg" width="32%" alt="Player · Danmaku and episodes" />
-  <img src="docs/screenshots/readme-search.jpg" width="32%" alt="Search · Multi-source results" />
-</p>
-
----
-
-## What it does
-
-1. 🔍 **Find: search every source at once** — Home recommendations, paginated categories and detail pages; aggregated search with result cache and automatic dead-source skipping; search history, favorites and follow-up updates are kept.
-2. 🅱️ **Built-in Bilibili: zero-config access** — Recommendations, popular, zones, anime, movies, live, dynamics, follows, favorites, history and watch-later; after login you can send danmaku, reply to/like comments and triple-action (including long-press OK on TV remotes). Playback supports quality/codec switching, multi-language subtitles, high-energy progress curve, official intro/outro markers (toggleable in the B menu), danmaku weight filtering and offline cache.
-3. ▶️ **Play: click and play, auto-switch when stuck** — HLS / DASH / HTTP-FLV and resolved sources; resume, 0.5–3x speed, intro/outro and mid-roll skip, episode autoplay, subtitles (SRT / ASS / embedded), picture-in-picture and DLNA casting.
-4. 💬 **Danmaku: multi-source fallback, tuned your way** — Aggregated danmaku falls back automatically and can be searched manually; blocking words, density, opacity, size and speed are adjustable and cached locally.
-5. 📺 **Live TV: skip dead channels, switch lines left/right** — Aggregated live sites + IPTV m3u/txt + webpage live channels (virtual cursor on TV); per-line headers, EPG / catch-up, TVBox / source-pack live source import and liveness summary; channel switching, dead-channel skipping and left/right line switching.
-6. 🗂️ **Library & offline: your media, even offline** — WebDAV / local / SMB and cloud-drive libraries (Quark, UC, Baidu, Aliyun, 115, 123 and more — 10 providers, unified cloud login with encrypted credentials and token refresh) with poster scraping, manual Douban matching and on-demand transcoding; per-episode or whole-season cache with resumable downloads and offline-first playback.
-7. 🔄 **Same state everywhere: start on phone, finish on TV** — Favorites, progress, history, watch stats and preferences sync across devices; WebDAV snapshot backup and restore.
-8. 🤖 **AI assistant: finds media and diagnoses problems** — Queries search, source health, playback URLs, logs and cache to give actionable answers; works locally without a model and scales up when you add one.
-9. 🧩 **Every client: one frontend, same experience** — Web (five Docker containers), Windows / macOS desktop (plugins + built-in MCP + in-app updates), iPhone / iPad, Android TV / projector (on-device gateway + remote navigation + QR config; the same APK also installs on phones / tablets), fnOS.
-
-Known limitations:
-
-- **Source freshness**: many playback URLs are bound to client IP and expire within minutes.
-- **Line liveness**: upstream sources often die entirely; manual line switching is required.
-- **type 0 sources**: need browser-side resolution; the backend has no WebView, so unsupported on Web.
-- **Multiple qualities**: most third-party sources only offer a "try another quality" option on the playback-failure page, with no persistent selector; the **built-in Bilibili source** does support quality/codec switching in the player's B menu.
-- **Some projectors**: aggregated search may crash on Android 9 / armeabi-v7a devices; not fixed yet.
+<table align="center">
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/readme-home.jpg" alt="Desktop home · Continue watching and categories" /><br /><sub>Home · Continue watching &amp; categories</sub></td>
+    <td align="center" width="50%"><img src="docs/screenshots/readme-player.jpg" alt="Player · Danmaku and episodes" /><br /><sub>Player · Danmaku &amp; episodes</sub></td>
+  </tr>
+</table>
 
 ---
 
@@ -88,29 +62,77 @@ Not sure which one? See [Quick start · choose a route](https://upchr.github.io/
 
 For build, source-pack and deployment details, see the [docs site](https://upchr.github.io/meow/).
 
+<details>
+<summary><strong>Development notice &amp; content boundary</strong></summary>
+
+> **AI end-to-end development notice**: code, documentation, tests and releases in this project are developed end-to-end with AI assistance, and the author has limited capacity to verify every release. Evaluate upgrade risks yourself; file an issue or roll back to an earlier version if you hit a problem.
+>
+> This project ships no third-party scraper sources; it only includes a few zero-config public entry points (Douban metadata, Hongguo short dramas, Bilibili). Bilibili supports guest browsing; signing in with your own account unlocks higher quality, danmaku, comments and triple-action, etc.; other site configs, spider jars and danmaku are imported and updated by you.
+
+</details>
+
+---
+
+## What it does
+
+1. 🧩 **One frontend, every client** — phone, desktop, TV, NAS and fnOS share the same UI and watch progress.
+2. 🅱️ **Built-in Bilibili + Hongguo short dramas** — zero config; sign in to Bilibili for danmaku, comments, triple-action and other account features.
+3. ▶️ **Click and play, auto-switch when stuck** — HLS / DASH / HTTP-FLV; line switching, resume, subtitles and casting.
+4. 🗂️ **Cloud-drive & NAS library** — 10 cloud drives plus WebDAV / SMB / local, with poster scraping, on-demand transcoding and offline cache.
+5. 📺 **Live TV + danmaku** — aggregated live sites / IPTV / webpage live channels with EPG, catch-up and dead-channel skipping; multi-source danmaku with customizable styles.
+6. 🧠 **AI assistant + open source ecosystem** — search, source health and diagnostics; supports mainstream spider packs, drpy, Python, Cat sources and more.
+
+<details>
+<summary><strong>Known limitations (read before installing)</strong></summary>
+
+- **Source freshness**: many playback URLs are bound to client IP and expire within minutes.
+- **Line liveness**: upstream sources often die entirely; manual line switching is required.
+- **type 0 sources**: need browser-side resolution; the backend has no WebView, so unsupported on Web.
+- **Multiple qualities**: most third-party sources only offer a "try another quality" option on the playback-failure page, with no persistent selector; the **built-in Bilibili source** does support quality/codec switching in the player's B menu.
+- **Some projectors**: aggregated search may crash on Android 9 / armeabi-v7a devices; not fixed yet.
+
+</details>
+
+---
+
+## Latest updates
+
+<!-- Update this section on each release -->
+
+- **Cloud-drive library**: browse and play from 10 cloud drives with unified login, encrypted credentials and automatic token refresh.
+- **Built-in Bilibili + Hongguo**: zero config, with account login, danmaku, comments and triple-action.
+- **Live TV & TV experience**: webpage live channels with a virtual cursor, per-line headers, EPG / catch-up, TVBox / source-pack import.
+
+[Full changelog →](https://upchr.github.io/meow/reference/changelog.html)
+
 ---
 
 ## Source ecosystem & packs
 
-Meow ships no third-party scraper sources or pirated source packs; apart from a few zero-config public entry points (Douban metadata, Hongguo short dramas and the built-in Bilibili source), site configs, spider jars and tokens are prepared, imported and updated by you. Supported source ecosystems and upstream formats:
+Meow ships no third-party scraper sources or pirated source packs; apart from a few zero-config public entry points (Douban metadata, Hongguo short dramas and the built-in Bilibili source), site configs, spider jars and tokens are prepared, imported and updated by you. The table lists common ecosystem names, config entry points and upstream references (upstream only means format/protocol origin, not bundled or endorsed content):
 
-| Ecosystem | Site form / config | Support | Upstream |
+<details>
+<summary><strong>Supported source ecosystem &amp; packs</strong> (CatVod/TVBox/Fongmi, drpy / drpy2, Python, Park, HGhubX, HPP, cat media / Cat source, Apple CMS, multi-repo / source service, live sources)</summary>
+
+| Common name | Config / site form | How Meow supports it | Upstream / reference |
 |---|---|---|---|
-| 🅱️ Built-in zero-config entries | Douban metadata, Hongguo short dramas, `bili:` (Bilibili) | Ready without config; Hongguo and Bilibili need the Node runtime; Bilibili supports account login, recommendations/popular/zones/anime/live/history and more, quality/codec switching, subtitles, danmaku, comments, triple-action, official intro/outro markers and cache | — |
-| 🔌 CatVod / TVBox / Fongmi spiders | `csp_XXX`; `config.json` / `config.all.json` + `spider` jar | dex / class, per-site extension jars, hardened Guard shells and optional `spiderJvm` field | [Fongmi/TV](https://github.com/Fongmi/TV), [FongMi/CatVodSpider](https://github.com/FongMi/CatVodSpider) |
-| 🧩 drpy rule sources | `api` ending in `.js` / `.mjs` or prefixed `js:` / `node:` | Executed by the drpy Node runtime (in-app on TV / iOS, or PC / Docker plugin) | [hjdhnx/dr_py](https://github.com/hjdhnx/dr_py) |
-| 🐍 Python script sources | `api` ending in `.py` or prefixed `py:` | Executed by pyrt (CPython); TV installs the Python runtime module, iOS bundles it, PC / Docker / fnOS bundle pyrt | — |
-| 🎡 Park sources | `park:<key>`, top-level `parkSources` | drpy's built-in Park engine for standard-DOM plugins; `index.json` + per-file downloads | [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) |
-| 🧬 HGhubX packs | `hgx:<id>`, top-level `hgxSources` | drpy's built-in HGhubX v1 engine, whole-pack JSON (manifest + code) | [zxsos/HGhubX](https://github.com/zxsos/HGhubX) |
-| ⚡ HPP plugins | `hpp:<id>`, top-level `hppSources` | drpy's built-in HPP 1.0 engine, single-file ES modules, supports manifest / plugin directory | [Minireel/HGhub](https://github.com/Minireel/HGhub) (HGhub Plugin Protocol) |
-| 🐱 Cat source packs | `index.js.md5` entry (`index.js` / `index.config.js` + remote bundle alongside) | drpy's built-in Cat source engine in an isolated Node worker; expands into standard sites with home / category / search / detail / play / multi-quality; supported on PC / TV / mobile / fnOS / Docker / iOS (Node runtime required) | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv) (`.js.md5` entry format) |
-| 🍎 Apple CMS direct | `type: 1`, `api` points to a CMS endpoint (`/api.php/provide/vod`) | Backend calls `ac=list/detail` directly; no spider jar needed | [magicblack/maccms10](https://github.com/magicblack/maccms10) |
-| 📦 Multi-repo indexes & source services | `{"urls":[...]}`; static-directory source service | Reading probes every repo and lets you pick one to import; publish `config.all.json` + spider jars + `park-sources/` / `hgx-sources/` / `hpp-sources/`; `config.json` supports image-pack / Base64 wrapping | [Fongmi/TV](https://github.com/Fongmi/TV) `parseDepot` semantics |
-| 📺 Live sources | IPTV m3u / txt, site-aggregated live sources, webpage live channels | Managed, refreshed and sorted in Settings; per-line headers, EPG / catch-up, TVBox / source-pack `lives[]` import and liveness summary | — |
+| 🅱️ Built-in zero-config entries | Douban metadata, Hongguo short dramas, Bilibili (`bili:`) | Ready without config; Hongguo and Bilibili need the Node runtime; Bilibili supports account login and account features | Official public endpoints (built-in adapters) |
+| 🔌 CatVod / TVBox / Fongmi spider packs | `csp_XXX`; `config.json` / `config.all.json` + `spider` jar | dex / class, per-site extension jars, hardened Guard shells and `spiderJvm` compatibility field | [Fongmi/TV](https://github.com/Fongmi/TV), [FongMi/CatVodSpider](https://github.com/FongMi/CatVodSpider) |
+| 🧩 drpy / drpy2 rule sources (JS sources) | `api` ending in `.js` / `.mjs` or prefixed `js:` / `node:` | Executed by the drpy Node runtime (in-app on TV / iOS, plugin on PC / Docker) | [hjdhnx/dr_py](https://github.com/hjdhnx/dr_py) |
+| 🐍 Python script sources | `api` ending in `.py` or prefixed `py:` | Executed by pyrt (CPython); TV installs the Python runtime module, iOS / PC / Docker / fnOS bundle it | — (built into pyrt) |
+| 🎡 Park sources | `park:<key>`, top-level `parkSources` | Built-in Park engine for standard-DOM plugins; `index.json` + per-file downloads | [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) |
+| 🧬 HGhubX packs (v1) | `hgx:<id>`, top-level `hgxSources` | Built-in HGhubX engine, whole-pack JSON (manifest + code) | [zxsos/HGhubX](https://github.com/zxsos/HGhubX) |
+| ⚡ HPP plugin sources | `hpp:<id>`, top-level `hppSources` | Built-in HPP 1.0 engine, single-file ES modules with manifest / plugin directory | [Minireel/HGhub](https://github.com/Minireel/HGhub) (HGhub Plugin Protocol) |
+| 🐱 Cat media / Cat source bundle | `index.js.md5` entry (with `index.js` / `index.config.js` alongside) | Built-in Cat source engine in an isolated Node worker; expands into standard sites; Node runtime required | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv) (`.js.md5` entry form) |
+| 🍎 Apple CMS V10 direct | `type: 1`, `api` pointing to `/api.php/provide/vod` | Backend calls `ac=list/detail` directly; no spider jar needed | [magicblack/maccms10](https://github.com/magicblack/maccms10) |
+| 📦 Multi-repo / source-repo index & source service | `{"urls":[...]}`; static-directory source service | Probes repos and lets you pick one; can publish `config.all.json` + spider jars + `park-sources/`, `hgx-sources/`, `hpp-sources/`; supports image packs / Base64 wrapping | [Fongmi/TV](https://github.com/Fongmi/TV) (`parseDepot` semantics) |
+| 📺 Live sources | IPTV `m3u` / `txt`, TVBox / source-pack `lives[]`, webpage live channels | Managed, refreshed and sorted in Settings; per-line headers, EPG / catch-up, liveness summary; virtual cursor on TV web live | [Fongmi/TV](https://github.com/Fongmi/TV) (`lives[]` compatibility) |
+
+</details>
 
 Import entry: `Settings → 搜索与源` (Search & Sources): enter the config URL → Read → Confirm import. For TV local execution, start the on-device gateway under `Settings → 本机执行` or use its quick-import section. For Cat sources, enter the `.js.md5` URL directly as the config address; no source service is needed (do not enter `index.js`, which is the bootstrap script).
 
-More docs: [Import source pack](https://upchr.github.io/meow/guide/source-pack.html) · [Source pack & config format](https://upchr.github.io/meow/ecosystem/source-format.html) · [Source service](https://upchr.github.io/meow/ecosystem/source-service.html) · [`deploy/source-pack/`](deploy/source-pack/README.md)
+More docs: [Import source packs](https://upchr.github.io/meow/guide/source-pack.html) · [Source pack & config format](https://upchr.github.io/meow/ecosystem/source-format.html) · [Source service mirror](https://upchr.github.io/meow/ecosystem/source-service.html) · [`deploy/source-pack/`](deploy/source-pack/README.md)
 
 ---
 
@@ -151,6 +173,8 @@ cd client && pnpm install && pnpm dev
 See the [developer docs](https://upchr.github.io/meow/dev/) for architecture, build and deployment details.
 
 </details>
+
+
 
 ---
 
