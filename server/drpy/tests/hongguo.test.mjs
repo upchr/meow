@@ -155,7 +155,7 @@ try {
   const h0 = await timedGet('/hongguo/health')
   check('health：初始 ok + 数据目录为 HONGGUO_DATA_DIR + version + coreLoaded=false',
     h0.status === 200 && h0.json && h0.json.ok === true
-    && h0.json.dataDir === path.join(tmp, 'data') && h0.json.version === '1.4.2'
+    && h0.json.dataDir === path.join(tmp, 'data') && h0.json.version === '1.4.8'
     && h0.json.coreLoaded === false, h0.text)
   check('health：不加载内核（无 keystore 落盘、不调用内核 client、不吃掉内核加载预算）',
     !fs.existsSync(path.join(tmp, 'data', 'apikeys.json')) && calls.length === 0, calls.length)

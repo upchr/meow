@@ -585,17 +585,22 @@ browserFetch 单独立项 3–5 人日。
 
 ## 十一、红果短剧内置源（2026-12-18）
 
-**结论：不新开运行时/引擎**（不做 park/HPP 协议引擎），把上游 `hongguo-web` v1.4.2
-（MIT，`thl-sign.js` GPL-3.0-only）vendored 进 `server/drpy/hongguo/`，由 Node 门面
+**结论：不新开运行时/引擎**（不做 park/HPP 协议引擎），把上游 `hongguo-web` v1.4.8
+（MIT；v1.4.2 的 `thl-sign.js` GPL 区域已被上游删除，签名统一走 `medusa-v5.js`）vendored 进 `server/drpy/hongguo/`，由 Node 门面
 `hongguo-cms.js` 暴露成苹果 CMS 接口，Java 侧当「内置站」直接复用 `CmsSource.invoke`。
 PC/Docker/TV/iOS 四处都跑同一份门面，独立使用时复用现有 Node 能力（drpy 插件 / 端内
 node 模块）。
+
+> 2026-12-24 上游切到 Medusa-v5 签名链后，旧 v1.4.2 内核的列表/搜索仍可用，但详情/选集
+> 返回空 data（点进红果短剧直接跳搜索页）；已同步到 v1.4.8 修复。同步上游时务必保留
+> `UPSTREAM.md` 里的两处本地补丁：`core/keystore.js` 的 `HONGGUO_DATA_DIR`、以及
+> `service/transcode.js` 对 `child_process` 的可选处理（nodejs-mobile 无子进程能力）。
 
 ### 11.1 落点
 
 | 层 | 文件 / 符号 | 说明 |
 | --- | --- | --- |
-| 上游内核 | `server/drpy/hongguo/**`（23 文件）+ `UPSTREAM.md` | 零第三方依赖，只用 Node 内置模块；无 `child_process`。补丁：`core/keystore.js` 的 `KEYS_FILE` 认 `HONGGUO_DATA_DIR`；`util/http.js` 新增流式下载 `downloadToFile`（不把整集缓冲进堆）；`core/mp4.js` 新增 `decryptTrackCoop` / 异步协作式 `stripEncryption`（分块拷贝 + 每 ~6ms 让出事件循环 + AbortSignal）；`service/stream.js` 接流式落盘、协作解密/减壳、abort 清理半成品 |
+| 上游内核 | `server/drpy/hongguo/**` + `UPSTREAM.md` | 零第三方依赖，只用 Node 内置模块；`transcode.js` 对 `child_process` 可选（nodejs-mobile 无子进程能力时自动关闭 VVC 转码）。补丁：`core/keystore.js` 的 `KEYS_FILE` 认 `HONGGUO_DATA_DIR`；`util/http.js` 新增流式下载 `downloadToFile`（不把整集缓冲进堆）；`core/mp4.js` 新增 `decryptTrackCoop` / 异步协作式 `stripEncryption`（分块拷贝 + 每 ~6ms 让出事件循环 + AbortSignal）；`service/stream.js` 接流式落盘、协作解密/减壳、abort 清理半成品 |
 | 门面 | `server/drpy/hongguo-cms.js`；`server.js` 在 POST 分发前调用 | `GET /hongguo/cms`（`ac=list/detail` + `wd`）、`GET /hongguo/stream?vid=&quality=&sid=&duration=`（Range/206/416）、`GET /hongguo/danmaku?sid=&vid=&duration=`（1.6.2：B 站式 XML，`X-Danmaku-Total` 为已返回条数）、`GET /hongguo/health`（轻量：不 ensureCore/不碰 keystore/不注册设备，只回报 `coreLoaded/version/busy`）；不校验 `DRPY_TOKEN`（只读、只收 `vid` 不收任意 URL，与 `/health` 同级公开面） |
 | 流保护（P0） | `hongguo-cms.js` 顶部串流任务池 | 同 `vid|quality` 单飞共享任务；新任务按 `HONGGUO_STREAM_CONCURRENCY`（默认 1，1..4）限流；排队上限 `HONGGUO_STREAM_QUEUE_MAX`（默认 4，0..32），满则 503 + `Retry-After: 2`；同一任务全部等待者断开（换集/退出）才 Abort 上游下载/解密并清理半成品；落盘后 Range 只读盘 |
 | 后端路由 | `ApiServer.java`：`BUILTIN_CMS`（`红果→/hongguo/cms`）、`isBuiltinCmsSite()` / `builtinCmsBase()` | 无配置 override 时 `sitesJson` 输出 `api:"builtin:hongguo"`；`siteVisible/siteImplemented` 恒真；`callInner` 把 `directApi` 指到 Node 运行时，缺 Node 时回可操作提示；`sitesJson` 稳定排序 **豆瓣→内置源（红果）→其余**；前端 `stores/app.ts` `sortedSites` 同样把内置源固定紧跟豆瓣第二（导入多源/包排序后也不变） |

@@ -1498,6 +1498,11 @@ function copyFdRange(srcFd, srcOff, dstFd, length) {
   }
 }
 
+/** Buffer 内置大端读法。 */
+function u32b(b, p) {
+  return b.readUInt32BE(p);
+}
+
 /** [Meow patch] copyFdRange 的协作版：256KB 块 + 每 ~6ms 让出 + AbortSignal 检查。 */
 async function copyFdRangeCoop(srcFd, srcOff, dstFd, length, opts) {
   const signal = opts && opts.signal;
@@ -1523,11 +1528,6 @@ async function copyFdRangeCoop(srcFd, srcOff, dstFd, length, opts) {
     }
   }
   if (signal && signal.aborted) throw abortError();
-}
-
-/** Buffer 内置大端读法。 */
-function u32b(b, p) {
-  return b.readUInt32BE(p);
 }
 
 function u64b(b, p) {
