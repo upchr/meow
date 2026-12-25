@@ -22,6 +22,37 @@ async function loadHls(): Promise<HlsCtor | null> {
     return null
   }
 }
+
+/* HTTP-FLV（猫源里的虎牙/斗鱼点播转直播站等）走 mpegts.js 解复用；与 hls.js
+ * 一样懒加载，普通 mp4/点播不白载。接口只写用到的成员，避免 mpegts.js 的
+ * d.ts 默认导出形状在 vue-tsc 下报 TS2694。 */
+type MpegtsCtor = {
+  createPlayer: (
+    mediaDataSource: { type: string; isLive?: boolean; url: string },
+    config?: Record<string, unknown>,
+  ) => {
+    on: (event: string, cb: (...args: unknown[]) => void) => void
+    attachMediaElement: (el: HTMLMediaElement) => void
+    load: () => void
+    pause: () => void
+    unload: () => void
+    detachMediaElement: () => void
+    destroy: () => void
+  }
+  isSupported: () => boolean
+  Events: { ERROR: string }
+}
+let mpegtsCtor: MpegtsCtor | null = null
+async function loadMpegts(): Promise<MpegtsCtor | null> {
+  if (mpegtsCtor) return mpegtsCtor
+  try {
+    const mod = await import('mpegts.js')
+    mpegtsCtor = ((mod as unknown as { default?: MpegtsCtor }).default || mod) as MpegtsCtor
+    return mpegtsCtor
+  } catch {
+    return null
+  }
+}
 import { DanmakuRenderer, parseDanmakuXml, type Danmu } from './danmaku'
 import { getLocalDanmaku, putLocalDanmaku } from './danmakuStore'
 import RateSelect from './RateSelect.vue'
@@ -2232,6 +2263,13 @@ function toggleOutroMark() {
 }
 
 const hls = shallowRef<HlsJs | null>(null)
+/** mpegts.js 实例（点播页里的 HTTP-FLV：猫源「虎牙|直播」等站点） */
+const mpegtsPlayer = shallowRef<{
+  pause: () => void
+  unload: () => void
+  detachMediaElement: () => void
+  destroy: () => void
+} | null>(null)
 /**
  * 源切换代号：setupSource 里的 hls.js / dash.js 是异步动态导入的。
  * 旧源还没 import 完就换源/重试/卸载时，旧异步任务若继续执行，会在同一个
@@ -3487,6 +3525,14 @@ function setupSource(url: string) {
    */
   const nativeHls = hasNativeHls(v)
   const isM3u8 = looksLikeHls(url, nativeHls)
+  /*
+   * 猫源的「虎牙|直播 / 斗鱼|直播」是 CMS 站点，播放接口返回的是 FLV
+   * （play.format = video/x-flv，或地址里带 /flv）；Chromium <video> 不解 FLV。
+   * 和直播页同一条路：交给 mpegts.js 解复用走 MSE，不支持时再退回原生。
+   */
+  const isFlv = String(props.playFormat || '').toLowerCase().includes('flv')
+    || /\.flv(?:\?|$)/i.test(lower) || /\/flv(?:\?|$)/i.test(lower)
+    || /%2fflv%3f/i.test(lower)
   // B 站等源返回 .mpd（DASH），必须用 dash.js，否则直接播会失败
   const isMpd = String(props.playFormat || '').toLowerCase().includes('dash')
     || lower.includes('.mpd') || lower.includes('dash+xml')
@@ -3494,6 +3540,38 @@ function setupSource(url: string) {
   // TV 壳跨源代理直连：开 CORS 才能截帧快照（见 isCrossOriginBackendProxy）
   if (!isM3u8 && !isMpd && isCrossOriginBackendProxy(url)) {
     if (v.crossOrigin !== 'anonymous') v.crossOrigin = 'anonymous'
+  }
+
+  if (isFlv && typeof MediaSource !== 'undefined') {
+    void (async () => {
+      const Mpegts = await loadMpegts()
+      if (setupToken !== sourceSetupToken || !video.value) return
+      if (!Mpegts || !Mpegts.isSupported()) {
+        v.src = url
+        return
+      }
+      const p = Mpegts.createPlayer(
+        { type: 'flv', isLive: true, url },
+        { enableStashBuffer: false, liveBufferLatencyChasing: true },
+      )
+      mpegtsPlayer.value = p
+      p.on(Mpegts.Events.ERROR, () => {
+        if (setupToken !== sourceSetupToken) return
+        const f = createPlayFailure({
+          code: 'PLAY_FLV_FAILED',
+          kind: 'network',
+          stage: 'network',
+          source: 'browser',
+          retryable: true,
+          userMessage: 'FLV 流加载失败，换一条线路试试',
+          detail: 'mpegts.js error',
+        })
+        failPlay(f.userMessage, f.kind, f)
+      })
+      p.attachMediaElement(v)
+      p.load()
+    })()
+    return
   }
 
   if (isMpd && typeof MediaSource !== 'undefined') {
@@ -4038,6 +4116,18 @@ function destroyHls() {
       /* 忽略 */
     }
     dash.value = null
+  }
+  const mp = mpegtsPlayer.value
+  if (mp) {
+    try {
+      mp.pause()
+      mp.unload()
+      mp.detachMediaElement()
+      mp.destroy()
+    } catch {
+      /* 已销毁的实例再调会抛，忽略 */
+    }
+    mpegtsPlayer.value = null
   }
 }
 

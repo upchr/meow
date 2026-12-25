@@ -175,12 +175,16 @@ import {
 // 用户真的进设置页/更新中心了再查一次（内部仍有 24h 节流）。
 import {
   bridgeManifestCheck,
+  checkModule,
   checkPayload,
+  checkPython,
   hasTvModule,
   isTvShell,
+  moduleLatest,
   payloadCurrent,
   payloadInstalled,
   payloadLatest,
+  pythonLatest,
   refreshPayloadState,
   runBackgroundChecks,
 } from '@/stores/updateCenter'
@@ -5811,7 +5815,10 @@ async function pyModInstall() {
     logEvent('error', 'installer', `Python 运行时安装失败：${String(e)}`)
   } finally {
     pyModBusy.value = false
-    setTimeout(refreshPyModule, 3000)
+    setTimeout(() => {
+      refreshPyModule()
+      void checkPython(true)
+    }, 3000)
   }
 }
 
@@ -6117,6 +6124,7 @@ async function modInstall() {
   } finally {
     modBusy.value = false
     refreshModule()
+    void checkModule(true)
   }
 }
 
@@ -7586,6 +7594,14 @@ const NAV_ITEMS = [
   { id: 'about', label: '关于' },
 ] as const
 
+/** 运行时分区有可用升级（Node / Python / 弹幕组件任一）→ 左侧导航显示红点。 */
+const runtimeHasUpdate = computed(
+  () =>
+    Boolean(modState.value.installed && moduleLatest.value) ||
+    Boolean(pyModState.value.installed && pythonLatest.value) ||
+    Boolean(payloadInstalled.value && payloadLatest.value),
+)
+
 const navItems = computed(() =>
   NAV_ITEMS.filter((i) => {
     // 运行时分区按端决定（PC 在「本机插件」里，不单独出现）
@@ -8508,7 +8524,12 @@ onBeforeUnmount(() => {
         "
         @click="scrollToSec(i.id)"
       >
-        <span class="mr-1 tabular-nums opacity-50">{{ idx + 1 }}</span>{{ i.label }}
+        <span class="mr-1 tabular-nums opacity-50">{{ idx + 1 }}</span>{{ i.label }}<span
+          v-if="i.id === 'runtime' && runtimeHasUpdate"
+          class="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-hot align-middle"
+          title="运行时模块有可用更新"
+          aria-label="运行时模块有可用更新"
+        />
       </button>
     </nav>
 
@@ -8680,6 +8701,13 @@ onBeforeUnmount(() => {
               <span class="truncate text-[13px]" :class="activeSec === i.id ? 'font-medium' : ''">
                 {{ i.label }}
               </span>
+              <!-- 运行时模块有可用升级：导航上的红点（不占位，避免挤压标题） -->
+              <span
+                v-if="i.id === 'runtime' && runtimeHasUpdate"
+                class="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-hot"
+                title="运行时模块有可用更新"
+                aria-label="运行时模块有可用更新"
+              />
               <!-- 激活指示条 -->
               <span
                 v-if="activeSec === i.id"
@@ -9436,11 +9464,9 @@ onBeforeUnmount(() => {
         >
           {{
             modState.installed
-              ? modState.enabled
-                ? modState.running
-                  ? '运行中'
-                  : '已启用'
-                : '已关闭'
+              ? (modState.enabled
+                  ? (modState.running ? '运行中' : '已启用')
+                  : '已关闭') + (modState.version ? ` · v${modState.version}` : '')
               : '未安装'
           }}
         </span>
@@ -9482,11 +9508,14 @@ onBeforeUnmount(() => {
             @update:model-value="modToggle"
           />
         </label>
-        <div class="text-[11px] text-ink-3">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
           <span v-if="modState.installed" class="whitespace-nowrap">
             {{ modState.abi }} · 版本 {{ modState.version || '-' }} · 端口 {{ modState.port }}
           </span>
           <span v-else>本机架构 {{ modState.abi }}</span>
+          <span v-if="modState.installed && moduleLatest" class="text-accent">
+            发现 v{{ moduleLatest.version }}
+          </span>
         </div>
       </div>
       <!--
@@ -9534,7 +9563,7 @@ onBeforeUnmount(() => {
           :disabled="modBusy"
           @click="modInstall()"
         >
-          {{ modState.installed ? '检查更新' : '下载并安装' }}
+          {{ moduleLatest ? '更新' : modState.installed ? '检查更新' : '下载并安装' }}
         </button>
         <button
           v-if="modState.installed"
@@ -9566,10 +9595,16 @@ onBeforeUnmount(() => {
             {{
               pyModState.installed
                 ? pyModState.running
-                  ? `运行中 · 端口 ${pyModState.port}`
+                  ? `运行中 · v${pyModState.version || '-'} · 端口 ${pyModState.port}`
                   : `已安装 v${pyModState.version || '-'}`
                 : '未安装'
             }}
+          </span>
+          <span
+            v-if="pyModState.installed && pythonLatest"
+            class="text-[11px] text-accent"
+          >
+            发现 v{{ pythonLatest.version }}
           </span>
         </div>
         <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
@@ -9586,7 +9621,7 @@ onBeforeUnmount(() => {
             :disabled="pyModBusy"
             @click="pyModInstall()"
           >
-            {{ pyModState.installed ? '检查更新' : '下载并安装' }}
+            {{ pythonLatest ? '更新' : pyModState.installed ? '检查更新' : '下载并安装' }}
           </button>
           <!-- 卸载（2026-12-02 补）：与 node 模块对齐，误装后不用去桌面找 -->
           <button

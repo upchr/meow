@@ -277,14 +277,14 @@ export function autoCheckDue(kind: UpdateKind, maxAgeMs = DAY): boolean {
   const enabled =
     kind === 'app'
       ? p.autoCheckApp
-      : kind === 'module' || kind === 'python'
+      : kind === 'module' || kind === 'python' || kind === 'payload'
         ? p.autoCheckModule
         : kind === 'plugins'
           ? p.autoCheckPlugins
           : p.autoCheckFpk
   if (!enabled) return false
   // 平台不支持时不算“到期”，否则每次启动都白跑一次（且永远不会 mark）
-  if ((kind === 'module' || kind === 'python') && !hasTvModule()) return false
+  if ((kind === 'module' || kind === 'python' || kind === 'payload') && !hasTvModule()) return false
   if (kind === 'plugins' && !isDesktop()) return false
   if (kind === 'fpk' && (isDesktop() || isTvShell())) return false
   return Date.now() - (lastCheckedAt[kind] || 0) >= maxAgeMs
@@ -832,6 +832,7 @@ export async function runBackgroundChecks(): Promise<void> {
   const jobs: Array<Promise<unknown>> = []
   if (autoCheckDue('module')) jobs.push(checkModule(true))
   if (autoCheckDue('python')) jobs.push(checkPython(true))
+  if (autoCheckDue('payload')) jobs.push(checkPayload(true))
   if (autoCheckDue('plugins')) jobs.push(checkPlugins(true))
   if (autoCheckDue('fpk')) jobs.push(checkFpk(true))
   await Promise.allSettled(jobs)
@@ -853,7 +854,7 @@ export function autoCheckEnabled(kind: UpdateKind): boolean {
   const p = getPrefs()
   return kind === 'app'
     ? p.autoCheckApp
-    : kind === 'module' || kind === 'python'
+    : kind === 'module' || kind === 'python' || kind === 'payload'
       ? p.autoCheckModule
       : kind === 'plugins'
         ? p.autoCheckPlugins
