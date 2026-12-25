@@ -23572,9 +23572,22 @@ public class ApiServer {
             boolean nothingKnown = known == null && csp > 0
                     && dir == 0 && script == 0 && park == 0 && hgx == 0 && hpp == 0 && cat == 0 && bili == 0;
             if (nothingKnown) {
-                // 本机没有内置 jar，也没有任何能直接判定的站：老实说"不知道"
-                o.put("hint", "判断不了（缺源包）");
-                o.put("evidence", "装上这个仓的源包后才能判断能加载几站");
+                /*
+                 * 本机没有内置 jar，也没有任何能直接判定的站。
+                 * 自带源包的仓不能只说「判断不了 / 装上源包」——用户不知道去哪找源包
+                 * （2026-12-24 群聊截图：「要找出这个源包？」）。直接告诉他点切仓，
+                 * 客户端会自动下载这个仓自带的源包；没有自带源包的仓才保留原提示。
+                 */
+                if (guardBlocked) {
+                    o.put("hint", "本端不支持加密源包");
+                    o.put("evidence", "这个仓自带加密源包，当前端无法解密；切过去同样是 0 站");
+                } else if (ownSpider) {
+                    o.put("hint", "会自动下载源包");
+                    o.put("evidence", "直接点「切到这个仓」，装好它自带的源包后就能判断能用几站");
+                } else {
+                    o.put("hint", "判断不了（缺源包）");
+                    o.put("evidence", "这个仓没有自带源包，装上对应源包后才能判断能加载几站");
+                }
             } else if (usable > 0) {
                 o.put("hint", usable >= 5
                         ? ("能用 " + usable + " 站")

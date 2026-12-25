@@ -28,6 +28,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /**
  * 网页频道播放页：给 IPTV 订阅里的 HTML 网页源（网页电视台/直播间）用。
@@ -306,7 +307,7 @@ public class LiveWebActivity extends Activity {
         // 设置页打开的文档页：给遥控器用户一句操作提示，几秒后自动消失
         if (!"直播".equals(backLabel)) {
             TextView hint = new TextView(this);
-            hint.setText("方向键移动鼠标 · OK 点击 · 到边缘自动翻页 · 返回键后退");
+            hint.setText("方向键移动鼠标 · OK 点击 · 到边缘自动翻页 · 短按返回 · 长按返回猫窝");
             hint.setTextColor(0xFFF4F6FA);
             hint.setTextSize(12f);
             hint.setPadding(24, 10, 24, 10);
@@ -659,19 +660,60 @@ public class LiveWebActivity extends Activity {
             return;
         }
         if (web != null && web.canGoBack()) {
+            Toast.makeText(this, "长按返回键返回猫窝主界面", Toast.LENGTH_SHORT).show();
             web.goBack();
             return;
         }
         finish();
     }
 
+    private static final int BACK_LONG_PRESS_MS = 600;
+    private boolean backLongHandled;
+
+    /** 长按返回：跳过网页历史与全屏视频，直接关闭网页页回到猫窝主界面。 */
+    private void finishToMeow() {
+        if (customView != null) exitCustomView();
+        finish();
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            goBackOrFinish();
+            if (event.getRepeatCount() == 0) {
+                backLongHandled = false;
+                event.startTracking();
+                return true;
+            }
+            if (!backLongHandled && event.getEventTime() - event.getDownTime() >= BACK_LONG_PRESS_MS) {
+                backLongHandled = true;
+                finishToMeow();
+            }
             return true;
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyLongPress(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (!backLongHandled) {
+                backLongHandled = true;
+                finishToMeow();
+            }
+            return true;
+        }
+        return super.onKeyLongPress(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            boolean handled = backLongHandled;
+            backLongHandled = false;
+            if (!handled) goBackOrFinish();
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     @Override

@@ -68,6 +68,13 @@ function Get-CurrentUnitVersion([string]$id) {
                 return [string](([IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) | ConvertFrom-Json).version)
             }
         }
+        'drpy-engines' {
+            # 与 drpy 插件共享同一份引擎源码和版本号
+            $p = Join-Path $root 'server\plugin-manifests\drpy.manifest.json'
+            if (Test-Path $p) {
+                return [string](([IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) | ConvertFrom-Json).version)
+            }
+        }
         'danmu-api' {
             $p = Join-Path $root 'server\plugin-manifests\danmu-api.manifest.json'
             if (Test-Path $p) {

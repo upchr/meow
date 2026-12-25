@@ -79,14 +79,49 @@ public class PyService extends Service {
         worker.start();
     }
 
+    /**
+     * 在 Python 启动前设置模块进程可写的临时目录。
+     *
+     * <p>和 NodeService.prepareProcessTempDir 同款：原生库会在早期阶段读取环境变量，
+     * 只在 Python 代码里改 os.environ 太晚。minSdk 26 可直接用 Os.setenv。
+     */
+    private void prepareProcessTempDir() {
+        try {
+            File tmpDir = new File(getFilesDir(), "py-tmp");
+            if (!tmpDir.isDirectory() && !tmpDir.mkdirs() && !tmpDir.isDirectory()) {
+                Log.w(TAG, "cannot create python tmp dir: " + tmpDir);
+                return;
+            }
+            String p = tmpDir.getAbsolutePath();
+            android.system.Os.setenv("TMPDIR", p, true);
+            android.system.Os.setenv("TMP", p, true);
+            android.system.Os.setenv("TEMP", p, true);
+        } catch (Throwable t) {
+            Log.w(TAG, "prepare python tmp env failed", t);
+        }
+    }
+
     private void boot() {
         try {
+            /*
+             * Chaquopy/Python（以及 pyrt 里依赖 tempfile 的源）会读 TMPDIR/TMP/TEMP。
+             * 部分 Android TV/投影 ROM 没有可写的 /tmp，而系统不会给普通应用注入
+             * 可写临时目录环境变量；先钉到模块自己的 files 目录，再 Python.start。
+             */
+            prepareProcessTempDir();
             if (!Python.isStarted()) {
                 // 本进程的 Application 就是本模块的 → assets / native 全对
                 Python.start(new AndroidPlatform(getApplicationContext()));
             }
             Python py = Python.getInstance();
-            File scripts = new File(getExternalFilesDir(null), "py-scripts");
+            /*
+             * getExternalFilesDir(null) 在未挂载/存储不可用时会返回 null，直接 new File
+             * 会 NPE（表现为 Python 运行时一直起不来且没有可读原因）。按外部私有目录
+             * 优先、内部 files 兜底，保证脚本目录一定落在可写位置。
+             */
+            File base = getExternalFilesDir(null);
+            if (base == null) base = getFilesDir();
+            File scripts = new File(base, "py-scripts");
             if (!scripts.isDirectory() && !scripts.mkdirs() && !scripts.isDirectory()) {
                 Log.w(TAG, "cannot create " + scripts);
                 return;

@@ -178,13 +178,46 @@ public class NodeService extends Service {
                     }
                     File drpyOk = unpackZipTo("node-payload-drpy.zip", drpyDir);
                     if (drpyOk != null) {
+                        /*
+                         * 红果/B 站引擎下载载荷（drpy-engines）：解压随包 node-drpy 之后
+                         * 覆盖叠加。只覆盖这几个引擎文件，没下载或下载版损坏时保留
+                         * APK 随包版本兜底；失败时重解一次随包 zip，绝不留下半新半旧。
+                         */
+                        String bundledEnginesVer = readTextFile(new File(drpyDir, "engines-version.txt"));
+                        String enginesPayloadVer = "";
+                        File enginesPayload = RuntimePayloadHost.currentDir(
+                                getApplicationContext(), RuntimePayloadHost.ENGINES_ID);
+                        if (enginesPayload != null) {
+                            try {
+                                overlayTree(enginesPayload, drpyDir);
+                                enginesPayloadVer = enginesPayload.getName();
+                                android.util.Log.i("MeowNode",
+                                        "drpy engines overlay <- " + enginesPayload);
+                            } catch (Throwable t) {
+                                android.util.Log.w("MeowNode",
+                                        "drpy engines overlay failed; fallback to bundled", t);
+                                clearDir(drpyDir);
+                                File restored = unpackZipTo("node-payload-drpy.zip", drpyDir);
+                                if (restored != null) {
+                                    bundledEnginesVer = readTextFile(
+                                            new File(drpyDir, "engines-version.txt"));
+                                }
+                                enginesPayloadVer = "";
+                            }
+                        }
                         try (FileOutputStream fos = new FileOutputStream(new File(drpyDir, "port.txt"))) {
                             fos.write(String.valueOf(drpyPort).getBytes("UTF-8"));
                         } catch (Throwable t) {
                             android.util.Log.w("MeowNode", "write drpy port failed", t);
                         }
                         RuntimeModuleState.put(this, "drpyPort", drpyPort);
-                        android.util.Log.i("MeowNode", "drpy payload -> " + drpyDir + " (port " + drpyPort + ")");
+                        RuntimeModuleState.put(this, "drpyEnginesBundledVersion", bundledEnginesVer);
+                        RuntimeModuleState.put(this, "drpyEnginesVersion",
+                                enginesPayloadVer.isEmpty() ? bundledEnginesVer : enginesPayloadVer);
+                        android.util.Log.i("MeowNode", "drpy payload -> " + drpyDir
+                                + " (port " + drpyPort + ", engines "
+                                + (enginesPayloadVer.isEmpty() ? "bundled" : "payload")
+                                + " " + (enginesPayloadVer.isEmpty() ? bundledEnginesVer : enginesPayloadVer) + ")");
                     } else {
                         RuntimeModuleState.put(this, "drpyPort", 0);
                         android.util.Log.w("MeowNode", "drpy payload missing/broken; .js stays on QuickJS");
@@ -368,6 +401,55 @@ public class NodeService extends Service {
             f.delete();
         } catch (Throwable ignored) {
             /* 删不掉就留着，unpack 会覆盖同名文件 */
+        }
+    }
+
+    private static void clearDir(File dir) {
+        if (dir == null) return;
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File k : kids) deleteTree(k);
+    }
+
+    private static String readTextFile(File f) {
+        if (f == null || !f.isFile()) return "";
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"))) {
+            String line = r.readLine();
+            return line == null ? "" : line.trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 把下载载荷目录覆盖复制到 node-drpy（拒绝路径越界；文件逐个覆盖）。 */
+    private static void overlayTree(File src, File dst) throws Exception {
+        File[] fs = src.listFiles();
+        if (fs == null) return;
+        String base = dst.getCanonicalPath() + File.separator;
+        byte[] buf = new byte[16384];
+        for (File f : fs) {
+            File out = new File(dst, f.getName());
+            String canon = out.getCanonicalPath();
+            if (!canon.startsWith(base)) {
+                throw new Exception("engine overlay path escape: " + f.getName());
+            }
+            if (f.isDirectory()) {
+                if (!out.isDirectory() && !out.mkdirs() && !out.isDirectory()) {
+                    throw new Exception("cannot create overlay dir: " + out);
+                }
+                overlayTree(f, out);
+            } else {
+                File parent = out.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+                    throw new Exception("cannot create overlay parent: " + parent);
+                }
+                try (InputStream in = new java.io.FileInputStream(f);
+                     FileOutputStream fos = new FileOutputStream(out)) {
+                    int n;
+                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                }
+            }
         }
     }
 

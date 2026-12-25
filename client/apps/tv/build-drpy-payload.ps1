@@ -38,6 +38,12 @@ Get-ChildItem $drpy -Force | Where-Object {
 foreach ($f in @('server.js', 'worker.js', 'host.js', 'sync-http.js', 'sync-http-worker.js')) {
     if (-not (Test-Path (Join-Path $tmp $f))) { throw "TV drpy 载荷缺 $f" }
 }
+# 随包 drpy 的引擎版本（单一真源 = drpy.manifest.json）。NodeService 在解压后
+# 把这个值写进状态文件，设置页以它为「当前版本」与下载载荷的版本比较。
+$drpyManifest = Join-Path $repo 'server\plugin-manifests\drpy.manifest.json'
+if (-not (Test-Path $drpyManifest)) { throw "找不到 drpy manifest：$drpyManifest" }
+$drpyVersion = [string](([IO.File]::ReadAllText($drpyManifest, [Text.Encoding]::UTF8) | ConvertFrom-Json).version)
+Set-Content -Path (Join-Path $tmp 'engines-version.txt') -Encoding ASCII -NoNewline -Value $drpyVersion
 
 Write-Host '  安装 drpy 依赖（npm ci --omit=dev）…' -ForegroundColor Cyan
 Push-Location $tmp

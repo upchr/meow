@@ -49,7 +49,7 @@ export { hasTvModule, isTvShell }
  *   但以前只有 node 那条进了更新中心 —— TV 的「检查全部」查不到 Python 模块，
  *   用户必须先摸到「设置 → 运行时」里单独点，与「一处看全」的定位不符。
  */
-export type UpdateKind = 'app' | 'module' | 'python' | 'payload' | 'plugins' | 'fpk'
+export type UpdateKind = 'app' | 'module' | 'python' | 'payload' | 'engines' | 'plugins' | 'fpk'
 
 export interface ModuleLatest {
   version: string
@@ -76,6 +76,7 @@ export const checking = reactive<Record<UpdateKind, boolean>>({
   module: false,
   python: false,
   payload: false,
+  engines: false,
   plugins: false,
   fpk: false,
 })
@@ -86,6 +87,7 @@ export const errors = reactive<Record<UpdateKind, string>>({
   module: '',
   python: '',
   payload: '',
+  engines: '',
   plugins: '',
   fpk: '',
 })
@@ -96,6 +98,7 @@ export const lastCheckedAt = reactive<Record<UpdateKind, number>>({
   module: 0,
   python: 0,
   payload: 0,
+  engines: 0,
   plugins: 0,
   fpk: 0,
 })
@@ -134,6 +137,23 @@ export const payloadInstalled = ref(false)
 export const payloadChecked = ref(false)
 /** 本次会话是否真的比对过载荷版本（与 payloadChecked 分开，理由同模块） */
 export const payloadUpdateChecked = ref(false)
+
+/* ── TV 可下载 drpy 引擎载荷（红果短剧 + B 站），与弹幕载荷分开升版本 ── */
+export const enginesLatest = ref<{
+  version: string
+  size: number
+  sha256: string
+  url: string
+} | null>(null)
+export const enginesCurrent = ref('')
+/** 当前有可用引擎（随包 APK 或下载载荷）；为 false 时不检查远端版本 */
+export const enginesInstalled = ref(false)
+export const enginesChecked = ref(false)
+export const enginesUpdateChecked = ref(false)
+/** 上一版版本号（可回滚时非空） */
+export const enginesPrevious = ref('')
+/** 老壳没有 payloadStateFor 桥方法时整块不显示 */
+export const enginesSupported = ref(false)
 
 export const pluginUpdates = ref<PluginLatest[]>([])
 /** 是否已配置插件源（用于 UI 区分“没源”和“没更新”） */
@@ -196,6 +216,7 @@ function saveResults(kind: UpdateKind): void {
     if (kind === 'module') raw.module = moduleLatest.value
     else if (kind === 'python') raw.python = pythonLatest.value
     else if (kind === 'payload') raw.payload = payloadLatest.value
+    else if (kind === 'engines') raw.engines = enginesLatest.value
     else if (kind === 'plugins') raw.plugins = pluginUpdates.value
     else if (kind === 'fpk') raw.fpk = fpkLatest.value
     localStorage.setItem(RESULT_KEY, JSON.stringify(raw))
@@ -230,6 +251,10 @@ function initResults(): void {
     if (fresh('payload')) {
       payloadLatest.value = (raw.payload as NonNullable<typeof payloadLatest.value>) || null
       payloadUpdateChecked.value = true
+    }
+    if (fresh('engines')) {
+      enginesLatest.value = (raw.engines as NonNullable<typeof enginesLatest.value>) || null
+      enginesUpdateChecked.value = true
     }
     if (fresh('plugins')) {
       pluginUpdates.value = Array.isArray(raw.plugins) ? (raw.plugins as PluginLatest[]) : []
@@ -279,12 +304,15 @@ export function autoCheckDue(kind: UpdateKind, maxAgeMs = DAY): boolean {
       ? p.autoCheckApp
       : kind === 'module' || kind === 'python' || kind === 'payload'
         ? p.autoCheckModule
-        : kind === 'plugins'
-          ? p.autoCheckPlugins
-          : p.autoCheckFpk
+        : kind === 'engines'
+          ? p.autoCheckModule
+          : kind === 'plugins'
+            ? p.autoCheckPlugins
+            : p.autoCheckFpk
   if (!enabled) return false
   // 平台不支持时不算“到期”，否则每次启动都白跑一次（且永远不会 mark）
   if ((kind === 'module' || kind === 'python' || kind === 'payload') && !hasTvModule()) return false
+  if (kind === 'engines' && !hasTvModule()) return false
   if (kind === 'plugins' && !isDesktop()) return false
   if (kind === 'fpk' && (isDesktop() || isTvShell())) return false
   return Date.now() - (lastCheckedAt[kind] || 0) >= maxAgeMs
@@ -328,6 +356,7 @@ export async function bridgeManifestCheck(
   src: string,
   token: string,
   cands: string[],
+  extraArgs: unknown[] = [],
 ): Promise<Record<string, unknown>> {
   const parse = (s: unknown): Record<string, unknown> => {
     try {
@@ -339,7 +368,7 @@ export async function bridgeManifestCheck(
   const single = (): Record<string, unknown> => {
     let out: Record<string, unknown> = { ok: false }
     for (const c of cands) {
-      out = parse(b[methods.pipe](c, token, ''))
+      out = parse(b[methods.pipe](c, token, '', ...extraArgs))
       if (out.ok !== false) break
     }
     return out
@@ -353,7 +382,7 @@ export async function bridgeManifestCheck(
         //   给 150 秒（下载用的默认值）等于网络全挂时干等两分半，
         //   用户看到的就是「检查更新卡住」。
         const text = await fetchTextViaNativeJob('manifest-any', cands.join('|'), token, 25_000)
-        const one = parse(b[methods.fromText](text))
+        const one = parse(b[methods.fromText](text, ...extraArgs))
         if (one.ok !== false) return one
         return one
       } catch (e) {
@@ -364,7 +393,7 @@ export async function bridgeManifestCheck(
     }
     // ② 老壳：同步 pipe（原生内部并发），再退回逐条
     if (typeof b[methods.pipe] === 'function' && cands.length > 1) {
-      const one = parse(b[methods.pipe](src, token, cands.join('|')))
+      const one = parse(b[methods.pipe](src, token, cands.join('|'), ...extraArgs))
       if (one.ok !== false) return one
     }
   }
@@ -695,6 +724,99 @@ export async function checkPayload(silent = false): Promise<boolean> {
   }
 }
 
+/**
+ * 读 TV 可下载 drpy 引擎载荷（红果短剧 / B 站）的状态。
+ *
+ * <p>与弹幕载荷不同：即使没下载过载荷，APK 里也自带随包引擎，所以
+ * `installed=true` 且 `version` 是随包/下载中实际生效的版本；老壳没有
+ * `payloadStateFor` 桥方法时整块保持隐藏。
+ */
+export function refreshEnginesState(): void {
+  const b = tvBridge()
+  if (!b || typeof b.payloadStateFor !== 'function') return
+  try {
+    enginesSupported.value = true
+    const st = JSON.parse(String(b.payloadStateFor('drpy-engines') || '{}')) as Record<
+      string,
+      unknown
+    >
+    enginesChecked.value = true
+    enginesInstalled.value = !!st.installed
+    enginesCurrent.value = String(st.version || '')
+    enginesPrevious.value = st.rollbackAvailable ? String(st.previous || '') : ''
+    if (!st.installed) {
+      enginesLatest.value = null
+      enginesUpdateChecked.value = false
+    }
+  } catch {
+    /* 桥坏了当没有 */
+  }
+}
+
+/** 检查红果/B 站引擎载荷是否有新版本（有下载版比下载版，没有则比随包版）。 */
+export async function checkEngines(silent = false): Promise<boolean> {
+  if (!hasTvModule() || checking.engines) return false
+  const b = tvBridge()
+  if (!b || typeof b.payloadCheckCandidatesFor !== 'function') return false
+  checking.engines = true
+  errors.engines = ''
+  enginesUpdateChecked.value = false
+  try {
+    refreshEnginesState()
+    if (!enginesInstalled.value) {
+      enginesLatest.value = null
+      return false
+    }
+    const src = (await getUpdateSource()) || ''
+    const tok = getUpdateToken()
+    const cands = downloadCandidates(src)
+    const METHODS = {
+      pipe: 'payloadCheckCandidatesFor',
+      fromText: 'payloadCheckFromTextFor',
+    }
+    let chk: Record<string, unknown> = await bridgeManifestCheck(
+      b,
+      METHODS,
+      src,
+      tok,
+      cands,
+      ['drpy-engines'],
+    )
+    const backup = getBackupUpdateSource()
+    if (chk.ok === false && backup && backup !== src) {
+      chk = await bridgeManifestCheck(
+        b,
+        METHODS,
+        backup,
+        tok,
+        downloadCandidates(backup),
+        ['drpy-engines'],
+      )
+    }
+    if (chk.ok === false) throw new Error(String(chk.error || '检查失败'))
+    const latest = String(chk.version || '')
+    if (!latest) throw new Error('清单里没有红果/B站引擎版本')
+    const has = isNewer(latest, enginesCurrent.value)
+    enginesLatest.value = has
+      ? {
+          version: latest,
+          size: Number(chk.size) || 0,
+          sha256: String(chk.sha256 || ''),
+          url: String(chk.url || ''),
+        }
+      : null
+    enginesUpdateChecked.value = true
+    mark('engines')
+    return has
+  } catch (e) {
+    setError('engines', e, silent)
+    enginesLatest.value = null
+    return false
+  } finally {
+    checking.engines = false
+  }
+}
+
 export async function checkPlugins(silent = false): Promise<boolean> {
   if (!isDesktop() || checking.plugins) return false
   checking.plugins = true
@@ -833,6 +955,7 @@ export async function runBackgroundChecks(): Promise<void> {
   if (autoCheckDue('module')) jobs.push(checkModule(true))
   if (autoCheckDue('python')) jobs.push(checkPython(true))
   if (autoCheckDue('payload')) jobs.push(checkPayload(true))
+  if (autoCheckDue('engines')) jobs.push(checkEngines(true))
   if (autoCheckDue('plugins')) jobs.push(checkPlugins(true))
   if (autoCheckDue('fpk')) jobs.push(checkFpk(true))
   await Promise.allSettled(jobs)
@@ -844,6 +967,7 @@ export async function checkAll(): Promise<void> {
     checkModule(false),
     checkPython(false),
     checkPayload(false),
+    checkEngines(false),
     checkPlugins(false),
     checkFpk(false),
   ])
@@ -856,7 +980,9 @@ export function autoCheckEnabled(kind: UpdateKind): boolean {
     ? p.autoCheckApp
     : kind === 'module' || kind === 'python' || kind === 'payload'
       ? p.autoCheckModule
-      : kind === 'plugins'
-        ? p.autoCheckPlugins
-        : p.autoCheckFpk
+      : kind === 'engines'
+        ? p.autoCheckModule
+        : kind === 'plugins'
+          ? p.autoCheckPlugins
+          : p.autoCheckFpk
 }

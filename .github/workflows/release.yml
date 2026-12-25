@@ -206,14 +206,15 @@ jobs:
           asset_prefix() {
             case "$1" in
               danmu) echo danmu-api ;;
+              drpy-engines) echo drpyengines ;;
               *)     echo "$1" ;;
             esac
           }
-          for id in danmu drpy ffmpeg pyrt; do
+          for id in danmu drpy drpy-engines ffmpeg pyrt; do
             case ",$PCS," in *",$id,"*) continue ;; esac
             p="$(asset_prefix "$id")"
             p2=$(printf '%s' "$p" | tr '-' '_')
-            if [ -n "$ASSETS" ] && printf '%s\n' "$ASSETS" | grep -qE "^(MeowTV_04_win_${p2}_|04-win-${p}-|${p}-)"; then continue; fi
+            if [ -n "$ASSETS" ] && printf '%s\n' "$ASSETS" | grep -qE "^(MeowTV_02_${p2}_|MeowTV_04_win_${p2}_|04-win-${p}-|${p}-)"; then continue; fi
             echo "::notice::${id} 在 ${PREV:-上一版} 里没有资产，本次强制构建"
             PCS="${PCS:+$PCS,}$id"
           done

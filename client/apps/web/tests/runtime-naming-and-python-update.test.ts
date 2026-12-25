@@ -69,7 +69,7 @@ describe('更新中心：Python 运行时也进「检查全部」', () => {
     expect(center).toContain('data-update-row="python"')
     expect(center).toContain('>Python 运行时</span>')
     expect(center).toContain('>Node 运行时</span>')
-    expect(center).toContain("'壳 / Node·Python 运行时 / 弹幕组件'")
+    expect(center).toContain("'壳 / Node·Python 运行时 / 弹幕·脚本引擎'")
     expect(center).toContain('checkPython(false)')
     // 面板状态读不到就整行不显示（老壳没有 pyModule 桥）
     expect(center).toContain("meowTv?.pyModuleState === 'function'")

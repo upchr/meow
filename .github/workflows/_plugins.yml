@@ -97,7 +97,7 @@ jobs:
           #   会出现"改了裁剪清单却复用旧 zip"——和上面 manifests 那次同款事故。
           # ★ pyrt（2026-11-26 补）：产物是「pyrt.py + vendor/ 里 pip 装好的依赖」，
           #   这两个输入都不在旧键里 → 改了 pyrt.py / requirements.txt 会复用旧 zip。
-          key: plugins-${{ runner.os }}-${{ steps.slug.outputs.week }}-${{ steps.slug.outputs.v }}-${{ hashFiles('client/package.json', 'deploy/units.json', 'deploy/payloads/**', 'server/build-plugin.ps1', 'server/build-plugin-danmu.ps1', 'server/build-plugin-drpy.ps1', 'server/build-plugin-ffmpeg.ps1', 'server/build-plugin-pyrt.ps1', 'server/pyrt/**', 'server/plugin-manifests/**', 'server/host/src/**', 'server/host/guard-libs/**', 'server/tools/guard/**', 'server/drpy/**') }}
+          key: plugins-${{ runner.os }}-${{ steps.slug.outputs.week }}-${{ steps.slug.outputs.v }}-${{ hashFiles('client/package.json', 'deploy/units.json', 'deploy/payloads/**', 'server/build-plugin.ps1', 'server/build-plugin-danmu.ps1', 'server/build-plugin-drpy.ps1', 'server/build-payload-drpy-engines.ps1', 'server/build-release.ps1', 'server/build-plugin-ffmpeg.ps1', 'server/build-plugin-pyrt.ps1', 'server/pyrt/**', 'server/plugin-manifests/**', 'server/host/src/**', 'server/host/guard-libs/**', 'server/tools/guard/**', 'server/drpy/**') }}
 
       # ── 静态载荷缓存（2026-11-13 新增）────────────────────────────────
       # 有两类"与代码无关、却每版都重新下载/重建"的东西，实测占本 job 一半：
@@ -215,6 +215,12 @@ jobs:
               MeowTV_*) continue ;;
               # 缓存里可能是上一版的 Meow_04_win_*（没有 TV），归一成 MeowTV_
               Meow_04_win_*) mv "$f" "$OUT/MeowTV_${b#Meow_}"; continue ;;
+              # TV 可下载引擎载荷归 02_tv 组（与 tv-node/tv-python 一致），
+              # 不能被通用规则改成 MeowTV_04_win_*（那是 PC 插件组）
+              drpyengines-*.zip)
+                ver="${b#drpyengines-}"; ver="${ver%.zip}"
+                mv "$f" "$OUT/MeowTV_02_drpyengines_${ver}.zip"
+                continue ;;
             esac
             # <id>-<ver>.zip → MeowTV_04_win_<id 下划线>_<ver>.zip
             ver="${b##*-}"; ver="${ver%.zip}"
@@ -263,7 +269,7 @@ jobs:
           ONLY='${{ inputs.plugins_only }}'
           ok=1
           if [ -z "$ONLY" ]; then
-            for pat in 'MeowTV_04_win_apiserver_*.zip' 'MeowTV_04_win_drpy_*.zip' 'MeowTV_04_win_ffmpeg_*.zip' 'MeowTV_04_win_node_*.zip'; do
+            for pat in 'MeowTV_04_win_apiserver_*.zip' 'MeowTV_04_win_drpy_*.zip' 'MeowTV_04_win_ffmpeg_*.zip' 'MeowTV_04_win_node_*.zip' 'MeowTV_02_drpyengines_*.zip'; do
               if ! compgen -G "$OUT/$pat" >/dev/null 2>&1; then
                 echo "::warning::产物不全：缺 $pat"; ok=0
               fi

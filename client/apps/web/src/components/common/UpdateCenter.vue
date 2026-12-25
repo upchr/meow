@@ -49,6 +49,13 @@ import {
   payloadLatest,
   payloadUpdateChecked,
   checkPayload,
+  enginesChecked,
+  enginesCurrent,
+  enginesInstalled,
+  enginesLatest,
+  enginesSupported,
+  enginesUpdateChecked,
+  checkEngines,
   moduleCurrent,
   moduleInstalled,
   moduleLatest,
@@ -90,6 +97,15 @@ const payloadLabel = computed(() => {
   if (!payloadInstalled.value) return '未安装'
   if (payloadLatest.value) return `发现 v${payloadLatest.value.version}`
   if (!payloadUpdateChecked.value) return '未检查'
+  return '已是最新'
+})
+const enginesLabel = computed(() => {
+  if (checking.engines) return '检查中…'
+  if (!moduleInstalled.value) return '需先装 Node 运行时'
+  if (!enginesChecked.value) return '未检查'
+  if (!enginesInstalled.value) return '未检测到'
+  if (enginesLatest.value) return `发现 v${enginesLatest.value.version}`
+  if (!enginesUpdateChecked.value) return '未检查'
   return '已是最新'
 })
 
@@ -155,7 +171,7 @@ const scopeLabel = computed(() =>
   updPlatform.value === 'ios'
     ? 'iOS 侧载版'
     : tvModule
-      ? '壳 / Node·Python 运行时 / 弹幕组件'
+      ? '壳 / Node·Python 运行时 / 弹幕·脚本引擎'
       : desktop
         ? '壳 / 本机插件'
         : capability.value === 'none'
@@ -178,6 +194,7 @@ const lastParts = computed(() => {
   }
   if (tvModule && moduleUpdateChecked.value) parts.push(`Node 运行时 ${lastText('module')}`)
   if (tvModule && pythonUpdateChecked.value) parts.push(`Python 运行时 ${lastText('python')}`)
+  if (tvModule && enginesUpdateChecked.value) parts.push(`脚本引擎 ${lastText('engines')}`)
   if (desktop && pluginChecked.value) parts.push(`插件 ${lastText('plugins')}`)
   if (!desktop && !tv && fpkVisible.value && fpkChecked.value) {
     parts.push(`fpk ${lastText('fpk')}`)
@@ -197,7 +214,7 @@ function fmtSize(n: number): string {
   return `${v < 10 && i > 0 ? v.toFixed(1) : Math.round(v)} ${units[i]}`
 }
 
-function lastText(kind: 'app' | 'module' | 'python' | 'plugins' | 'fpk'): string {
+function lastText(kind: 'app' | 'module' | 'python' | 'engines' | 'plugins' | 'fpk'): string {
   const t = lastCheckedAt[kind]
   if (!t) return '未检查'
   const mins = Math.max(0, Math.round((Date.now() - t) / 60000))
@@ -231,6 +248,8 @@ async function refreshAll(): Promise<void> {
       checkAppNow(),
       checkModule(false),
       checkPython(false),
+      checkPayload(false),
+      checkEngines(false),
       checkPlugins(false),
       checkFpk(false),
     ])
@@ -444,6 +463,35 @@ onMounted(() => {
         检查
       </button>
       <span v-if="errors.payload" class="text-[10px] text-hot">{{ errors.payload }}</span>
+    </div>
+
+    <!-- TV 脚本引擎载荷（红果短剧 / B 站）：随包兜底，可单独下载更新 -->
+    <div
+      v-if="tvModule && enginesSupported"
+      class="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2"
+      data-update-row="engines"
+    >
+      <span class="w-24 shrink-0 text-[11px] text-ink-2">脚本引擎</span>
+      <span class="font-mono text-[11px] text-ink-3">{{ enginesCurrent || '—' }}</span>
+      <span class="text-[11px] text-ink-3">{{ enginesLabel }}</span>
+      <span v-if="enginesLatest" class="text-[11px] text-ink-3">{{ fmtSize(enginesLatest.size) }}</span>
+      <span class="flex-1" />
+      <button
+        v-if="enginesLatest"
+        class="rounded-md bg-accent px-2.5 py-1 text-[11px] text-on-accent"
+        @click="scrollTo('[data-drpy-engines]')"
+      >
+        去更新
+      </button>
+      <button
+        v-else-if="!enginesUpdateChecked || errors.engines"
+        class="rounded-md bg-card px-2.5 py-1 text-[11px] hover:bg-card-hover disabled:opacity-40"
+        :disabled="checking.engines"
+        @click="checkEngines(false)"
+      >
+        检查
+      </button>
+      <span v-if="errors.engines" class="text-[10px] text-hot">{{ errors.engines }}</span>
     </div>
 
     <!-- PC 插件 -->

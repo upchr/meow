@@ -164,6 +164,38 @@ function Get-ManifestVersion([string]$Id) {
     return '0.0.0'
 }
 
+# 只打 zip、不要求 manifest.json（TV 下载载荷用）：产物名与构建 id 可以不同，
+# 避免 drpy-engines 的 zip 被 drpy 契约的 artifact 通配符误命中。
+function Add-PayloadZip {
+    param(
+        [string]$Id,
+        [string]$AssetBase,
+        [string]$Dir,
+        [string]$Version
+    )
+    if (-not (Test-Path $Dir)) {
+        Write-Host "  跳过 $Id（目录不存在）" -ForegroundColor DarkYellow
+        return
+    }
+    if (-not (Get-ChildItem $Dir -Force | Select-Object -First 1)) {
+        Write-Host "  跳过 $Id（目录为空）" -ForegroundColor DarkYellow
+        return
+    }
+    $zipName = "$AssetBase-$Version.zip"
+    $zipPath = Join-Path (Resolve-Path $OutDir).Path $zipName
+    Write-Host "  打包 $Id ..." -ForegroundColor Yellow
+    Push-Location $Dir
+    try {
+        & "$env:SystemRoot\System32\tar.exe" -a -cf $zipPath *
+        if ($LASTEXITCODE -ne 0) { throw "tar 打包 $Id 失败" }
+    } finally {
+        Pop-Location
+    }
+    $size = (Get-Item $zipPath).Length
+    $sha = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+    Write-Host "    $zipName  $([math]::Round($size / 1KB, 1))KB  sha256=$($sha.Substring(0,12))…" -ForegroundColor Green
+}
+
 Add-Plugin -Id 'apiserver' `
     -Dir (Join-Path $pluginsRoot 'apiserver') `
     -Version (Get-ManifestVersion 'apiserver') `
@@ -184,6 +216,18 @@ Add-Plugin -Id 'drpy' `
     -DisplayName 'drpy 脚本运行时' `
     -Desc '执行 .js（drpy）源，需要 node 运行时' `
     -Requires @('node')
+
+# TV 可下载的 drpy 引擎载荷（红果短剧 + B 站 + sync-http）。版本跟 drpy manifest
+# 走；文件名用 drpyengines- 前缀，避免被 deploy/payloads/drpy.json 的 artifact 通配符
+# 当成完整 drpy 插件包校验。
+$drpyEnginesVersion = '0.0.0'
+$drpyManifestPath = Join-Path $root 'plugin-manifests\drpy.manifest.json'
+if (Test-Path $drpyManifestPath) {
+    $drpyEnginesVersion = [string](([IO.File]::ReadAllText($drpyManifestPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).version)
+}
+Add-PayloadZip -Id 'drpy-engines' -AssetBase 'drpyengines' `
+    -Dir (Join-Path $pluginsRoot 'drpy-engines') `
+    -Version $drpyEnginesVersion
 
 # pyrt：把 .py 源接到 Python 里跑。协议与 drpy 同形（POST /{site}/{action} +
 # X-DRPY-Api），宿主 callScriptRuntime 一行都不用改。

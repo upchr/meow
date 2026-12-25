@@ -621,6 +621,22 @@ if ($scope -contains 'plugins') {
         $packages['danmu-payload'] = $pe
         Write-Host "  danmu-payload <- $($dmAsset.name)（TV 弹幕载荷）" -ForegroundColor Green
     }
+
+    # ── TV 脚本引擎载荷（红果短剧 + B 站）──────────────────────────────
+    # 与 drpy 插件同一次构建，但单独打包成 drpyengines-<ver>.zip：只含引擎
+    # 与共享 sync-http，TV 端按 drpy-engines 条目下载后覆盖叠加到 node-drpy，
+    # 版本跟 drpy.manifest.json 走，APK 仍自带完整 drpy 作兜底。
+    $engAsset = Find-Asset 'MeowTV_02_drpyengines_*.zip'
+    if (-not $engAsset) { $engAsset = Find-Asset 'drpyengines-*.zip' }
+    if ($engAsset) {
+        $pver = if ($engAsset.name -match 'drpyengines[-_](\d+\.\d+\.\d+)\.zip$') { $Matches[1] } else { '' }
+        if (-not $pver) { throw "无法从 $($engAsset.name) 解析版本号" }
+        $ee = New-Entry $engAsset $pver @('android') '脚本引擎组件' -Notes "猫窝脚本引擎组件 $pver"
+        $ee.hidden = $false
+        $ee.display_name = '脚本引擎（红果/B站）'
+        $packages['drpy-engines'] = $ee
+        Write-Host "  drpy-engines <- $($engAsset.name)（TV 脚本引擎载荷）" -ForegroundColor Green
+    }
 }
 
 # 模块属于 TV 链（跟 _tv_plugins 同进同退），所以判据用 meow-tv 而不是 plugins ——

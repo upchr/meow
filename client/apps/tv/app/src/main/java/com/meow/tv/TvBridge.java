@@ -1575,8 +1575,31 @@ public class TvBridge {
                 return "{\"ok\":false,\"error\":\"清单内容不完整\"}";
             }
             moduleCatalogJson = text;
+            return pickPayloadFromText(text, com.meow.tv.runtime.RuntimePayloadHost.PKG_ID);
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
+        }
+    }
+
+    /** 用清单原文产出指定载荷的 pick 结果（多载荷泛化版，见 payloadCheckFromText）。 */
+    @JavascriptInterface
+    public String payloadCheckFromTextFor(String text, String id) {
+        try {
+            if (text == null || !text.contains("\"packages\"")) {
+                return "{\"ok\":false,\"error\":\"清单内容不完整\"}";
+            }
+            moduleCatalogJson = text;
+            return pickPayloadFromText(text, payloadId(id));
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
+        }
+    }
+
+    private String pickPayloadFromText(String text, String pid) {
+        try {
             org.json.JSONObject pick =
-                    com.meow.tv.runtime.RuntimePayloadHost.pick(text);
+                    com.meow.tv.runtime.RuntimePayloadHost.pick(text, pid);
+            payloadVersions.put(pid, pick.optString("version", ""));
             org.json.JSONObject out = new org.json.JSONObject(pick.toString());
             out.put("ok", true);
             out.put("source", "netjob");
@@ -1888,45 +1911,91 @@ public class TvBridge {
     }
 
 
-    // ------------------------------------------------------------ 弹幕载荷（danmu_api）
+    // ------------------------------------------------------------ 可下载载荷（danmu_api / drpy-engines）
     //
     // 与运行时模块分开装：模块是通用 node 运行时（~50MB，按 ABI），载荷是可替换的
-    // 业务代码（~10MB，与 PC 的 danmu-api 插件同一个 zip）。换弹幕逻辑不用重装模块，
-    // 壳的 APK 也不必再内嵌这 10MB（下个版本从 assets 删掉，NodeService 仍保留兜底）。
-    //
-    // 清单条目：id=danmu-payload、platform=["android"]，版本与 danmu-api 一致。
+    // 业务代码（弹幕 ~10MB、红果/B 站引擎 ~百 KB）。换弹幕或引擎不用重装模块，
+    // 壳的 APK 也不必为 JS 修复重发。清单条目 platform=["android"]、带 url/sha256。
 
-    /** 上一次 payloadCheck 选中的版本（下载/应用时复用，不让页面传版本号）。 */
-    private volatile String payloadVersion = "";
+    /** 上一次每类 payloadCheck 选中的版本；下载/应用时复用，不让页面传版本号。 */
+    private final java.util.Map<String, String> payloadVersions =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** 载荷状态：{"installed":bool,"version":"1.0.0","dir":"..."}。 */
+    private static String payloadId(String id) {
+        if (id == null || id.trim().isEmpty()) {
+            return com.meow.tv.runtime.RuntimePayloadHost.PKG_ID;
+        }
+        return id.trim();
+    }
+
+    /** 载荷状态（默认弹幕载荷，兼容旧页面）。 */
     @JavascriptInterface
     public String payloadState() {
+        return payloadStateFor(com.meow.tv.runtime.RuntimePayloadHost.PKG_ID);
+    }
+
+    /**
+     * 指定载荷的状态：{"id","installed","version","dir","previous","rollbackAvailable"}。
+     *
+     * <p>drpy-engines 额外给 bundled/payloadInstalled/source：APK 自带的引擎也算
+     * 「已安装」，界面要拿它的版本和清单比较，不能因为还没下载过载荷就跳过检查。
+     */
+    @JavascriptInterface
+    public String payloadStateFor(String id) {
         try {
+            String pid = payloadId(id);
             android.content.Context ctx = activity.getApplicationContext();
-            java.io.File dir = com.meow.tv.runtime.RuntimePayloadHost.currentDir(ctx);
+            java.io.File dir = com.meow.tv.runtime.RuntimePayloadHost.currentDir(ctx, pid);
             org.json.JSONObject o = new org.json.JSONObject();
+            o.put("id", pid);
             o.put("installed", dir != null);
             o.put("version", dir == null ? "" : dir.getName());
             o.put("dir", dir == null ? "" : dir.getAbsolutePath());
+            String prev = com.meow.tv.runtime.RuntimePayloadHost.previousVersion(ctx, pid);
+            o.put("previous", prev);
+            o.put("rollbackAvailable", !prev.isEmpty());
+            if (com.meow.tv.runtime.RuntimePayloadHost.ENGINES_ID.equals(pid)) {
+                org.json.JSONObject st =
+                        com.meow.tv.runtime.RuntimeModuleState.read(ctx);
+                String bundled = com.meow.tv.runtime.RuntimePayloadHost.bundledEnginesVersion(ctx);
+                if (bundled.isEmpty()) bundled = st.optString("drpyEnginesBundledVersion", "");
+                String installedVer = dir == null ? "" : dir.getName();
+                String active = !installedVer.isEmpty()
+                        ? installedVer
+                        : (bundled.isEmpty() ? st.optString("drpyEnginesVersion", "") : bundled);
+                o.put("bundled", bundled);
+                o.put("payloadInstalled", dir != null);
+                o.put("version", active);
+                // 随包引擎也算可用：界面据此允许「检查更新/下载安装」
+                o.put("installed", !active.isEmpty());
+                o.put("source", dir != null ? "payload" : "apk");
+            }
             return o.toString();
         } catch (Throwable t) {
-            return "{\"installed\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
+            return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
         }
     }
 
     @JavascriptInterface
     public String payloadCheck() { return payloadCheckCandidates("", "", ""); }
 
+    /** 拉清单并挑出弹幕载荷条目（不下载）；兼容旧页面。 */
+    @JavascriptInterface
+    public String payloadCheckCandidates(String source, String token, String urlsPipe) {
+        return payloadCheckCandidatesFor(
+                source, token, urlsPipe, com.meow.tv.runtime.RuntimePayloadHost.PKG_ID);
+    }
+
     /**
-     * 拉清单并挑出载荷条目（不下载）。
+     * 拉清单并挑出指定载荷条目（不下载）。
      *
      * <p>复用 moduleCheckCandidates 的清单（同一个 packages.json），避免"检查模块"
      * 和"检查载荷"各拉一次。
      */
     @JavascriptInterface
-    public String payloadCheckCandidates(String source, String token, String urlsPipe) {
+    public String payloadCheckCandidatesFor(String source, String token, String urlsPipe, String id) {
         try {
+            String pid = payloadId(id);
             // ★ 每次都重新拉清单，不复用 moduleCatalogJson。
             //   实测（2026-11-13 .77）：先点过「检查更新」把旧清单缓存下来，
             //   之后清单新增了 danmu-payload，载荷检查仍读到旧副本 → 永远报
@@ -1936,8 +2005,9 @@ public class TvBridge {
                     token == null ? "" : token,
                     urlsPipe == null ? "" : urlsPipe);
             if (chk.contains("\"ok\":false")) return chk;
-            org.json.JSONObject pick = com.meow.tv.runtime.RuntimePayloadHost.pick(moduleCatalogJson);
-            payloadVersion = pick.optString("version", "");
+            org.json.JSONObject pick =
+                    com.meow.tv.runtime.RuntimePayloadHost.pick(moduleCatalogJson, pid);
+            payloadVersions.put(pid, pick.optString("version", ""));
             org.json.JSONObject out = new org.json.JSONObject(pick.toString());
             out.put("ok", true);
             return out.toString();
@@ -1954,53 +2024,65 @@ public class TvBridge {
     @JavascriptInterface
     public String payloadDownloadCandidates(String source, String token, String urlsPipe) {
         try {
-            /*
-             * ★ 清单检查**不能**吃 urlsPipe：那是给 zip 用的候选列表（下载地址），
-             *   拿它当清单候选会让 fetchManifestAny 去"下载一个 zip 当 manifest"，
-             *   内容里没有 "packages" → 检查必失败（2026-11-13 .77 端到端实测踩到：
-             *   页面永远报"拉清单失败"，zip 只被取到一次就再也没动静）。
-             *
-             * 清单缓存能复用就复用（2026-12-09）：
-             * 页面的「下载并安装」现在先走异步检查（netJob + payloadCheckFromText，
-             * 后者会把原文写进 moduleCatalogJson），紧接着才调这里。原来这里
-             * **无条件**再同步拉一次清单 —— 网络跑在 WebView 的 JS 线程上，等于
-             * 把刚修掉的"点按钮整页冻住"又从后门放回来。
-             * 缓存为空（老页面/直接调用）才退回同步拉取。
-             */
+            String pid = com.meow.tv.runtime.RuntimePayloadHost.PKG_ID;
+            // 缓存为空（老页面/直接调用）才退回同步拉取；页面预先走 netJob 写好了缓存。
             if (moduleCatalogJson == null
                     || moduleCatalogJson.isEmpty()
                     || !moduleCatalogJson.contains("\"packages\"")) {
-                String chk = payloadCheckCandidates(source, token, "");
+                String chk = payloadCheckCandidatesFor(source, token, "", pid);
                 if (chk.contains("\"ok\":false")) return chk;
             }
-            org.json.JSONObject pick = com.meow.tv.runtime.RuntimePayloadHost.pick(moduleCatalogJson);
-            String url = pick.optString("url", "");
-            String sha = pick.optString("sha256", "");
-            String ver = pick.optString("version", "");
-            String tk = token == null ? "" : token;
-            if (url.isEmpty() || sha.isEmpty()) {
-                return "{\"ok\":false,\"error\":\"清单缺 url/sha256\"}";
-            }
-            String real = moduleAssetUrl(url, tk);
-            String pipe = urlsPipe == null ? "" : urlsPipe.trim();
-            StringBuilder use = new StringBuilder();
-            if (!pipe.isEmpty() && tk.trim().isEmpty()) {
-                for (String raw : pipe.split("\\|")) {
-                    String c = raw == null ? "" : raw.trim();
-                    if (c.isEmpty()) continue;
-                    if (!c.startsWith("http://") && !c.startsWith("https://")) continue;
-                    if (!c.contains(real)) continue;
-                    if (use.length() > 0) use.append('|');
-                    use.append(c);
-                }
-            }
-            String urls = use.length() > 0 ? use.toString() : real;
-            String r = AppUpdater.start(activity, urls, sha, tk, "danmu-payload-" + ver + ".zip");
-            android.util.Log.i("MeowTv", "payloadDownload ver=" + ver + " -> " + r);
-            return r;
+            return downloadPayloadPicked(source, token, urlsPipe, pid);
         } catch (Throwable t) {
             return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
         }
+    }
+
+    /** 下载指定载荷 zip（sha256 由 AppUpdater 强制校验，落盘后由 payloadApplyFor 解压）。 */
+    @JavascriptInterface
+    public String payloadDownloadCandidatesFor(String source, String token, String urlsPipe, String id) {
+        try {
+            String pid = payloadId(id);
+            if (moduleCatalogJson == null
+                    || moduleCatalogJson.isEmpty()
+                    || !moduleCatalogJson.contains("\"packages\"")) {
+                String chk = payloadCheckCandidatesFor(source, token, "", pid);
+                if (chk.contains("\"ok\":false")) return chk;
+            }
+            return downloadPayloadPicked(source, token, urlsPipe, pid);
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
+        }
+    }
+
+    private String downloadPayloadPicked(String source, String token, String urlsPipe, String pid) throws Exception {
+        org.json.JSONObject pick =
+                com.meow.tv.runtime.RuntimePayloadHost.pick(moduleCatalogJson, pid);
+        String url = pick.optString("url", "");
+        String sha = pick.optString("sha256", "");
+        String ver = pick.optString("version", "");
+        String tk = token == null ? "" : token;
+        if (url.isEmpty() || sha.isEmpty()) {
+            return "{\"ok\":false,\"error\":\"清单缺 url/sha256\"}";
+        }
+        payloadVersions.put(pid, ver);
+        String real = moduleAssetUrl(url, tk);
+        String pipe = urlsPipe == null ? "" : urlsPipe.trim();
+        StringBuilder use = new StringBuilder();
+        if (!pipe.isEmpty() && tk.trim().isEmpty()) {
+            for (String raw : pipe.split("\\|")) {
+                String c = raw == null ? "" : raw.trim();
+                if (c.isEmpty()) continue;
+                if (!c.startsWith("http://") && !c.startsWith("https://")) continue;
+                if (!c.contains(real)) continue;
+                if (use.length() > 0) use.append('|');
+                use.append(c);
+            }
+        }
+        String urls = use.length() > 0 ? use.toString() : real;
+        String r = AppUpdater.start(activity, urls, sha, tk, pid + "-" + ver + ".zip");
+        android.util.Log.i("MeowTv", "payloadDownload " + pid + " ver=" + ver + " -> " + r);
+        return r;
     }
 
     /**
@@ -2011,6 +2093,22 @@ public class TvBridge {
      */
     @JavascriptInterface
     public String payloadApply() {
+        return applyPayload(com.meow.tv.runtime.RuntimePayloadHost.PKG_ID);
+    }
+
+    /** 把已下载的指定载荷装成当前版本，并重启 :node。 */
+    @JavascriptInterface
+    public String payloadApplyFor(String id) {
+        return applyPayload(payloadId(id));
+    }
+
+    /**
+     * 把已下载的 zip 装成当前载荷版本，并重启 :node。
+     *
+     * <p>只认 AppUpdater 下载缓存里的文件（与"拉起安装器"同一条边界）——
+     * 否则这个桥方法会变成"解压任意路径的 zip"。
+     */
+    private String applyPayload(String pid) {
         try {
             String path = AppUpdater.lastPath;
             if (path == null || path.isEmpty()) {
@@ -2021,24 +2119,49 @@ public class TvBridge {
             if (!f.getCanonicalPath().startsWith(cacheRoot)) {
                 return "{\"ok\":false,\"error\":\"只允许使用下载缓存里的载荷\"}";
             }
-            String ver = payloadVersion == null ? "" : payloadVersion;
+            // 下载缓存是所有载荷共用的：别把刚下好的弹幕包错装成引擎包（反之亦然）。
+            if (!f.getName().startsWith(pid + "-")) {
+                return "{\"ok\":false,\"error\":\"下载缓存里的载荷与所选类型不一致\"}";
+            }
+            String ver = payloadVersions.get(pid);
+            if (ver == null) ver = "";
             if (ver.isEmpty()) {
                 String n = f.getName();
-                if (n.startsWith("danmu-payload-") && n.endsWith(".zip")) {
-                    ver = n.substring("danmu-payload-".length(), n.length() - ".zip".length());
+                String prefix = pid + "-";
+                if (n.startsWith(prefix) && n.endsWith(".zip")) {
+                    ver = n.substring(prefix.length(), n.length() - ".zip".length());
                 }
             }
             if (ver.isEmpty()) {
                 return "{\"ok\":false,\"error\":\"不知道载荷版本（请重新检查更新）\"}";
             }
-            android.util.Log.i("MeowTv", "payloadApply path=" + path + " ver=" + ver);
+            android.util.Log.i("MeowTv", "payloadApply " + pid + " path=" + path + " ver=" + ver);
             String applied = com.meow.tv.runtime.RuntimePayloadHost.apply(
-                    activity.getApplicationContext(), f, ver);
-            android.util.Log.i("MeowTv", "payloadApply ok ver=" + applied);
+                    activity.getApplicationContext(), pid, f, ver);
+            android.util.Log.i("MeowTv", "payloadApply ok " + pid + " ver=" + applied);
+            payloadVersions.put(pid, applied);
             restartNodeService();
             org.json.JSONObject o = new org.json.JSONObject();
             o.put("ok", true);
             o.put("version", applied);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
+        }
+    }
+
+    /** 回滚指定载荷到上一版，并重启 :node（例如新版引擎起不来时）。 */
+    @JavascriptInterface
+    public String payloadRollback(String id) {
+        try {
+            String pid = payloadId(id);
+            String ver = com.meow.tv.runtime.RuntimePayloadHost.rollback(
+                    activity.getApplicationContext(), pid);
+            android.util.Log.i("MeowTv", "payloadRollback " + pid + " -> " + ver);
+            restartNodeService();
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("ok", true);
+            o.put("version", ver);
             return o.toString();
         } catch (Throwable t) {
             return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";

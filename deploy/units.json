@@ -66,6 +66,14 @@
       "why": "drpy/Node 运行时，200+ 个 .js 源依赖它"
     },
     {
+      "id": "drpy-engines",
+      "chain": "plugins",
+      "script": "server/build-payload-drpy-engines.ps1",
+      "required": true,
+      "payload": "drpy-engines",
+      "why": "TV 可下载引擎载荷：红果短剧 + B 站 + sync-http，随 drpy manifest 版本独立更新"
+    },
+    {
       "id": "pyrt",
       "chain": "plugins",
       "script": "server/build-plugin-pyrt.ps1",

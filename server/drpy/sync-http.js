@@ -39,6 +39,56 @@ function makeResponse(payload) {
 }
 
 let cachedTmpDir = ''
+let tmpDirCleaned = false
+
+/**
+ * 启动后首次定位临时目录时，清掉上次进程/崩溃留下的 `meow-sync-*.json`。
+ *
+ * <p>同一进程此刻还没创建任何 worker，所以清理不会抢到在途结果；不同 pid 的文件
+ * 仅在确认进程已不存在或超过 10 分钟时删除，避免误伤并发的另一个实例。
+ */
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  if (pid === process.pid) return true
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return e && e.code === 'EPERM'
+  }
+}
+
+function cleanupStaleSyncFiles(dir) {
+  let names = []
+  try {
+    names = fs.readdirSync(dir)
+  } catch (e) {
+    return
+  }
+  const cutoff = Date.now() - 10 * 60 * 1000
+  for (const name of names) {
+    if (!/^meow-sync-\d+-.*\.json$/.test(name)) continue
+    const full = path.join(dir, name)
+    const m = /^meow-sync-(\d+)-/.exec(name)
+    const pid = m ? Number(m[1]) : 0
+    try {
+      const st = fs.statSync(full)
+      const alive = pid && pid !== process.pid && isPidAlive(pid)
+      if (alive && st.mtimeMs >= cutoff) continue
+      fs.unlinkSync(full)
+    } catch (e) {
+      /* 删不掉/已被别的清理删掉都不影响本次请求 */
+    }
+  }
+}
+
+function unlinkQuiet(file) {
+  try {
+    fs.unlinkSync(file)
+  } catch (e) {
+    /* ignore */
+  }
+}
 
 /**
  * worker 与主线程通过临时文件传结果，目录必须可写。
@@ -68,6 +118,10 @@ function ensureTmpDir() {
       fs.writeFileSync(probe, 'ok')
       fs.unlinkSync(probe)
       cachedTmpDir = dir
+      if (!tmpDirCleaned) {
+        tmpDirCleaned = true
+        cleanupStaleSyncFiles(dir)
+      }
       return dir
     } catch (e) {
       errors.push(dir + ': ' + String((e && e.message) || e))
@@ -108,8 +162,22 @@ function workerFetch(url, init) {
   }
   const waited = Atomics.wait(ctl, 0, 0, timeout + 3000)
   if (waited === 'timed-out') {
+    let terminated = null
     try {
-      w.terminate()
+      terminated = w.terminate()
+    } catch (e) {
+      /* ignore */
+    }
+    // 超时分支原先只 terminate、不删 outFile：每次慢请求都会在工作目录留下一个
+    // meow-sync-*.json，TV 长期运行后把应用私有目录堆满。立即删一次，并等
+    // terminate 完成后再补删（worker 可能在终止前刚好落盘）。
+    unlinkQuiet(outFile)
+    if (terminated && typeof terminated.then === 'function') {
+      terminated.then(() => unlinkQuiet(outFile)).catch(() => {})
+    }
+    try {
+      const timer = setTimeout(() => unlinkQuiet(outFile), 1000)
+      if (timer && typeof timer.unref === 'function') timer.unref()
     } catch (e) {
       /* ignore */
     }
@@ -118,15 +186,14 @@ function workerFetch(url, init) {
   let payload = null
   let readError = ''
   try {
-    payload = JSON.parse(fs.readFileSync(outFile, 'utf8'))
-  } catch (e) {
-    // 读不到 = worker 没写完（常见于临时目录不可写），必须报错，不能伪装成空响应
-    readError = String((e && e.message) || e)
-  }
-  try {
-    fs.unlinkSync(outFile)
-  } catch (e) {
-    /* ignore */
+    try {
+      payload = JSON.parse(fs.readFileSync(outFile, 'utf8'))
+    } catch (e) {
+      // 读不到 = worker 没写完（常见于临时目录不可写），必须报错，不能伪装成空响应
+      readError = String((e && e.message) || e)
+    }
+  } finally {
+    unlinkQuiet(outFile)
   }
   const ctlState = Atomics.load(ctl, 0)
   if (ctlState !== 1) {

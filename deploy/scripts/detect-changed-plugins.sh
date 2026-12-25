@@ -38,6 +38,7 @@ if [ -n "$PREV" ]; then
   #   （1.5.11 的 drpy/pyrt 就是这样）。契约里的 compareExclude 只影响校验、
   #   不改产物，改了也要求升版本属于宁严勿漏，按提示升即可。
   [ -n "$(git diff --name-only "$PREV"..HEAD -- server/drpy server/plugin-manifests/drpy.manifest.json server/build-plugin-drpy.ps1 deploy/payloads/drpy.json deploy/payloads/park.json)" ] && add drpy
+  [ -n "$(git diff --name-only "$PREV"..HEAD -- server/drpy server/plugin-manifests/drpy.manifest.json server/build-payload-drpy-engines.ps1 deploy/payloads/drpy-engines.json)" ] && add drpy-engines
   [ -n "$(git diff --name-only "$PREV"..HEAD -- client/apps/tv/app/src/main/assets/node-payload-danmu.zip server/build-plugin-danmu.ps1 deploy/payloads/danmu.json)" ] && add danmu
   [ -n "$(git diff --name-only "$PREV"..HEAD -- server/build-plugin-ffmpeg.ps1)" ] && add ffmpeg
   [ -n "$(git diff --name-only "$PREV"..HEAD -- server/pyrt server/build-plugin-pyrt.ps1 server/plugin-manifests/pyrt.manifest.json deploy/payloads/pyrt.json)" ] && add pyrt

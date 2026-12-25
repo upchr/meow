@@ -157,6 +157,11 @@ describe('网页频道：各端原生出口接线', () => {
     expect(TV_ACT).toContain('web.canGoBack()')
     expect(TV_ACT).toContain('private void goBackOrFinish()')
     expect(TV_ACT).toContain('web.goBack()')
+    // 长按返回直接回猫窝；短按未到根时提示可长按
+    expect(TV_ACT).toContain('onKeyLongPress')
+    expect(TV_ACT).toContain('finishToMeow()')
+    expect(TV_ACT).toContain('长按返回键返回猫窝主界面')
+    expect(GUIDE).toContain('长按返回键')
     expect(BRIDGE).toContain('getComputedStyle(document.documentElement)')
     expect(BRIDGE).toContain("getPropertyValue('--color-accent')")
   })

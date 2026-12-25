@@ -175,9 +175,15 @@ import {
 // 用户真的进设置页/更新中心了再查一次（内部仍有 24h 节流）。
 import {
   bridgeManifestCheck,
+  checkEngines,
   checkModule,
   checkPayload,
   checkPython,
+  enginesCurrent,
+  enginesInstalled,
+  enginesLatest,
+  enginesPrevious,
+  enginesSupported,
   hasTvModule,
   isTvShell,
   moduleLatest,
@@ -185,6 +191,7 @@ import {
   payloadInstalled,
   payloadLatest,
   pythonLatest,
+  refreshEnginesState,
   refreshPayloadState,
   runBackgroundChecks,
 } from '@/stores/updateCenter'
@@ -5892,6 +5899,11 @@ function onTvAppResume() {
     } catch {
       /* 载荷状态失败不影响模块 */
     }
+    try {
+      if (typeof refreshEngines === 'function') refreshEngines()
+    } catch {
+      /* 脚本引擎载荷状态失败不影响模块 */
+    }
     // 从系统安装器回来后状态已经变成已安装：清掉“下载完成/拉起安装器”的过程文案，
     // 避免界面一边显示“运行中”、一边还留着旧提示让人以为没装完。
     if (modState.value.installed && /^(下载完成|检查清单|下载中)/.test(modMsg.value)) modMsg.value = ''
@@ -6147,7 +6159,14 @@ function refreshPayload() {
     /* 桥坏了当没有 */
   }
 }
-if (tvMode && tvModule) refreshPayload()
+if (tvMode && tvModule) {
+  refreshPayload()
+  refreshEngines()
+}
+
+function refreshEngines() {
+  refreshEnginesState()
+}
 
 /**
  * 下载并安装载荷：检查 → 下载 zip（原生 AppUpdater，sha256 强制）→ 解压落位 → 重启 :node。
@@ -6264,6 +6283,151 @@ async function payloadInstall() {
     payBusy.value = false
     refreshPayload()
     void checkPayload(true)
+  }
+}
+
+// ---------------------------------------------------------------- 脚本引擎载荷（TV：红果短剧 / B 站）
+//
+// 与弹幕载荷同一套机制（packages.json 里 id=drpy-engines、platform=android），
+// 但 APK 自带随包版本兜底：没下载过载荷也能显示版本、检查更新；下载后覆盖叠加到
+// node-drpy，失败自动回退上一版或随包版本。
+const engBusy = ref(false)
+const engMsg = ref('')
+
+function refreshEnginesBridgeFallback() {
+  // 老壳没有 payloadStateFor：enginesSupported 保持 false，整块不显示
+  refreshEnginesState()
+}
+
+async function enginesInstall() {
+  const b = bridge()
+  if (!b || engBusy.value) return
+  if (!modState.value.installed) {
+    engMsg.value = '请先安装 Node 运行时（上面的「下载并安装」），装好后再装脚本引擎'
+    return
+  }
+  engBusy.value = true
+  engMsg.value = '检查清单…'
+  logEvent('info', 'installer', '开始检查/安装脚本引擎载荷')
+  try {
+    const src = (await getUpdateSource()) || ''
+    const tok = getUpdateToken()
+    const METHODS = {
+      pipe: 'payloadCheckCandidatesFor',
+      fromText: 'payloadCheckFromTextFor',
+    }
+    let chk: Record<string, unknown> = await bridgeManifestCheck(
+      b,
+      METHODS,
+      src,
+      tok,
+      downloadCandidates(src),
+      ['drpy-engines'],
+    )
+    const backup = getBackupUpdateSource()
+    if (chk.ok === false && backup && backup !== src) {
+      chk = await bridgeManifestCheck(
+        b,
+        METHODS,
+        backup,
+        tok,
+        downloadCandidates(backup),
+        ['drpy-engines'],
+      )
+    }
+    if (chk.ok === false) {
+      engMsg.value = '检查失败：' + String(chk.error || '未知错误')
+      return
+    }
+    const cur = String(enginesCurrent.value || '')
+    const latest = String(chk.version || '')
+    if (cur && latest && !isNewer(latest, cur)) {
+      engMsg.value = `已是最新（v${cur}）`
+      return
+    }
+    if (!chk.url) {
+      engMsg.value = '检查失败：清单缺下载地址'
+      return
+    }
+    engMsg.value = `下载中（${fmtSize(Number(chk.size) || 0)}）…`
+    const assetCands = chk.url ? downloadCandidateObjects(String(chk.url)) : []
+    setDownloadCandidates(assetCands)
+    const rawStart = String(
+      b.payloadDownloadCandidatesFor(src, tok, candidatePipe(assetCands), 'drpy-engines') || '',
+    )
+    let started: Record<string, unknown> = { ok: true }
+    try {
+      const o = JSON.parse(rawStart) as Record<string, unknown>
+      if (o && typeof o === 'object') started = o
+    } catch {
+      if (!/已开始下载/.test(rawStart)) started = { ok: false, error: rawStart || '下载未启动' }
+    }
+    if (started.ok === false) {
+      engMsg.value = '下载失败：' + String(started.error || '未知错误')
+      return
+    }
+    let settled = false
+    for (let i = 0; i < 120; i++) {
+      await new Promise((r) => setTimeout(r, 700))
+      const st = JSON.parse(b.appUpdateState())
+      noteDownloadState({ state: st.state, used: st.used })
+      if (st.state === 'ready') {
+        engMsg.value = '校验通过，安装中…'
+        const applied = JSON.parse(String(b.payloadApplyFor('drpy-engines') || '{}')) as Record<
+          string,
+          unknown
+        >
+        if (applied.ok === false) throw new Error(String(applied.error || '安装失败'))
+        engMsg.value = '已装好 v' + String(applied.version || '')
+        logEvent('info', 'installer', `脚本引擎载荷已安装 v${String(applied.version || '')}`)
+        settled = true
+        break
+      }
+      if (st.state === 'failed') {
+        console.error('[engines] download failed', JSON.stringify(st))
+        engMsg.value = '下载失败：' + st.message
+        logEvent('error', 'installer', `脚本引擎载荷下载失败：${st.message}`)
+        settled = true
+        break
+      }
+      engMsg.value =
+        st.state === 'verifying'
+          ? '校验中…'
+          : `下载中 ${st.percent}%（${fmtSize(st.received || 0)} / ${fmtSize(st.total || 0)}）`
+    }
+    if (!settled) {
+      engMsg.value = '下载超时（网络太慢或被拦截），可再点一次重试'
+      logEvent('warn', 'installer', '脚本引擎载荷下载超时')
+    }
+  } catch (e) {
+    console.error('[engines] error', e instanceof Error ? e.stack || e.message : String(e))
+    engMsg.value = '安装失败：' + String(e)
+    logEvent('error', 'installer', `脚本引擎载荷安装失败：${String(e)}`)
+  } finally {
+    engBusy.value = false
+    refreshEnginesBridgeFallback()
+    void checkEngines(true)
+  }
+}
+
+async function enginesRollback() {
+  const b = bridge()
+  if (!b || engBusy.value) return
+  engBusy.value = true
+  try {
+    const res = JSON.parse(String(b.payloadRollback('drpy-engines') || '{}')) as Record<
+      string,
+      unknown
+    >
+    if (res.ok === false) throw new Error(String(res.error || '回滚失败'))
+    engMsg.value = '已回滚到 v' + String(res.version || '')
+    logEvent('warn', 'installer', `脚本引擎载荷已回滚到 v${String(res.version || '')}`)
+  } catch (e) {
+    engMsg.value = '回滚失败：' + String(e)
+    logEvent('error', 'installer', `脚本引擎载荷回滚失败：${String(e)}`)
+  } finally {
+    engBusy.value = false
+    refreshEnginesBridgeFallback()
   }
 }
 
@@ -7599,7 +7763,8 @@ const runtimeHasUpdate = computed(
   () =>
     Boolean(modState.value.installed && moduleLatest.value) ||
     Boolean(pyModState.value.installed && pythonLatest.value) ||
-    Boolean(payloadInstalled.value && payloadLatest.value),
+    Boolean(payloadInstalled.value && payloadLatest.value) ||
+    Boolean(enginesInstalled.value && enginesLatest.value),
 )
 
 const navItems = computed(() =>
@@ -9663,6 +9828,44 @@ onBeforeUnmount(() => {
           <span v-if="payMsg" class="text-[11px] text-accent">{{ payMsg }}</span>
           <span v-else-if="!modState.installed" class="text-[11px] text-ink-3">
             先装 Node 运行时，装好后即可安装
+          </span>
+        </div>
+      </div>
+      <!-- 脚本引擎载荷（红果短剧 / B 站）：随包兜底，可单独下载更新/回滚 -->
+      <div v-if="enginesSupported" class="mt-3 border-t border-line pt-3" data-drpy-engines>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span class="text-xs font-medium text-ink-2">脚本引擎（红果 / B 站）</span>
+          <span class="text-[11px] text-ink-3">
+            <template v-if="!modState.installed">需先安装 Node 运行时</template>
+            <template v-else-if="enginesInstalled">v{{ enginesCurrent || '-' }}</template>
+            <template v-else>未检测到</template>
+          </span>
+          <span v-if="enginesLatest" class="text-[11px] text-accent">
+            发现 v{{ enginesLatest.version }}
+          </span>
+        </div>
+        <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
+          红果短剧与 B 站的脚本引擎，随包自带兜底；有新版可单独下载，不用重装 APK，装坏可回滚上一版。
+        </p>
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            class="set-btn set-btn--primary"
+            :disabled="!modState.installed || engBusy"
+            @click="enginesInstall()"
+          >
+            {{ enginesLatest ? '更新' : '检查更新' }}
+          </button>
+          <button
+            v-if="enginesPrevious"
+            class="rounded-md bg-card px-3 py-1.5 text-xs hover:bg-card-hover disabled:opacity-40"
+            :disabled="!modState.installed || engBusy"
+            @click="enginesRollback()"
+          >
+            回滚 v{{ enginesPrevious }}
+          </button>
+          <span v-if="engMsg" class="text-[11px] text-accent">{{ engMsg }}</span>
+          <span v-else-if="!modState.installed" class="text-[11px] text-ink-3">
+            先装 Node 运行时，装好后即可检查更新
           </span>
         </div>
       </div>

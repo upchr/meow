@@ -1,0 +1,53 @@
+{
+  "_comment": [
+    "TV 可下载的 drpy 引擎载荷（红果短剧 + B 站 + 共享 sync-http）。",
+    "和完整 drpy 插件不同：它只覆盖 APK 自带 node-drpy 里的这几个文件，",
+    "通过 packages.json 的 drpy-engines 条目单独更新，不用重发 APK。",
+    "文件集真源仍是 server/drpy；其余非引擎文件在 exclude 里明确排除。"
+  ],
+  "id": "drpy-engines",
+  "source": "server/drpy",
+  "include": [
+    "bili-*.js",
+    "hongguo-cms.js",
+    "hongguo/*",
+    "sync-http*.js"
+  ],
+  "exclude": [
+    "cat-*.js",
+    "hgx-*.js",
+    "hpp-*.js",
+    "host.js",
+    "lib/*",
+    "package-lock.json",
+    "package.json",
+    "park-*.js",
+    "README.md",
+    "server.js",
+    "worker.js",
+    "tests/*",
+    "node_modules/*",
+    "*__pycache__*",
+    ".git/*",
+    "*.log"
+  ],
+  "required": [
+    "bili-engine.js",
+    "bili-host.js",
+    "bili-api.js",
+    "hongguo-cms.js",
+    "hongguo/UPSTREAM.md",
+    "hongguo/server/config/config.json",
+    "hongguo/server/src/service/client.js",
+    "hongguo/server/src/service/stream.js",
+    "sync-http.js",
+    "sync-http-worker.js"
+  ],
+  "artifact": [
+    "drpyengines-*.zip",
+    "MeowTV_02_drpyengines_*.zip"
+  ],
+  "targets": [
+    "tv"
+  ]
+}
