@@ -63,7 +63,7 @@ Not sure which one? See [Quick start · choose a route](https://upchr.github.io/
 For build, source-pack and deployment details, see the [docs site](https://upchr.github.io/meow/).
 
 <details>
-<summary><strong>Development notice &amp; content boundary</strong></summary>
+<summary><strong>Development notice &amp; content boundary</strong> (click to expand)</summary>
 
 > **AI end-to-end development notice**: code, documentation, tests and releases in this project are developed end-to-end with AI assistance, and the author has limited capacity to verify every release. Evaluate upgrade risks yourself; file an issue or roll back to an earlier version if you hit a problem.
 >
@@ -84,7 +84,7 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 7. 🧠 **AI assistant** — search, source health and diagnostics.
 
 <details>
-<summary><strong>Known limitations (read before installing)</strong></summary>
+<summary><strong>Known limitations (read before installing)</strong> (click to expand)</summary>
 
 - **Source freshness**: many playback URLs are bound to client IP and expire within minutes.
 - **Line liveness**: upstream sources often die entirely; manual line switching is required.
@@ -116,7 +116,7 @@ For the complete list (per-client boundaries, cache / danmaku, TV specifics), se
 Meow ships no third-party scraper sources or pirated source packs; apart from a few zero-config public entry points (Douban metadata, Hongguo short dramas and the built-in Bilibili source), site configs, spider jars and tokens are prepared, imported and updated by you. The table lists common ecosystem names, config entry points and upstream references (upstream only means format/protocol origin, not bundled or endorsed content):
 
 <details>
-<summary><strong>Supported source ecosystem &amp; packs</strong> (CatVod/TVBox/Fongmi, drpy / drpy2, Python, Park, HGhubX, HPP, cat media / Cat source, Apple CMS, multi-repo / source service, live sources)</summary>
+<summary><strong>Supported source ecosystem &amp; packs</strong> (CatVod/TVBox/Fongmi, drpy / drpy2, Python, Park, HGhubX, HPP, cat media / Cat source, Apple CMS, multi-repo / source service, live sources) (click to expand)</summary>
 
 **1. No extra runtime**
 

@@ -63,7 +63,7 @@
 更完整的构建、源包和部署说明见[文档站](https://upchr.github.io/meow/)。
 
 <details>
-<summary><strong>开发声明与内容边界</strong></summary>
+<summary><strong>开发声明与内容边界</strong>（点击展开）</summary>
 
 > **AI 全链路开发声明**：代码、文档、测试与发版流程全程由 AI 驱动，作者精力有限无法逐版本人工验证；升级请自行斟酌风险，遇问题可提 issue 或降低版本处理。
 >
@@ -84,7 +84,7 @@
 7. 🧠 **AI 助手** —— 查片、查源、排错。
 
 <details>
-<summary><strong>已知限制（使用前请看）</strong></summary>
+<summary><strong>已知限制（使用前请看）</strong>（点击展开）</summary>
 
 - **源站时效**：不少源的播放地址绑定客户端 IP，几分钟后过期。
 - **线路存活**：上游源经常整条失效，需要手动换线。
@@ -116,7 +116,7 @@
 猫窝不内置第三方爬虫片源或盗版源包；除少量免配置公开入口（豆瓣元数据、红果短剧、哔哩哔哩内置源）外，站点配置、爬虫包与令牌均由用户自行准备、导入和更新。下表列出常见生态叫法、配置入口与上游参考（上游仅表示格式/协议来源，不代表项目内置或背书其内容）：
 
 <details>
-<summary><strong>支持的源生态与源包</strong>（CatVod/TVBox/Fongmi、drpy / drpy2、Python、Park、HGhubX、HPP、猫影视/猫源、苹果CMS、多仓/源服务、直播源）</summary>
+<summary><strong>支持的源生态与源包</strong>（CatVod/TVBox/Fongmi、drpy / drpy2、Python、Park、HGhubX、HPP、猫影视/猫源、苹果CMS、多仓/源服务、直播源）（点击展开）</summary>
 
 **一、无需额外运行时**
 
