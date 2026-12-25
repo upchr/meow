@@ -89,6 +89,8 @@ const libTabLabel = backendIsLocal() ? '本地片库' : '服务器片库'
 
 const loading = ref(true)
 const overview = ref<LibraryOverview | null>(null)
+/** 当前 overview 是按哪个页签的 scope 拉的：从缓存切回不同页签时必须重拉，不能拿另一页签的空结果顶替。 */
+const overviewScope = ref<'' | 'local' | 'pan'>('')
 
 /** 本地片库页签只看非原生网盘；网盘片库页签只看 type=pan。 */
 const visibleTops = computed(() => (overview.value?.tops || []).filter((t) => {
@@ -391,7 +393,11 @@ async function loadRoot() {
   loading.value = true
   error.value = ''
   try {
-    overview.value = await fetchLibrary()
+    // 只拉当前页签对应的片库顶层：网盘页签不探测本地/局域网库，
+    // 本地页签也不会被网盘接口拖住（后端按 scope 并行探测并单库限时）。
+    const scope = tab.value === 'pan' ? 'pan' : 'local'
+    overview.value = await fetchLibrary(scope)
+    overviewScope.value = scope
     if (!visibleLibs.value.length) {
       error.value = tab.value === 'pan'
         ? '还没有配置网盘片库。点右上角「添加网盘」配置一个即可。'
@@ -424,7 +430,9 @@ async function loadRoot() {
 // trail/搜索态带过来，看起来像网盘里打开了一个不存在的目录。经过「我的缓存」时
 // 保留原状态（缓存页返回片库仍停在刚才的目录）。
 watch(tab, (t, prev) => {
-  if (t === 'cache' || prev === 'cache') return
+  if (t === 'cache') return
+  const scope = t === 'pan' ? 'pan' : 'local'
+  if (prev === 'cache' && overviewScope.value === scope) return
   resetSearch()
   trail.value = []
   activeGroup.value = null
@@ -1267,7 +1275,11 @@ function closeAdd() {
 async function onLibSaved() {
   closeAdd()
   try {
-    overview.value = await fetchLibrary()
+    // 只拉当前页签对应的片库顶层：网盘页签不探测本地/局域网库，
+    // 本地页签也不会被网盘接口拖住（后端按 scope 并行探测并单库限时）。
+    const scope = tab.value === 'pan' ? 'pan' : 'local'
+    overview.value = await fetchLibrary(scope)
+    overviewScope.value = scope
     error.value = ''
     for (const t of overview.value.tops || []) {
       void doScrapeDirs(t.id, `root|${t.id}`, t.dirs || [])
@@ -1596,11 +1608,6 @@ const groupMeta = computed(() => {
     .join(' · ')
 })
 
-// 页签切换：从缓存页回到片库页时，保持在原目录
-watch(tab, (t) => {
-  if (t === 'lib' && !trail.value.length && !loading.value) void loadRoot()
-})
-
 /**
  * TV 返回键：与左上角「返回」按钮同一条路径（2026-11-04 用户要求）。
  *
@@ -1649,7 +1656,7 @@ onMounted(async () => {
   const path = String(q.path || '')
   // 有 lib+path 时**不要先 loadRoot**：根列表对目录层没用，只会让
   // 「从添加页取消回来」先闪一下根层再跳进目录（看起来像刷新了两次）。
-  if (!(lib && path)) await loadRoot()
+  // 缓存页签只读本地缓存，也不该为它探测任何片库。
   if (lib && path) {
     // 深链：按路径逐级打开，保证面包屑完整
     const segs = path.split('/').filter(Boolean)
@@ -1664,6 +1671,10 @@ onMounted(async () => {
         trail.value = [...trail.value, { lib, path: acc, name }]
       }
     }
+  } else if (tab.value === 'cache') {
+    loading.value = false
+  } else {
+    await loadRoot()
   }
 })
 onBeforeUnmount(() => {

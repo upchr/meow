@@ -51,6 +51,10 @@ public final class LibraryRoutes {
                 return t;
             });
 
+    /** 概览顶层目录的单库等待上限：单个库卡住不能拖死整页。 */
+    private static final long LIB_TOP_TIMEOUT_MS = 4000L;
+    private static final long PAN_TOP_TIMEOUT_MS = 8000L;
+
     /**
      * 片库专用的 HTTP 客户端（WebDAV 的 PROPFIND / GET）。
      *
@@ -156,10 +160,36 @@ public final class LibraryRoutes {
                 .put("body", body.length() > 200_000 ? body.substring(0, 200_000) : body)
                 .toString());
     }
+    /** 概览里的单个片库顶层：独立任务执行，失败只影响自己。 */
+    private static JSONObject libraryTop(JSONObject l) throws org.json.JSONException {
+        JSONObject o = new JSONObject();
+        o.put("id", l.optString("id"));
+        o.put("name", l.optString("name"));
+        try {
+            JSONObject r = core.Library.list(l.optString("id"), "");
+            // 根目录可能直接就是影片文件（用户把片库指到一个电影文件夹）。
+            // 只返回 dirs 会让前端根层把这类库显示成空库。
+            o.put("dirs", r.optJSONArray("dirs"));
+            o.put("files", r.optJSONArray("files"));
+        } catch (Exception e) {
+            // 单个库连不上不能拖垮整个首页：标出错误让前端显示"该库不可用"
+            o.put("error", String.valueOf(e.getMessage()));
+        }
+        return o;
+    }
+
+    private static JSONObject libraryTopError(JSONObject l, String msg) throws org.json.JSONException {
+        JSONObject o = new JSONObject();
+        o.put("id", l.optString("id"));
+        o.put("name", l.optString("name"));
+        o.put("error", msg);
+        return o;
+    }
+
     /**
      * 本地 / NAS 片库。契约与 spider 同构，前端可以复用现有浏览链路。
      *
-     * <p>GET  {@code /api/library}                     → 配置 + 每个库的顶层目录
+     * <p>GET  {@code /api/library}                     → 配置 + 当前页签需要的顶层目录（scope=local|pan；meta=1 只取配置）
      * <br>GET  {@code /api/library?lib=nas&path=电影}    → 列目录（dirs/files）
      * <br>GET  {@code /api/library/stream?lib=nas&path=电影/x.mp4} → 流（Range 透传）
      * <br>POST {@code /api/library}                     → 保存配置
@@ -376,32 +406,54 @@ public final class LibraryRoutes {
         String libId = Api.trimToEmpty(q.get("lib"));
         String path = Api.trimToEmpty(q.get("path"));
         if (libId.isEmpty()) {
-            // 没指定库：返回配置（抹掉密码）+ 每个库的顶层目录，供首页直接渲染分类
+            // 没指定库：返回配置（抹掉密码）+ 当前页签需要的顶层目录。
+            // ★ 顶层目录必须并行拉且各自限时：外出时多个局域网库都不可达，
+            //   串行等满每个 TCP 超时会让整个根页转圈几十秒；网盘页签也不该
+            //   被本地/局域网库拖住。scope=local|pan 由前端页签传入。
             JSONObject out = new JSONObject();
             out.put("ok", true);
-            out.put("libs", core.Library.publicConfig());
-            JSONArray tops = new JSONArray();
             JSONArray libs = core.Library.publicConfig();
+            out.put("libs", libs);
+            if ("1".equals(Api.trimToEmpty(q.get("meta")))) {
+                out.put("tops", new JSONArray());
+                Api.sendJson(ex, 200, out.toString());
+                return;
+            }
+            String scope = Api.trimToEmpty(q.get("scope")).toLowerCase();
+            JSONArray tops = new JSONArray();
+            List<JSONObject> picked = new ArrayList<>();
             for (int i = 0; i < libs.length(); i++) {
                 JSONObject l = libs.optJSONObject(i);
                 if (l == null) continue;
+                boolean pan = "pan".equals(l.optString("type", ""));
+                if ("pan".equals(scope) && !pan) continue;
+                if ("local".equals(scope) && pan) continue;
+                picked.add(l);
+            }
+            List<java.util.concurrent.Future<JSONObject>> futures = new ArrayList<>();
+            long[] deadlines = new long[picked.size()];
+            long startNs = System.nanoTime();
+            for (int i = 0; i < picked.size(); i++) {
+                JSONObject l = picked.get(i);
+                long timeoutMs = "pan".equals(l.optString("type", "")) ? PAN_TOP_TIMEOUT_MS : LIB_TOP_TIMEOUT_MS;
+                deadlines[i] = startNs + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+                futures.add(LS_POOL.submit(() -> libraryTop(l)));
+            }
+            for (int i = 0; i < picked.size(); i++) {
+                JSONObject l = picked.get(i);
+                long waitNs = Math.max(0L, deadlines[i] - System.nanoTime());
                 try {
-                    JSONObject r = core.Library.list(l.optString("id"), "");
-                    JSONObject o = new JSONObject();
-                    o.put("id", l.optString("id"));
-                    o.put("name", l.optString("name"));
-                    // 根目录可能直接就是影片文件（用户把片库指到一个电影文件夹）。
-                    // 只返回 dirs 会让前端根层把这类库显示成空库。
-                    o.put("dirs", r.optJSONArray("dirs"));
-                    o.put("files", r.optJSONArray("files"));
-                    tops.put(o);
-                } catch (Exception e) {
-                    // 单个库连不上不能拖垮整个首页：标出错误让前端显示"该库不可用"
-                    JSONObject o = new JSONObject();
-                    o.put("id", l.optString("id"));
-                    o.put("name", l.optString("name"));
-                    o.put("error", String.valueOf(e.getMessage()));
-                    tops.put(o);
+                    tops.put(futures.get(i).get(waitNs, java.util.concurrent.TimeUnit.NANOSECONDS));
+                } catch (java.util.concurrent.TimeoutException e) {
+                    futures.get(i).cancel(true);
+                    tops.put(libraryTopError(l, "连接超时：网络不通或被防火墙拦住"));
+                } catch (java.util.concurrent.ExecutionException e) {
+                    Throwable c = e.getCause();
+                    tops.put(libraryTopError(l, core.Library.explain(c == null ? e : c)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    futures.get(i).cancel(true);
+                    tops.put(libraryTopError(l, "已取消"));
                 }
             }
             out.put("tops", tops);

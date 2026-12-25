@@ -7,7 +7,7 @@
  * PanLoginDialog 完成扫码/Cookie/Token 登录，登录成功后本弹框立即刷新状态。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { fetchLibrary, saveLibrary, testLibrary, type LibraryInfo } from '@/api/library'
+import { fetchLibraryMeta, saveLibrary, testLibrary, type LibraryInfo } from '@/api/library'
 import { fetchPanStatus, type PanSiteStatus } from '@/api/pan'
 import { tvInputDelegate } from '@/api/nativeBridge'
 import PanLoginDialog from '@/components/common/PanLoginDialog.vue'
@@ -232,7 +232,7 @@ async function save() {
   busy.value = true
   msg.value = ''
   try {
-    const cur = await fetchLibrary()
+    const cur = await fetchLibraryMeta()
     const all = cur.libs || []
     const item = buildPayload()
     const others = all.filter((x) => x.id !== item.id)
@@ -281,7 +281,7 @@ onMounted(async () => {
   await loadStatus()
   if (props.editId) {
     try {
-      const cur = await fetchLibrary()
+      const cur = await fetchLibraryMeta()
       const l = (cur.libs || []).find((x) => x.id === props.editId)
       if (!l) {
         msgOk.value = false

@@ -18,7 +18,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { backendIsLocal, isDesktop } from '@/api'
-import { browseLibrary, fetchLibrary, fetchLibraryRoots, listLibraryRoot, saveLibrary, testLibrary, type LibraryInfo, type LibraryRoot } from '@/api/library'
+import { browseLibrary, fetchLibraryMeta, fetchLibraryRoots, listLibraryRoot, saveLibrary, testLibrary, type LibraryInfo, type LibraryRoot } from '@/api/library'
 import { tvInputDelegate } from '@/api/nativeBridge'
 
 const props = withDefaults(defineProps<{ editId?: string }>(), { editId: '' })
@@ -651,7 +651,7 @@ async function save() {
   busy.value = true
   msg.value = ''
   try {
-    const cur = await fetchLibrary()
+    const cur = await fetchLibraryMeta()
     const all = cur.libs || []
     // 编辑时保留原 id：id 变了后端会当成新增，旧条目还留在配置里
     const id = editId.value || 'lib' + Date.now().toString(36)
@@ -740,7 +740,7 @@ onMounted(async () => {
 
   // 编辑：从后端取回该条（密码后端只回 hasPass，所以密码框必然为空）
   try {
-    const cur = await fetchLibrary()
+    const cur = await fetchLibraryMeta()
     const l = (cur.libs || []).find((x) => x.id === editId.value)
     if (!l) {
       msgOk.value = false

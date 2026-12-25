@@ -71,9 +71,15 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return (await r.json()) as T
 }
 
-/** 概览：已配置的库 + 每个库的顶层目录（首页/入口页直接用）。 */
-export function fetchLibrary(): Promise<LibraryOverview> {
-  return req<LibraryOverview>('/api/library')
+/** 概览：已配置的库 + 当前页签对应片库的顶层目录（首页/入口页直接用）。 */
+export function fetchLibrary(scope?: 'local' | 'pan'): Promise<LibraryOverview> {
+  const q = scope ? `?scope=${encodeURIComponent(scope)}` : ''
+  return req<LibraryOverview>(`/api/library${q}`)
+}
+
+/** 只取片库配置，不探测顶层目录；添加/编辑弹框只需要 libs。 */
+export function fetchLibraryMeta(): Promise<LibraryOverview> {
+  return req<LibraryOverview>('/api/library?meta=1')
 }
 
 /** 列某个目录。path 为空表示库根。 */
