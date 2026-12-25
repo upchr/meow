@@ -154,7 +154,7 @@
 
 </details>
 
-导入入口：`设置 →「搜索与源」` 填配置地址 → 读取 → 确认导入；TV 本机执行先在 `设置 →「本机执行」` 启动本机网关或使用折叠的快捷导入。猫源直接把 `.js.md5` 入口填在配置地址即可，不需要源服务；不要填 `index.js`（那是引导脚本）。
+导入入口：`设置 →「搜索与源」` 填配置地址 → 读取 → 确认导入；TV 本机执行先在 `设置 →「本机执行」` 启动本机网关，之后同样在「搜索与源」导入。猫源直接把 `.js.md5` 入口填在配置地址即可，不需要源服务；不要填 `index.js`（那是引导脚本）。
 
 更多文档：[导入源包](https://upchr.github.io/meow/guide/source-pack.html) · [源包与配置格式](https://upchr.github.io/meow/ecosystem/source-format.html) · [源服务镜像](https://upchr.github.io/meow/ecosystem/source-service.html) · [`deploy/source-pack/`](deploy/source-pack/README.md)
 

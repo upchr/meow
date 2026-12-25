@@ -2418,8 +2418,8 @@ public class TvBridge {
      * 零配置自启本机执行：没配后端地址时让 TV 自己就能出内容。
      *
      * <p><b>为什么需要它</b>：用户装了 APK 但没配后端 URL 时，首页只会显示
-     * 「后端未连接 + 去设置」，必须手动点三个按钮（启用本机执行 → 填配置地址 →
-     * 导入）才能看到东西。而 APK 里明明已经带了 dex jar。
+     * 「后端未连接 + 去设置」，必须手动点「启用本机执行」再去「搜索与源」导入配置
+     * 才能看到东西。而 APK 里明明已经带了 dex jar。
      *
      * <p>这个方法把「首次启动就能用」做成一个原子动作：
      * <ol>
@@ -2999,95 +2999,6 @@ public class TvBridge {
     }
 
     /**
-     * 导入一份 CatVod 配置，把其中"本机能执行"的 jar 站点落到端上。
-     *
-     * @param configUrl 配置地址（相对 jar 路径按它补全）
-     * @return 形如 `{"ok":true,"total":298,"imported":12,"skipped":286,"message":"..."}`
-     */
-    @JavascriptInterface
-    public String importLocalConfig(String configUrl) {
-        try {
-            LocalSites.load(activity);
-            String normalized = core.ConfigText.idnUrl(configUrl);
-            String json = fetch(normalized);
-            if (json == null || json.isEmpty()) {
-                return "{\"ok\":false,\"message\":\"配置下载失败\"}";
-            }
-            /*
-             * 单一真源导入：config.sites.json 原子写盘 + 端上投影重建。
-             * 失败时恢复导入前的配置原文，旧网关/旧站点表继续服务。
-             */
-            String previous = LocalSites.readConfigFile(activity);
-            boolean wasRunning = GatewayServer.isRunningNow();
-            LocalSites.ImportResult r = LocalSites.importConfig(activity, json, normalized, true);
-            if (!r.ok) {
-                return "{\"ok\":false,\"total\":" + r.total + ",\"imported\":" + r.imported
-                        + ",\"skipped\":" + r.skipped
-                        + ",\"message\":" + q(r.message) + "}";
-            }
-            // 网关已在运行 → 进程内热刷新（不关监听）；没运行 → 正常启动
-            boolean reloaded = GatewayServer.reloadOrStart(activity);
-            if (!reloaded) {
-                LocalSites.restoreConfigFile(activity, previous);
-                LocalSites.reloadFromConfig(activity);
-                LocalSpiderHost.seedInitNow(activity);
-                LocalDns.applyStored(activity);
-                try {
-                    GatewayServer.reloadOrStart(activity);
-                } catch (Throwable ignored) {
-                }
-                return "{\"ok\":false,\"total\":" + r.total + ",\"imported\":" + r.imported
-                        + ",\"skipped\":" + r.skipped
-                        + ",\"message\":\"已恢复原配置：网关刷新失败\"}";
-            }
-            return "{\"ok\":true,\"total\":" + r.total
-                    + ",\"imported\":" + r.imported + ",\"skipped\":" + r.skipped
-                    + ",\"hotReload\":" + (wasRunning && reloaded)
-                    + ",\"message\":" + q(r.message) + "}";
-        } catch (Throwable t) {
-            return "{\"ok\":false,\"message\":" + q(t.getClass().getSimpleName()) + "}";
-        }
-    }
-
-    private String fetch(String url) {
-        url = core.ConfigText.idnUrl(url);
-        String last = null;
-        /*
-         * 配置站会按 UA 分流：okhttp 给 2423 加密配置，浏览器 UA 给 HTML 首页。
-         * 先按 APK 客户端 UA 请求并解码；不是 JSON 再回退浏览器 UA。
-         */
-        for (String ua : new String[]{"okhttp/3.12.0", "Mozilla/5.0"}) {
-            String decoded = core.ConfigText.decode(fetchOnce(url, ua));
-            if (core.ConfigText.looksJson(decoded)) return decoded;
-            if (decoded != null && !decoded.trim().isEmpty()) last = decoded;
-        }
-        return last;
-    }
-
-    private String fetchOnce(String url, String ua) {
-        java.net.HttpURLConnection c = null;
-        try {
-            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-            c.setConnectTimeout(12_000);
-            c.setReadTimeout(20_000);
-            c.setRequestProperty("User-Agent", ua);
-            c.setRequestProperty("Accept", "application/json, text/plain, */*");
-            if (c.getResponseCode() != 200) return null;
-            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-            try (java.io.InputStream in = c.getInputStream()) {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-            }
-            return new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
-        } catch (Throwable t) {
-            return null;
-        } finally {
-            if (c != null) c.disconnect();
-        }
-    }
-
-    /**
      * 不依赖任何配置文件，用 APK 内置的 dex jar 直接建一份可执行站点表。
      *
      * <p><b>为什么要有这只手</b>：本机执行原本只有一条路——导入一个带 jar 的配置。
@@ -3097,7 +3008,7 @@ public class TvBridge {
      * <p>站点表仍是空的话只装三个最稳的内置类（Douban / Config / YGP），
      * 它们不依赖 ext、也不需要签名，够验证链路是否通。真实使用还是建议导入配置。
      *
-     * @return 与 importLocalConfig 同形：{ok,total,imported,skipped,message}
+     * @return 形如 {ok,total,imported,skipped,message}
      */
     @JavascriptInterface
     public String importBundledSites() {

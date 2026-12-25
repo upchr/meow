@@ -24806,7 +24806,8 @@ public class ApiServer {
          * ★ 踩过（2026-11-06 实测）：设置页走 /api/config/import 导入后，
          *   网关 47 站、端上 jar 表却是空的，jar 站点全部 ClassNotFoundException，
          *   界面却显示"导入成功"。原因是端上执行另有一张 SharedPreferences 表，
-         *   只有 meowTv.importLocalConfig 会写它。
+         *   当时只有 meowTv.importLocalConfig 会写它；后来统一为网关导入，
+         *   TV 设置里的端上快捷导入入口也已移除，这里仍是唯一的同步钩子。
          * 放在锁外：平台侧要读配置、写 prefs、清 loader，不该占着导入锁。
          */
         /*

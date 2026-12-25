@@ -3443,7 +3443,7 @@ const cfgMsgOk = ref(false)
  * 看到的还是空框 —— 表现就是"推送没效果"（.77 实测原样复现）。
  *
  * 只回填、不自动导入：导入是整表替换，必须让用户在电视上看过预览再确认
- * （口径同文档：配置本身仍要在电视上点「读取 / 导入到本机」才生效）。
+ * （口径同文档：配置本身仍要在电视上点「读取」看预览、再「确认导入」才生效）。
  */
 function consumeConnPush(patch?: { api?: string; config?: string; mode?: string }): boolean {
   let p = patch
@@ -6794,52 +6794,6 @@ function switchToGateway() {
   location.reload()
 }
 
-/**
- * 导入配置到本机。
- *
- * 导入完必须顺带把网关重启一遍并把地址切过去——否则站点表变了但网关还跑着
- * 旧的 loader 缓存，用户看到"导入成功 37 站"却在首页什么都刷不出来。
- */
-async function importLocalConfig() {
-  const b = bridge()
-  if (!b) return
-  const url = cfgUrl.value.trim()
-  if (!url) {
-    localMsg.value = '请先填配置地址'
-    return
-  }
-  localBusy.value = true
-  // 先让「正在导入」提示渲染出来，再走同步 JNI 下载/解析（长配置不会看起来像卡死）
-  localMsg.value = '正在下载并解析配置…'
-  await new Promise<void>((resolve) => setTimeout(resolve, 0))
-  try {
-    const r = await b.importLocalConfig(url)
-    const o = JSON.parse(r)
-    if (o.ok && o.imported > 0) {
-      localMsg.value = o.hotReload ? '配置已生效，正在切换后端地址…' : '配置已解析，正在启动本机网关…'
-      // 导入成功才切：导入 0 站时切过去只会得到一片空白
-      const gw = typeof b.startLocalGatewayWith === 'function'
-        ? b.startLocalGatewayWith(apiBase())
-        : b.startLocalGateway()
-      if (gw) {
-        localGw.value = gw
-        switchToGateway()
-        localMsg.value = o.hotReload
-          ? `${o.message || '已导入'}。本机网关已热刷新（监听端口未重启）`
-          : `${o.message || '已导入'}。后端地址已切到 ${gw}`
-      } else {
-        localMsg.value = `${o.message || '已导入'}，但网关启动失败（端口 9978 被占）`
-      }
-    } else {
-      localMsg.value = o.message || '导入失败'
-    }
-    refreshLocalExec()
-  } catch (e: any) {
-    localMsg.value = '导入失败：' + (e?.message || e)
-  } finally {
-    localBusy.value = false
-  }
-}
 const plugins = ref<PluginInfo[]>([])
 const busy = ref('')
 
@@ -9528,7 +9482,7 @@ onBeforeUnmount(() => {
         </button>
         <span class="set-actions flex items-center text-[11px] text-ink-3">{{ localSites }} 个本机站点</span>
       </div>
-      <!-- 未启用：只露一个动作，配置项收进折叠（避免和「搜索与源」的地址框混淆） -->
+      <!-- 未启用：只露动作，配置统一在「搜索与源」导入 -->
       <template v-if="!localGw">
         <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
           电视可脱离后端，直接运行配置里的 jar。点按钮一次完成：启动本机网关并切换后端地址。
@@ -9551,35 +9505,9 @@ onBeforeUnmount(() => {
             刷新状态
           </button>
         </div>
-        <SettingsAdvanced title="可选：改用自定义配置导入" hint="会启动网关并切后端">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="w-20 shrink-0 text-xs text-ink-3">配置地址</span>
-            <input
-              v-model="cfgUrl"
-              class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 text-xs outline-none transition focus:border-accent"
-              placeholder="https://example.com/config.json"
-              @input="onCfgUrlInput"
-            />
-            <button
-              class="set-btn"
-              :disabled="localBusy"
-              @click="importLocalConfig()"
-            >
-              导入到本机
-            </button>
-          </div>
-          <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
-            只导入 <code class="rounded bg-field px-1">csp_</code> + jar 的站点；drpy / 直连 http 走后端。
-            jar 需为 dex（含 <code class="rounded bg-field px-1">classes.dex</code>）。
-          </p>
-          <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
-            可填自建后端 <code class="rounded bg-field px-1">http://&lt;后端&gt;/config.json</code>，
-            或肥猫 <code class="rounded bg-field px-1">http://xn--z7x900a.net/tv</code>；jar 地址跟随配置。
-          </p>
-        </SettingsAdvanced>
       </template>
 
-      <!-- 已启用：网关状态 + 配置项常显 -->
+      <!-- 已启用：网关状态与操作 -->
       <template v-else>
         <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
           本机网关运行中：<code class="rounded bg-field px-1">{{ localGw }}</code>。
@@ -9606,27 +9534,11 @@ onBeforeUnmount(() => {
             刷新状态
           </button>
         </div>
-        <div class="mt-3 flex flex-wrap items-center gap-2">
-          <span class="w-20 shrink-0 text-xs text-ink-3">配置地址</span>
-          <input
-            v-model="cfgUrl"
-            class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-card-sunken px-2.5 py-1.5 text-xs outline-none transition focus:border-accent"
-            placeholder="https://example.com/config.json"
-            @input="onCfgUrlInput"
-          />
-          <button
-            class="set-btn"
-            :disabled="localBusy"
-            @click="importLocalConfig()"
-          >
-            导入到本机
-          </button>
-        </div>
-        <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
-          只导入 <code class="rounded bg-field px-1">csp_</code> + jar 的站点；drpy / 直连 http 走后端。
-          jar 需为 dex（含 <code class="rounded bg-field px-1">classes.dex</code>）。
-        </p>
       </template>
+
+      <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
+        源包配置统一在「搜索与源」导入，这里只负责启动和管理本机网关。
+      </p>
 
       <p v-if="localMsg" class="mt-2 text-[11px] text-accent">{{ localMsg }}</p>
     

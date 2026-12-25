@@ -257,11 +257,13 @@ describe('设置页字号层级与标签', () => {
     const block = src.slice(at, end)
     expect(block).toContain('class="set-head"')
     expect(block).not.toContain('class="set-grid mt-2"')
-    // 两态：未启用只留动作 + 折叠配置；已启用才常显网关状态与配置项
+    // 两态：未启用只留动作；已启用才常显网关状态与操作；配置导入统一在「搜索与源」
     expect(block).toContain('v-if="!localGw"')
     expect(block).toContain('本机网关运行中')
     expect(block).toContain('@click="stopLocalExec()"')
-    expect(block.indexOf('<details')).toBeLessThan(block.indexOf('导入到本机'))
+    expect(block).toContain('源包配置统一在「搜索与源」导入')
+    expect(block).not.toContain('导入到本机')
+    expect(block).not.toContain('可选：改用自定义配置导入')
   })
 
   it('搜索与源副标题不再提已经独立出去的直播源', () => {
@@ -354,7 +356,5 @@ describe('设置页控件形态统一（2026-11-11）', () => {
     expect(block).toContain('w-20 shrink-0 text-xs text-ink-3">服务地址')
     expect(block).toContain('w-12 shrink-0 text-xs text-ink-3">目录')
     expect(block).toContain('w-14 shrink-0 text-xs text-ink-3">用户名')
-    // 本机执行配置地址
-    expect(src).toContain('w-20 shrink-0 text-xs text-ink-3">配置地址')
   })
 })

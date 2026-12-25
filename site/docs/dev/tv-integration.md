@@ -184,22 +184,18 @@ jar 地址自动变成 `http://10.0.2.2:9979/spider-latest.jar;md5;…`——不
 一份 CatVod 配置（后端 /config.json 或外部地址）
   ├─ 网关导入：POST /api/config/import → 原子写 config.sites.json → rebuildSites()
   │     └─ Bridge.notifyConfigImported → LocalSites.applyConfigProjection（同一份配置投影）
-  ├─ 端上导入：meowTv.importLocalConfig → LocalSites.importConfig（事务写盘）
-  │     └─ 网关运行中 → GatewayServer.reloadOrStart（进程内热刷新，不关监听）
-  │        网关未运行 → 正常启动
   ├─ LocalDns.apply：hosts/doh 立即生效（spider 首个请求可能紧跟导入）
   └─ 站点调用：/api/{key}/{action} → ApiServer → LocalSpiderHost.spider()
         → prepare(jar) → DexClassLoader → com.github.catvod.spider.<cls>
 ```
 
-### 3.3 两个导入入口共用同一份真源
+### 3.3 唯一导入入口
 
 - **网关导入**（`POST /api/config/import`）：ApiServer 原子写 `config.sites.json` → `rebuildSites()`
   → `Bridge.notifyConfigImported` → 壳侧钩子调用 `LocalSites.applyConfigProjection` 重建端上投影
   （清旧 loader、失效类缓存、重建 `SITE_JAR`）
-- **端上导入**（`meowTv.importLocalConfig`）：`LocalSites.importConfig` 解析校验 → 备份 +
-  临时文件原子替换 `config.sites.json` → 重建投影；网关已在运行则走 `GatewayServer.reloadInProcess`
-  热刷新（不停止监听），失败恢复旧配置原文并重投影
+- TV 设置页「本机执行」只负责启动 / 重启 / 停用网关与刷新状态，配置导入统一走「搜索与源」；
+  旧的 `meowTv.importLocalConfig` 端上快捷导入入口已移除。
 - 替换导入整表替换 `sites`，不再只增不减；`_bundledSites` 存内置兜底站，同样由配置投影
 
 ### 3.4 jar 字段的读取顺序

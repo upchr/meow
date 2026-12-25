@@ -35,14 +35,10 @@ function method(src: string, sig: string, endMark = '\n    }') {
 }
 
 describe('TV 导入热刷新，不再停监听重启', () => {
-  it('importLocalConfig 写权威配置后走 reloadOrStart，并支持失败回滚', () => {
-    const body = method(bridge, 'public String importLocalConfig(String configUrl)')
-    expect(body).toContain('LocalSites.importConfig(activity, json, normalized, true)')
-    expect(body).toContain('boolean reloaded = GatewayServer.reloadOrStart(activity)')
-    expect(body).not.toContain('GatewayServer.restart(activity)')
-    expect(body).toContain('LocalSites.restoreConfigFile(activity, previous)')
-    expect(body).toContain('已恢复原配置')
-    expect(body).toContain('\\"hotReload\\"')
+  it('端上旧导入桥接已移除，配置导入只走网关热刷新链路', () => {
+    expect(bridge).not.toContain('importLocalConfig')
+    expect(bridge).not.toContain('fetchOnce(')
+    expect(view).not.toContain('导入到本机')
   })
 
   it('reloadInProcess 只重建投影/站点表，不 server.stop 也不重新 listen', () => {
@@ -145,9 +141,12 @@ describe('单一真源与导入事务化', () => {
     expect(host).toContain('static synchronized void clear(Context ctx)')
   })
 
-  it('前端导入分阶段提示热刷新结果', () => {
-    expect(view).toContain('正在下载并解析配置…')
-    expect(view).toContain('本机网关已热刷新（监听端口未重启）')
-    expect(view).toContain('o.hotReload')
+  it('本机执行区不再提供重复配置入口，统一提示到搜索与源导入', () => {
+    const at = view.indexOf('data-sec="localexec"')
+    const end = view.indexOf('data-sec="runtime"', at)
+    const block = view.slice(at, end)
+    expect(block).not.toContain('importLocalConfig')
+    expect(block).not.toContain('配置地址')
+    expect(block).toContain('源包配置统一在「搜索与源」导入')
   })
 })

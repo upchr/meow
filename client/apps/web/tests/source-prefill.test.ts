@@ -18,11 +18,11 @@ const SRC = join(__dirname, '..', 'src')
 const view = readFileSync(join(SRC, 'views', 'SettingsView.vue'), 'utf8')
 
 describe('源导入输入框', () => {
-  it('默认空 + 示例只在 placeholder；两处输入框都标记了"用户改过"', () => {
+  it('默认空 + 示例只在 placeholder；输入框标记了"用户改过"', () => {
     expect(view).toContain("const cfgUrl = ref('')")
     expect(view).toContain('（多仓索引也行）')
-    // 本机执行（未启用/已启用两态各一个）+ 搜索与源，全部共用 cfgUrl
-    expect((view.match(/@input="onCfgUrlInput"/g) || []).length).toBeGreaterThanOrEqual(2)
+    // 本机执行旧配置入口已移除，只剩 搜索与源 一个输入框共用 cfgUrl
+    expect((view.match(/@input="onCfgUrlInput"/g) || []).length).toBe(1)
   })
 
   it('重启后从多仓缓存回填真实索引地址（不靠进程内 lastImport）', () => {

@@ -351,7 +351,7 @@ function installPrefsBridge() {
    *
    * 为什么地址不能只写壳的 prefs：设置页的「配置地址」输入框是页面里的
    * ref（cfgUrl），不读 K_CONFIG —— 只写 SP 用户回填不了，也就点不到
-   * 「读取 / 导入到本机」，看起来就是"推送没效果"（.77 实测）。
+   * 「读取 / 确认导入」，看起来就是"推送没效果"（.77 实测）。
    */
   w.__meowConnPush = (api: string, config: string, mode: string) => {
     try {
