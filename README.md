@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/upchr/meow/releases/latest"><img src="https://img.shields.io/github/v/release/upchr/meow?label=release" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/upchr/meow?label=license" alt="License" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20iOS%20%7C%20Android%20%7C%20fnOS%20%7C%20Docker-2ea44f" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platform-lightgrey" alt="Platforms" /><a href="https://upchr.github.io/meow/guide/pc.html"><img src="https://img.shields.io/badge/Windows-2ea44f" alt="Windows" /></a><a href="https://upchr.github.io/meow/guide/macos.html"><img src="https://img.shields.io/badge/macOS-2ea44f" alt="macOS" /></a><a href="https://upchr.github.io/meow/guide/ios.html"><img src="https://img.shields.io/badge/iOS-2ea44f" alt="iOS" /></a><a href="https://upchr.github.io/meow/guide/tv.html"><img src="https://img.shields.io/badge/Android-2ea44f" alt="Android" /></a><a href="https://upchr.github.io/meow/guide/fnos.html"><img src="https://img.shields.io/badge/fnOS-2ea44f" alt="fnOS" /></a><a href="https://upchr.github.io/meow/guide/web-docker.html"><img src="https://img.shields.io/badge/Docker-2ea44f" alt="Docker" /></a>
   <a href="https://github.com/upchr/meow/stargazers"><img src="https://img.shields.io/github/stars/upchr/meow?label=stars" alt="Stars" /></a>
 </p>
 
@@ -115,19 +115,39 @@
 <details open>
 <summary><strong>支持的源生态与源包</strong>（CatVod/TVBox/Fongmi、drpy / drpy2、Python、Park、HGhubX、HPP、猫影视/猫源、苹果CMS、多仓/源服务、直播源）</summary>
 
-| 常见叫法 | 配置 / 站点写法 | 猫窝怎么支持 | 上游 / 参考 |
+**🟢 无需额外运行时**
+
+| 源类型 | 配置 / 站点写法 | 怎么用 | 上游 / 参考 |
 |---|---|---|---|
-| 🅱️ 内置免配置入口 | 豆瓣元数据、红果短剧、B 站（`bili:`） | 免配置直接用；红果与 B 站需 Node 运行时，B 站支持登录与账号功能 | 内容平台公开接口（内置适配） |
-| 🔌 CatVod / TVBox / Fongmi 爬虫包 | `csp_XXX`；`config.json` / `config.all.json` + `spider` jar | 支持 dex / class、站点级扩展 jar、Guard 加固壳与 `spiderJvm` 兼容字段 | [Fongmi/TV](https://github.com/Fongmi/TV)、[FongMi/CatVodSpider](https://github.com/FongMi/CatVodSpider) |
-| 🧩 drpy / drpy2 规则源（JS 源） | `api` 为 `.js` / `.mjs` 或 `js:` / `node:` 开头 | drpy Node 运行时执行（TV / iOS 端内，PC / Docker 插件） | [hjdhnx/dr_py](https://github.com/hjdhnx/dr_py) |
-| 🐍 Python 脚本源 | `api` 为 `.py` 或 `py:` 开头 | pyrt（CPython）执行；TV 装 Python 运行时模块，iOS / PC / Docker / 飞牛自带 | —（pyrt 内置） |
+| 🅱️ 豆瓣元数据 | 内置（免配置） | 兜底搜片与元数据，无播放线路 | —（内置） |
+| 🍎 苹果CMS V10 直连 | `type: 1`，`api` 指向 `/api.php/provide/vod` | 后端按 `ac=list/detail` 直拉，不需要爬虫包 | [maccms10](https://github.com/magicblack/maccms10) |
+| 📦 多仓 / 源仓索引与源服务 | `{"urls":[...]}`；静态目录源服务 | 探测各仓选一个导入；可发布 `config.all.json` + 爬虫包 + 引擎源目录；支持图片包 / Base64 伪装 | [Fongmi/TV](https://github.com/Fongmi/TV)（`parseDepot` 语义） |
+| 📺 直播源 | IPTV `m3u` / `txt`、TVBox / 源包 `lives[]`、网页直播频道 | 设置页维护、刷新和排序；逐线路请求头、EPG / 回看、验活；TV 网页直播虚拟鼠标 | [Fongmi/TV](https://github.com/Fongmi/TV)（`lives[]` 兼容） |
+
+**🔌 需 spider 包（jar / dex）**
+
+| 源类型 | 配置 / 站点写法 | 怎么用 | 上游 / 参考 |
+|---|---|---|---|
+| 🔌 CatVod / TVBox / Fongmi 爬虫包 | `csp_XXX`；`config.json` / `config.all.json` + 顶层 `spider` jar | 支持 dex / class、站点级扩展 jar、Guard 加固壳与 `spiderJvm` 兼容字段 | [Fongmi/TV](https://github.com/Fongmi/TV)、[CatVodSpider](https://github.com/FongMi/CatVodSpider) |
+
+**🟩 需 Node 运行时**
+
+| 源类型 | 配置 / 站点写法 | 怎么用 | 上游 / 参考 |
+|---|---|---|---|
+| 🅱️ 内置红果短剧 / B 站 | 内置（B 站 `bili:`） | 免配置；红果与 B 站需 Node，B 站支持登录、弹幕、评论、三连等 | 内容平台公开接口（内置适配） |
+| 🧩 drpy / drpy2 规则源 | `api` 为 `.js` / `.mjs` 或 `js:` / `node:` 开头 | drpy Node 运行时执行（TV / iOS 端内，PC / Docker 插件）；TV 普通 `.js` 可回退 QuickJS | [hjdhnx/dr_py](https://github.com/hjdhnx/dr_py) |
 | 🎡 Park 源 | `park:<key>`，顶层 `parkSources` | 内置 Park 引擎，标准 DOM 插件；`index.json` + 逐文件下载 | [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) |
 | 🧬 HGhubX 源包（v1） | `hgx:<id>`，顶层 `hgxSources` | 内置 HGhubX 引擎，整包 JSON（manifest + code） | [zxsos/HGhubX](https://github.com/zxsos/HGhubX) |
 | ⚡ HPP 插件源 | `hpp:<id>`，顶层 `hppSources` | 内置 HPP 1.0 引擎，单文件 ES 模块，支持 manifest / 插件目录 | [Minireel/HGhub](https://github.com/Minireel/HGhub)（HGhub Plugin Protocol） |
-| 🐱 猫影视 / 猫源整包配置 | `index.js.md5` 入口（同目录 `index.js` / `index.config.js`） | 内置猫源引擎（Node Worker 隔离），导入后展开为标准站点；需 Node 运行时 | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv)（`.js.md5` 入口形态） |
-| 🍎 苹果CMS V10 直连 | `type: 1`，`api` 指向 `/api.php/provide/vod` | 后端按 `ac=list/detail` 直拉，不需要爬虫包 | [magicblack/maccms10](https://github.com/magicblack/maccms10) |
-| 📦 多仓 / 源仓索引与源服务 | `{"urls":[...]}`；静态目录源服务 | 探测各仓选一个导入；可发布 `config.all.json` + 爬虫包 + `park-sources/`、`hgx-sources/`、`hpp-sources/`；支持图片包 / Base64 伪装 | [Fongmi/TV](https://github.com/Fongmi/TV)（`parseDepot` 语义） |
-| 📺 直播源 | IPTV `m3u` / `txt`、TVBox / 源包 `lives[]`、网页直播频道 | 设置页维护、刷新和排序；逐线路请求头、EPG / 回看、验活摘要；TV 网页直播虚拟鼠标 | [Fongmi/TV](https://github.com/Fongmi/TV)（`lives[]` 兼容） |
+| 🐱 猫影视 / 猫源整包配置 | `index.js.md5` 入口（同目录 `index.js` / `index.config.js`） | 内置猫源引擎（Node Worker 隔离），导入后展开为标准站点；只走 Node，不支持 QuickJS | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv)（`.js.md5` 入口形态） |
+
+**🐍 需 Python 运行时**
+
+| 源类型 | 配置 / 站点写法 | 怎么用 | 上游 / 参考 |
+|---|---|---|---|
+| 🐍 Python 脚本源 | `api` 为 `.py` 或 `py:` 开头 | pyrt（CPython）执行；TV 装 Python 运行时模块，iOS / PC / Docker / 飞牛自带 | —（pyrt 内置） |
+
+> **依赖说明**：`Node 运行时` 指 drpy / Node（PC 在「本机插件」装 Node + drpy，TV 在「运行时模块」装 Node，Docker / 飞牛 / iOS 自带）；`Python 运行时` 指 pyrt / Python（PC 插件，TV 运行时模块，其余端自带）；`spider 包` 指配置顶层 `spider` 指向的 dex / class jar。
 
 </details>
 

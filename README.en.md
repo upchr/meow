@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/upchr/meow/releases/latest"><img src="https://img.shields.io/github/v/release/upchr/meow?label=release" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/upchr/meow?label=license" alt="License" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20iOS%20%7C%20Android%20%7C%20fnOS%20%7C%20Docker-2ea44f" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platform-lightgrey" alt="Platforms" /><a href="https://upchr.github.io/meow/guide/pc.html"><img src="https://img.shields.io/badge/Windows-2ea44f" alt="Windows" /></a><a href="https://upchr.github.io/meow/guide/macos.html"><img src="https://img.shields.io/badge/macOS-2ea44f" alt="macOS" /></a><a href="https://upchr.github.io/meow/guide/ios.html"><img src="https://img.shields.io/badge/iOS-2ea44f" alt="iOS" /></a><a href="https://upchr.github.io/meow/guide/tv.html"><img src="https://img.shields.io/badge/Android-2ea44f" alt="Android" /></a><a href="https://upchr.github.io/meow/guide/fnos.html"><img src="https://img.shields.io/badge/fnOS-2ea44f" alt="fnOS" /></a><a href="https://upchr.github.io/meow/guide/web-docker.html"><img src="https://img.shields.io/badge/Docker-2ea44f" alt="Docker" /></a>
   <a href="https://github.com/upchr/meow/stargazers"><img src="https://img.shields.io/github/stars/upchr/meow?label=stars" alt="Stars" /></a>
 </p>
 
@@ -115,19 +115,39 @@ Meow ships no third-party scraper sources or pirated source packs; apart from a 
 <details open>
 <summary><strong>Supported source ecosystem &amp; packs</strong> (CatVod/TVBox/Fongmi, drpy / drpy2, Python, Park, HGhubX, HPP, cat media / Cat source, Apple CMS, multi-repo / source service, live sources)</summary>
 
-| Common name | Config / site form | How Meow supports it | Upstream / reference |
+**🟢 No extra runtime**
+
+| Source type | Config / site form | How it works | Upstream / reference |
 |---|---|---|---|
-| 🅱️ Built-in zero-config entries | Douban metadata, Hongguo short dramas, Bilibili (`bili:`) | Ready without config; Hongguo and Bilibili need the Node runtime; Bilibili supports account login and account features | Official public endpoints (built-in adapters) |
-| 🔌 CatVod / TVBox / Fongmi spider packs | `csp_XXX`; `config.json` / `config.all.json` + `spider` jar | dex / class, per-site extension jars, hardened Guard shells and `spiderJvm` compatibility field | [Fongmi/TV](https://github.com/Fongmi/TV), [FongMi/CatVodSpider](https://github.com/FongMi/CatVodSpider) |
-| 🧩 drpy / drpy2 rule sources (JS sources) | `api` ending in `.js` / `.mjs` or prefixed `js:` / `node:` | Executed by the drpy Node runtime (in-app on TV / iOS, plugin on PC / Docker) | [hjdhnx/dr_py](https://github.com/hjdhnx/dr_py) |
-| 🐍 Python script sources | `api` ending in `.py` or prefixed `py:` | Executed by pyrt (CPython); TV installs the Python runtime module, iOS / PC / Docker / fnOS bundle it | — (built into pyrt) |
+| 🅱️ Douban metadata | Built in (zero config) | Fallback metadata and search; no playback lines | — (built in) |
+| 🍎 Apple CMS V10 direct | `type: 1`, `api` pointing to `/api.php/provide/vod` | Backend calls `ac=list/detail` directly; no spider jar needed | [maccms10](https://github.com/magicblack/maccms10) |
+| 📦 Multi-repo / source-repo index & source service | `{"urls":[...]}`; static-directory source service | Probes repos and lets you pick one; can publish `config.all.json` + spider jars + engine source dirs; supports image packs / Base64 wrapping | [Fongmi/TV](https://github.com/Fongmi/TV) (`parseDepot` semantics) |
+| 📺 Live sources | IPTV `m3u` / `txt`, TVBox / source-pack `lives[]`, webpage live channels | Managed, refreshed and sorted in Settings; per-line headers, EPG / catch-up, liveness summary; virtual cursor on TV web live | [Fongmi/TV](https://github.com/Fongmi/TV) (`lives[]` compatibility) |
+
+**🔌 Requires a spider pack (jar / dex)**
+
+| Source type | Config / site form | How it works | Upstream / reference |
+|---|---|---|---|
+| 🔌 CatVod / TVBox / Fongmi spider packs | `csp_XXX`; `config.json` / `config.all.json` + top-level `spider` jar | dex / class, per-site extension jars, hardened Guard shells and `spiderJvm` compatibility field | [Fongmi/TV](https://github.com/Fongmi/TV), [CatVodSpider](https://github.com/FongMi/CatVodSpider) |
+
+**🟩 Requires Node runtime**
+
+| Source type | Config / site form | How it works | Upstream / reference |
+|---|---|---|---|
+| 🅱️ Built-in Hongguo short dramas / Bilibili | Built in (Bilibili `bili:`) | Zero config; both need Node; Bilibili supports login, danmaku, comments, triple-action and more | Official public endpoints (built-in adapters) |
+| 🧩 drpy / drpy2 rule sources | `api` ending in `.js` / `.mjs` or prefixed `js:` / `node:` | Executed by the drpy Node runtime (in-app on TV / iOS, plugin on PC / Docker); plain `.js` on TV can fall back to QuickJS | [hjdhnx/dr_py](https://github.com/hjdhnx/dr_py) |
 | 🎡 Park sources | `park:<key>`, top-level `parkSources` | Built-in Park engine for standard-DOM plugins; `index.json` + per-file downloads | [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) |
 | 🧬 HGhubX packs (v1) | `hgx:<id>`, top-level `hgxSources` | Built-in HGhubX engine, whole-pack JSON (manifest + code) | [zxsos/HGhubX](https://github.com/zxsos/HGhubX) |
 | ⚡ HPP plugin sources | `hpp:<id>`, top-level `hppSources` | Built-in HPP 1.0 engine, single-file ES modules with manifest / plugin directory | [Minireel/HGhub](https://github.com/Minireel/HGhub) (HGhub Plugin Protocol) |
-| 🐱 Cat media / Cat source bundle | `index.js.md5` entry (with `index.js` / `index.config.js` alongside) | Built-in Cat source engine in an isolated Node worker; expands into standard sites; Node runtime required | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv) (`.js.md5` entry form) |
-| 🍎 Apple CMS V10 direct | `type: 1`, `api` pointing to `/api.php/provide/vod` | Backend calls `ac=list/detail` directly; no spider jar needed | [magicblack/maccms10](https://github.com/magicblack/maccms10) |
-| 📦 Multi-repo / source-repo index & source service | `{"urls":[...]}`; static-directory source service | Probes repos and lets you pick one; can publish `config.all.json` + spider jars + `park-sources/`, `hgx-sources/`, `hpp-sources/`; supports image packs / Base64 wrapping | [Fongmi/TV](https://github.com/Fongmi/TV) (`parseDepot` semantics) |
-| 📺 Live sources | IPTV `m3u` / `txt`, TVBox / source-pack `lives[]`, webpage live channels | Managed, refreshed and sorted in Settings; per-line headers, EPG / catch-up, liveness summary; virtual cursor on TV web live | [Fongmi/TV](https://github.com/Fongmi/TV) (`lives[]` compatibility) |
+| 🐱 Cat media / Cat source bundle | `index.js.md5` entry (with `index.js` / `index.config.js` alongside) | Built-in Cat source engine in an isolated Node worker; expands into standard sites; Node only, no QuickJS fallback | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv) (`.js.md5` entry form) |
+
+**🐍 Requires Python runtime**
+
+| Source type | Config / site form | How it works | Upstream / reference |
+|---|---|---|---|
+| 🐍 Python script sources | `api` ending in `.py` or prefixed `py:` | Executed by pyrt (CPython); TV installs the Python runtime module, iOS / PC / Docker / fnOS bundle it | — (built into pyrt) |
+
+> **Dependency notes**: `Node runtime` = drpy / Node (PC: install Node + drpy under Local plugins; TV: install the Node runtime module; Docker / fnOS / iOS bundle it); `Python runtime` = pyrt / Python (PC plugin, TV runtime module, bundled elsewhere); `spider pack` = the dex / class jar referenced by top-level `spider`.
 
 </details>
 
