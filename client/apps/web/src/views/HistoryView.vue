@@ -551,24 +551,24 @@ onBeforeUnmount(() => {
       v-if="stats.total > 0 || items.length > 0"
       class="mt-5 rounded-xl border border-line bg-card px-4 py-3.5 max-sm:mt-4 max-sm:px-3.5 max-sm:py-3"
     >
-      <div
-        class="flex flex-wrap items-baseline gap-x-6 gap-y-2 max-sm:grid max-sm:grid-cols-4 max-sm:gap-x-3 max-sm:gap-y-2"
-      >
-        <div>
-          <div class="text-[11px] text-ink-3">今天</div>
-          <div class="text-lg font-semibold text-ink max-sm:text-[15px]">{{ fmtDuration(stats.today) }}</div>
-        </div>
-        <div>
-          <div class="text-[11px] text-ink-3">近 7 天</div>
-          <div class="text-lg font-semibold text-ink max-sm:text-[15px]">{{ fmtDuration(stats.week) }}</div>
-        </div>
-        <div>
-          <div class="text-[11px] text-ink-3">总计</div>
-          <div class="text-lg font-semibold text-ink max-sm:text-[15px]">{{ fmtDuration(stats.total) }}</div>
-        </div>
-        <div>
-          <div class="text-[11px] text-ink-3">有记录</div>
-          <div class="text-lg font-semibold text-ink max-sm:text-[15px]">{{ stats.days }} 天</div>
+      <div class="flex items-center gap-4 max-sm:flex-col max-sm:items-stretch max-sm:gap-2">
+        <div class="grid min-w-0 flex-1 grid-cols-4 gap-x-4 max-sm:gap-x-3">
+          <div>
+            <div class="text-[11px] text-ink-3">今天</div>
+            <div class="text-lg font-semibold text-ink max-sm:text-[15px]">{{ fmtDuration(stats.today) }}</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-ink-3">近 7 天</div>
+            <div class="text-lg font-semibold text-ink max-sm:text-[15px]">{{ fmtDuration(stats.week) }}</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-ink-3">总计</div>
+            <div class="text-lg font-semibold text-ink max-sm:text-[15px]">{{ fmtDuration(stats.total) }}</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-ink-3">有记录</div>
+            <div class="text-lg font-semibold text-ink max-sm:text-[15px]">{{ stats.days }} 天</div>
+          </div>
         </div>
 
         <!--
@@ -584,7 +584,7 @@ onBeforeUnmount(() => {
         -->
         <button
           data-tv-key="history-stats"
-          class="ml-auto shrink-0 self-center rounded-md bg-card px-3 py-1.5 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink max-sm:col-span-4 max-sm:ml-0 max-sm:w-full max-sm:py-1.5 max-sm:text-[11px]"
+          class="shrink-0 self-center rounded-md bg-card px-3 py-1.5 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink max-sm:w-full max-sm:py-1.5 max-sm:text-[11px]"
           @click="openStats()"
         >
           统计 ›
