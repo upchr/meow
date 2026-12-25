@@ -387,10 +387,14 @@ public final class GatewayServer {
     /**
      * 是否启用进程隔离。
      *
-     * <p><b>32 位默认开启</b>（2026-11-05 实测）：那类设备的 ART 在聚合搜索时
-     * 会 abort 进程，应用层修不了 GC，唯一能做的是把网关挪出主进程 ——
-     * 实测主进程存活、官方服务重启后前端自动恢复。
-     * 64 位保持进程内（少一层进程间开销，行为与改动前一致），
+     * <p><b>默认所有 ABI 都开启</b>（2026-12-25）：
+     * <ul>
+     *   <li>32 位：那类设备的 ART 在聚合搜索时会 abort 进程，应用层修不了 GC，
+     *       唯一能做的是把网关挪出主进程 —— 实测主进程存活、官方服务重启后前端自动恢复。</li>
+     *   <li>64 位：源包（尤其 Guard/wex 的 Go 代理 native .so）在部分新系统上会在
+     *       初始化阶段把整个进程带走。网关放在 {@code :spider} 后，崩的只是网关服务，
+     *       主界面不会被一起闪退，gwKeeper 还能把网关拉回来。</li>
+     * </ul>
      * 调试时可用 {@code setprop debug.meow.iso 1/0} 强制切换。
      */
     static boolean isolateMode() {
@@ -402,7 +406,7 @@ public final class GatewayServer {
         }
         if ("1".equals(v)) return true;
         if ("0".equals(v)) return false;
-        return !android.os.Process.is64Bit();
+        return true;
     }
 
     /** true = 当前代码跑在 :spider 服务进程里（由 GatewayService 置位）。 */
@@ -914,11 +918,9 @@ public final class GatewayServer {
             // OkHttp.dns() 是静态单例，进程重启后回到"只有系统 DNS"。
             // 按同一份配置重放一次 hosts/doh（缺失会自动用内置 DoH）。
             LocalDns.applyStored(appCtx);
-            // 预先把 Application 塞进 jar 的 Init 单例。
-            // 不等第一个请求：jar 里 WangPan 这类站点的 <clinit> 会在自己的线程池里
-            // 读 Init.context()，为 null 时抛 NPE 直接杀进程（实测整 App 退出）。
-            // 这里先 seed 一次，让静态初始化拿得到 Context。
-            LocalSpiderHost.seedInitNow(appCtx);
+            // ★ 不要在这里 seed 源包 Init / 探测站点类：Guard/wex 的 Init.init
+            //   会同步拉起 Go 代理 native .so，某些新系统上会在监听前把进程带走。
+            //   必须等 ApiServer.listen() 成功并写下 listening 之后再做（见下）。
             // ApiServer 在**默认包**里（后端就这一个文件不带 package），而 Java 语言
             // 规定「具名包不能 import 默认包的类」，所以这里只能反射调用。
             // 反射还有个好处：ApiServer 的静态初始化（读 DataPaths、注册 44 个站点）
@@ -996,6 +998,23 @@ public final class GatewayServer {
                     "listening on " + baseUrl() + " sites=" + LocalSites.size());
             android.util.Log.i(TAG, "gateway up on " + baseUrl()
                     + " sites=" + LocalSites.size());
+            /*
+             * ★ 监听已经就绪后再 seed/探测源包。
+             *
+             * 顺序必须是：先 listen（后端可用）→ 再初始化源包/Guard。
+             * 之前 seed 和站点类探测都在 listen 之前：Guard 的 Init.init 会同步拉起
+             * GoProxy（WexProgress + 加载 libwexproxy.so），在 Android 17/arm64 上
+             * 原生崩溃时整个进程在 listening 前就没了——表现成「正在启动后端…」
+             * 一直不成功然后闪退，日志里也没有 listening / crash.log。
+             */
+            try {
+                LocalSpiderHost.seedInitNow(appCtx);
+            } catch (Throwable ignored) {
+            }
+            try {
+                api.getMethod("runDeferredSiteProbe").invoke(null);
+            } catch (Throwable ignored) {
+            }
             /*
              * 32 位：在"还没有搜索线程/网络对象"的窗口里主动做一次 GC。
              *
@@ -1126,7 +1145,7 @@ public final class GatewayServer {
         if (ctx == null) return;
         Runnable body = () -> {
             long t0 = android.os.SystemClock.elapsedRealtime();
-            int ok = 0, fail = 0;
+            int ok = 0, fail = 0, guardLazy = 0;
             String firstErr = "";
             try {
                 Class<?> api = Class.forName("ApiServer");
@@ -1135,6 +1154,26 @@ public final class GatewayServer {
                 @SuppressWarnings("unchecked")
                 java.util.List<String> all = (java.util.List<String>) keys.invoke(null);
                 for (String key : all) {
+                    /*
+                     * ★ Guard/wex 源不在启动预热里实例化。
+                     *
+                     * 它们的构造函数会走 Init.init → GoProxy.startBlockingForInit
+                     * （WexProgress + 加载 libwexproxy.so + 起 Go 本地代理）。
+                     * 这一步在部分系统/架构上会原生崩溃；启动阶段预热等于把网关
+                     * 启动变成一次定时炸弹，且用户还没点这个源。Guard 源留到真正
+                     * 被搜索/详情调用时懒加载；网关本身在独立 :spider 进程里，
+                     * 即使懒加载时崩了也只死网关进程，不会把主界面闪退。
+                     */
+                    String baseKey = key == null ? "" : key.replaceAll("#.*$", "");
+                    if (baseKey.endsWith("Guard")) {
+                        guardLazy++;
+                        try {
+                            core.LogBuffer.info("warmup", "[" + (ok + fail + guardLazy) + "] "
+                                    + key + " lazy-guard");
+                        } catch (Throwable ignored) {
+                        }
+                        continue;
+                    }
                     try {
                         // 用 **API 站点表的 key**（与搜索完全同一个命名空间），
                         // 不能用 LocalSites 的 key：createInstance 会按 key 去
@@ -1172,7 +1211,7 @@ public final class GatewayServer {
             } catch (Throwable t) {
                 firstErr = "warmup 整体失败: " + t;
             }
-            String msg = "ok=" + ok + " fail=" + fail
+            String msg = "ok=" + ok + " fail=" + fail + " lazyGuard=" + guardLazy
                     + " in " + (android.os.SystemClock.elapsedRealtime() - t0) + "ms"
                     + (firstErr.isEmpty() ? "" : " (" + firstErr + ")");
             /*

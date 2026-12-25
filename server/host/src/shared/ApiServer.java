@@ -302,8 +302,17 @@ public class ApiServer {
         // jar 的 Proxy 端口探测只覆盖 9978–9999，fpk 的 30011 不在范围内
         core.Jars.pinProxyPort(port);
         // 启动时也要算一次「未生效站点」：否则加密壳/jar 未装载的站在
-        // 点开时只会回"缺少依赖类"，而不是导入期那句话（issue #10）
-        computeUnsupportedReasons();
+        // 点开时只会回"缺少依赖类"，而不是导入期那句话（issue #10）。
+        //
+        // ★ Android/TV 延后到监听之后（GatewayServer 在 listen 成功后调用
+        //   runDeferredSiteProbe）：它会通过 Bridge 类加载钩子 prepare 所有源 jar
+        //   并探测站点类；Guard 源包在这条链上有概率触发原生 Go 代理初始化。
+        //   不能让源包初始化跑在网关监听之前，否则后端还没起来进程就可能没了。
+        if (platform.Bridge.context() == null) {
+            computeUnsupportedReasons();
+        } else {
+            SITE_PROBE_DEFERRED = true;
+        }
         // 健康域已搬到 routes.HealthRoutes：先把核心注册表以最小接口注入，
         // 再让它读回落盘状态。注入必须在 load 之前——load 之后立刻可能有
         // 并发请求查 isSkipped，那时还没绑定就会 NPE。
@@ -25687,6 +25696,22 @@ public class ApiServer {
         } catch (Throwable t) {
             return new JSONArray();
         }
+    }
+
+    /** Android/TV：站点探测延后到网关 listen 成功之后再跑（见 initAfterArgs）。 */
+    private static volatile boolean SITE_PROBE_DEFERRED = false;
+
+    /**
+     * 网关监听成功后的补跑入口（TV/Android）。
+     *
+     * <p>必须在 {@code ApiServer.listen()} 返回、ProcessLog 写下 listening 之后调用：
+     * 先保证后端可用，再去 prepare 源 jar / 探测站点类，避免 Guard/wex 初始化
+     * 原生崩溃把还在监听前的进程带走。
+     */
+    public static void runDeferredSiteProbe() {
+        if (!SITE_PROBE_DEFERRED) return;
+        SITE_PROBE_DEFERRED = false;
+        computeUnsupportedReasons();
     }
 
     private static void computeUnsupportedReasons() {
