@@ -128,6 +128,12 @@ describe('首页筛选收纳（方案 1）', () => {
     // 外层只负责纵向排列，不能保留 overflow-x-auto 导致两行一起滚
     expect(view).toContain('class="-mx-6 mb-3 flex flex-col gap-1.5 px-6 max-sm:-mx-3 max-sm:mb-2 max-sm:px-3"')
   })
+
+  it('TV 筛选胶囊焦点环用内嵌双环，避免被横滚容器裁切', () => {
+    const css = readFileSync(join(__dirname, '..', 'src', 'styles', 'tokens.css'), 'utf8')
+    expect(css).toContain("html[data-tv='1'] .filter-chips-row .meow-tv-focus")
+    expect(css).toContain('inset 0 0 0 3px var(--color-accent)')
+  })
 })
 
 describe('红果首页分类兜底', () => {
