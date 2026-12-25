@@ -307,32 +307,42 @@ public final class CmsSource {
             // 连不上、或这个站不返回 class：只能给"最新更新"，至少别让首页整行空着。
             // 网络失败用短 TTL，避免一次超时把"分类不可用"记 10 分钟。
             Cache only = new Cache(homeJson(null, false), null, first == null ? FAIL_TTL_MS : TTL_MS);
-            CACHE.put(base, only);
+            /*
+             * 内置红果（invoke 传了 readMs）走本机 Node 门面，首启 Node 还没监听时
+             * 会瞬时 ConnectException；这里若把单标签兜底缓存 60 秒，随后 category
+             * 已经能通、首页却只剩「最新更新」（2026-12-25 用户报障）。失败不落缓存，
+             * 由 ApiServer 对内置 home 做短退避重试。
+             */
+            if (!isBuiltinCall()) CACHE.put(base, only);
             return only;
-        }
-
-        String probeId = null;
-        for (int i = 0; i < classes.length(); i++) {
-            JSONObject o = classes.optJSONObject(i);
-            if (o == null) continue;
-            if (o.optInt("type_pid", 0) != 0) continue;  // 子分类一般不认，先拿一级的
-            probeId = o.optString("type_id", "");
-            if (!probeId.isEmpty()) break;
         }
 
         String param = null;
         boolean netFail = false;
-        if (probeId != null && !probeId.isEmpty()) {
-            for (String p : new String[]{"t", "type_id"}) {
-                JSONObject t = get(base, "ac=detail&pg=1&" + p + "=" + enc(probeId));
-                if (t == null) {
-                    // 这次没连上 ≠ 这个站不支持分类，不能按 10 分钟缓存
-                    netFail = true;
-                    continue;
-                }
-                if (typeMatches(t, probeId)) {
-                    param = p;
-                    break;
+        if (isBuiltinCall()) {
+            // 内置红果门面固定认 t，不需要再用上游 detail 探测（既慢又会因冷启动误降级）
+            param = "t";
+        } else {
+            String probeId = null;
+            for (int i = 0; i < classes.length(); i++) {
+                JSONObject o = classes.optJSONObject(i);
+                if (o == null) continue;
+                if (o.optInt("type_pid", 0) != 0) continue;  // 子分类一般不认，先拿一级的
+                probeId = o.optString("type_id", "");
+                if (!probeId.isEmpty()) break;
+            }
+            if (probeId != null && !probeId.isEmpty()) {
+                for (String p : new String[]{"t", "type_id"}) {
+                    JSONObject t = get(base, "ac=detail&pg=1&" + p + "=" + enc(probeId));
+                    if (t == null) {
+                        // 这次没连上 ≠ 这个站不支持分类，不能按 10 分钟缓存
+                        netFail = true;
+                        continue;
+                    }
+                    if (typeMatches(t, probeId)) {
+                        param = p;
+                        break;
+                    }
                 }
             }
         }
@@ -340,6 +350,27 @@ public final class CmsSource {
                 netFail && param == null ? FAIL_TTL_MS : TTL_MS);
         CACHE.put(base, fresh);
         return fresh;
+    }
+
+    /** 内置源调用会带 readMs（ThreadLocal override），用于跳过失败兜底缓存与固定参数探测。 */
+    private static boolean isBuiltinCall() {
+        Integer read = READ_MS_OVERRIDE.get();
+        return read != null && read > 0;
+    }
+
+    /** 是否是探测失败时的单「最新更新」兜底响应（供 ApiServer 决定要不要短退避重试）。 */
+    public static boolean isFallbackHome(String json) {
+        if (json == null || json.isEmpty()) return false;
+        try {
+            JSONArray arr = new JSONObject(json).optJSONArray("class");
+            if (arr == null || arr.length() != 1) return false;
+            JSONObject only = arr.optJSONObject(0);
+            if (only == null) return false;
+            return "".equals(only.optString("type_id", ""))
+                    && "最新更新".equals(only.optString("type_name", ""));
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /** 返回的条目里有 type_id 且都等于请求值 → 这个参数真的生效了。 */

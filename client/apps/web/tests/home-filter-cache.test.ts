@@ -104,3 +104,61 @@ describe('首页筛选快照与切源隔离', () => {
     expect(fn).toContain('saveHomeSnap()')
   })
 })
+
+describe('首页筛选收纳（方案 1）', () => {
+  it('默认最多 2 行、每行最多 8 项，额外项走更多筛选弹框', () => {
+    expect(view).toContain('const FILTER_INLINE_ROWS = 2')
+    expect(view).toContain('const FILTER_INLINE_OPTIONS = 8')
+    expect(view).toContain('filterGroups.value.slice(0, FILTER_INLINE_ROWS)')
+    expect(view).toContain('g.value.slice(0, FILTER_INLINE_OPTIONS)')
+    expect(view).toContain('更多筛选')
+    expect(view).toContain('data-filter-more')
+    expect(view).toContain('applyFilterDraft')
+    expect(view).toContain('resetFilterDraft')
+  })
+
+  it('每行独立横向滚动，不再共用外层 scrollLeft', () => {
+    expect(view).toContain('class="filter-chips-scroll no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"')
+    expect(view).toContain("el.closest('.filter-chips-scroll')")
+    // 外层只负责纵向排列，不能保留 overflow-x-auto 导致两行一起滚
+    expect(view).toContain('class="-mx-6 mb-3 flex flex-col gap-1.5 px-6 max-sm:-mx-3 max-sm:mb-2 max-sm:px-3"')
+  })
+})
+
+describe('红果首页分类兜底', () => {
+  const cms = readFileSync(
+    join(__dirname, '..', '..', '..', '..', 'server', 'host', 'src', 'shared', 'sources', 'CmsSource.java'),
+    'utf8',
+  )
+  const api = readFileSync(
+    join(__dirname, '..', '..', '..', '..', 'server', 'host', 'src', 'shared', 'ApiServer.java'),
+    'utf8',
+  )
+
+  it('内置红果探测失败不缓存单「最新更新」兜底，且直接用固定 t 参数', () => {
+    expect(cms).toContain('if (!isBuiltinCall()) CACHE.put(base, only)')
+    expect(cms).toContain('if (isBuiltinCall()) {')
+    expect(cms).toContain('param = "t"')
+    expect(cms).toContain('public static boolean isFallbackHome(String json)')
+  })
+
+  it('内置红果 /home 遇到兜底响应时短退避重试，等 Node 门面就绪', () => {
+    expect(api).toContain('sources.CmsSource.isFallbackHome(out)')
+    expect(api).toContain('long[] waits = {250L, 500L, 800L, 1200L, 1800L, 2500L}')
+    // 静默刷新拿到单标签兜底时不能覆盖缓存里的完整分类
+    expect(view).toContain('isHongguoFallbackHome(h)')
+    expect(view).toContain('classes.value.length > 1')
+  })
+})
+
+describe('设置页读完/切仓滚动到预览卡', () => {
+  const settings = readFileSync(join(__dirname, '..', 'src', 'views', 'SettingsView.vue'), 'utf8')
+
+  it('单仓预览生成后自动滚到 data-cfg-preview（宽屏内容容器 / 窄屏 window）', () => {
+    expect(settings).toContain('void revealCfgPreview()')
+    expect(settings).toContain('async function revealCfgPreview()')
+    expect(settings).toContain("document.querySelector<HTMLElement>('[data-cfg-preview]')")
+    expect(settings).toContain('scrollContainerTo(c, Math.max(0, top))')
+    expect(settings).toContain('scrollWindowTo(Math.max(0, top))')
+  })
+})

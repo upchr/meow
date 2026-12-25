@@ -50,6 +50,22 @@ const filterGroups = computed<FilterGroup[]>(() => {
   if (!tid) return []
   return allFilters.value[tid] || []
 })
+/** 首页筛选默认只铺 2 行，每行最多 8 个选项；超出收进「更多筛选」弹框（方案 1）。 */
+const FILTER_INLINE_ROWS = 2
+const FILTER_INLINE_OPTIONS = 8
+const visibleFilterGroups = computed(() => filterGroups.value.slice(0, FILTER_INLINE_ROWS))
+const hiddenFilterGroupCount = computed(() =>
+  Math.max(0, filterGroups.value.length - FILTER_INLINE_ROWS),
+)
+const activeFilterCount = computed(() => {
+  let n = 0
+  for (const g of filterGroups.value) {
+    if (activeFilters.value[g.key] !== undefined) n++
+  }
+  return n
+})
+const filterMoreOpen = ref(false)
+const filterDraft = ref<Record<string, string>>({})
 const list = ref<VodItem[]>([])
 /**
  * 翻页预取出来的页面（index >= eagerFrom）封面直接 eager：
@@ -73,6 +89,21 @@ const isBiliSite = computed(() => {
 })
 function isBiliAccount(tid: string): boolean {
   return tid === BILI_ACCOUNT_TID
+}
+function isHongguoKey(key: string): boolean {
+  if (!key) return false
+  if (key === '红果') return true
+  const s = store.sites.find((x) => x.key === key)
+  return String(s?.api || '') === 'builtin:hongguo'
+}
+/** 红果 Node 门面未就绪时的单标签兜底（不是正常分类）。 */
+function isHongguoFallbackHome(h: { class?: HomeClass[] }): boolean {
+  const cs = h.class || []
+  return (
+    cs.length === 1 &&
+    String(cs[0]?.type_id || '') === '' &&
+    String(cs[0]?.type_name || '') === '最新更新'
+  )
 }
 /** 默认分类永远跳过「配置」伪胶囊。 */
 function firstRealTid(cs: HomeClass[]): string {
@@ -711,6 +742,11 @@ async function loadHome(retry = 0, silent = false) {
   try {
     const h = await fetchHome(siteAtStart)
     if (seq !== homeSeq) return
+    // 红果冷启动 Node 未就绪时的单「最新更新」兜底不能覆盖缓存里的完整分类
+    if (isHongguoKey(siteAtStart) && isHongguoFallbackHome(h) && silent && classes.value.length > 1) {
+      scheduleSilentHomeRetry(siteAtStart)
+      return
+    }
     const nextClasses = h.class || []
     const nextList = h.list || []
     const nextFilters = normalizeFilterMap(h.filters)
@@ -1186,7 +1222,14 @@ async function confirmBiliClear(): Promise<void> {
   }
 }
 function onBiliListEscape(e: KeyboardEvent): void {
-  if (e.key !== 'Escape' || !biliClearConfirm.value) return
+  if (e.key !== 'Escape') return
+  if (filterMoreOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeFilterMore()
+    return
+  }
+  if (!biliClearConfirm.value) return
   e.preventDefault()
   e.stopPropagation()
   cancelBiliClear()
@@ -1194,6 +1237,8 @@ function onBiliListEscape(e: KeyboardEvent): void {
 onMounted(() => document.addEventListener('keydown', onBiliListEscape, true))
 onBeforeUnmount(() => document.removeEventListener('keydown', onBiliListEscape, true))
 watch(activeTid, () => {
+  filterMoreOpen.value = false
+  filterDraft.value = {}
   resetBiliManageUi()
   clearBiliListNotice()
 })
@@ -1246,14 +1291,33 @@ useSwipeTabs(rootEl, {
 })
 
 /** 分类筛选（B 站 分区/番剧/影视 等）：切换后重拉第一页；默认高亮每组第一项。 */
-function filterActive(g: FilterGroup, idx: number, v: string): boolean {
-  const cur = activeFilters.value[g.key]
+function filterActive(
+  values: Record<string, string>,
+  g: FilterGroup,
+  idx: number,
+  v: string,
+): boolean {
+  const cur = values[g.key]
   return cur === undefined ? idx === 0 : cur === v
 }
-function pickFilter(key: string, value: string): void {
-  const next = { ...activeFilters.value }
-  if (!value || next[key] === value) delete next[key]
-  else next[key] = value
+function inlineFilterOptions(g: FilterGroup): FilterGroup['value'] {
+  if (g.value.length <= FILTER_INLINE_OPTIONS) return g.value
+  const shown = g.value.slice(0, FILTER_INLINE_OPTIONS)
+  // 已选项若排在后面要带出来，否则收起时看不到当前选了什么
+  const cur = activeFilters.value[g.key]
+  if (cur !== undefined) {
+    const hit = g.value.find((o) => o.v === cur)
+    if (hit && !shown.some((o) => o.v === hit.v)) shown.push(hit)
+  }
+  return shown
+}
+function sameFilterValues(a: Record<string, string>, b: Record<string, string>): boolean {
+  const ak = Object.keys(a)
+  const bk = Object.keys(b)
+  if (ak.length !== bk.length) return false
+  return ak.every((k) => a[k] === b[k])
+}
+function commitFilters(next: Record<string, string>): void {
   activeFilters.value = next
   if (!site.value || !activeTid.value) return
   window.scrollTo({ top: 0 })
@@ -1263,12 +1327,46 @@ function pickFilter(key: string, value: string): void {
     if (needsMoreFill()) loadMore()
   })()
 }
+function pickFilter(key: string, value: string): void {
+  const next = { ...activeFilters.value }
+  if (!value || next[key] === value) delete next[key]
+  else next[key] = value
+  commitFilters(next)
+}
+function openFilterMore(): void {
+  filterDraft.value = { ...activeFilters.value }
+  filterMoreOpen.value = true
+  void nextTick(() => {
+    const el = document.querySelector<HTMLElement>('[data-filter-more] [data-tv-first]')
+    if (!el) return
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(el, true)
+    else el.focus()
+  })
+}
+function closeFilterMore(): void {
+  filterMoreOpen.value = false
+}
+function toggleDraftFilter(key: string, value: string): void {
+  const next = { ...filterDraft.value }
+  if (!value || next[key] === value) delete next[key]
+  else next[key] = value
+  filterDraft.value = next
+}
+function resetFilterDraft(): void {
+  filterDraft.value = {}
+}
+function applyFilterDraft(): void {
+  const next = { ...filterDraft.value }
+  filterMoreOpen.value = false
+  if (sameFilterValues(next, activeFilters.value)) return
+  commitFilters(next)
+}
 
 /** 横向筛选胶囊行（分类胶囊下方）：TV 方向键聚焦时把当前项滚到该行可视区中间 */
 function centerFilterChip(el: HTMLElement | null, behavior: ScrollBehavior = 'smooth'): void {
   if (!el) return
-  const row = el.closest('.filter-chips-row') as HTMLElement | null
-  const box = row?.parentElement
+  const box = el.closest('.filter-chips-scroll') as HTMLElement | null
   if (!box) return
   const er = el.getBoundingClientRect()
   const br = box.getBoundingClientRect()
@@ -1517,6 +1615,8 @@ watch(
     homePending = false
     filterRefreshSeq++
     filterRefreshPending = false
+    filterMoreOpen.value = false
+    filterDraft.value = {}
     loading.value = false
     /*
      * 有会话缓存就先铺上再后台刷新（返回体感，2026-11-30 性能批）。
@@ -1633,32 +1733,51 @@ watch(
         {{ c.type_name }}
       </button>
     </div>
-    <!-- B 站分类下的筛选（分区/番剧/影视等）：横向胶囊行，放在分类胶囊下方；TV 方向键聚焦自动滚入可视区 -->
+    <!-- 筛选胶囊：默认最多 2 行、每行最多 8 项，超出走「更多筛选」弹框；每行独立横滑（方案 1） -->
     <div
       v-if="filterGroups.length"
-      class="no-scrollbar -mx-6 mb-3 flex flex-col gap-1.5 overflow-x-auto px-6 max-sm:-mx-3 max-sm:mb-2 max-sm:px-3"
+      class="-mx-6 mb-3 flex flex-col gap-1.5 px-6 max-sm:-mx-3 max-sm:mb-2 max-sm:px-3"
       @focusin="onFilterFocus"
     >
       <div
-        v-for="g in filterGroups"
+        v-for="g in visibleFilterGroups"
         :key="g.key"
-        class="filter-chips-row flex w-max items-center gap-1.5"
+        class="filter-chips-row flex min-w-0 items-center gap-1.5"
       >
         <span class="shrink-0 text-[11px] text-ink-3">{{ g.name }}</span>
+        <div class="filter-chips-scroll no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+          <button
+            v-for="(opt, oi) in inlineFilterOptions(g)"
+            :key="opt.v"
+            type="button"
+            :aria-pressed="filterActive(activeFilters, g, oi, opt.v)"
+            class="shrink-0 rounded-full border px-2.5 py-1 text-xs transition"
+            :class="
+              filterActive(activeFilters, g, oi, opt.v)
+                ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+                : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
+            "
+            @click="pickFilter(g.key, opt.v)"
+          >
+            {{ opt.n }}
+          </button>
+          <button
+            v-if="g.value.length > FILTER_INLINE_OPTIONS"
+            type="button"
+            class="shrink-0 rounded-full border border-dashed border-line bg-card px-2.5 py-1 text-xs text-ink-3 transition hover:border-accent/40 hover:text-accent"
+            @click="openFilterMore"
+          >
+            更多
+          </button>
+        </div>
+      </div>
+      <div v-if="hiddenFilterGroupCount > 0" class="flex items-center">
         <button
-          v-for="(opt, oi) in g.value"
-          :key="opt.v"
           type="button"
-          :aria-pressed="filterActive(g, oi, opt.v)"
-          class="shrink-0 rounded-full border px-2.5 py-1 text-xs transition"
-          :class="
-            filterActive(g, oi, opt.v)
-              ? 'border-accent/50 bg-accent/15 font-medium text-accent'
-              : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
-          "
-          @click="pickFilter(g.key, opt.v)"
+          class="rounded-full border border-accent/40 bg-accent/10 px-3 py-1 text-xs font-medium text-accent transition hover:bg-accent/20"
+          @click="openFilterMore"
         >
-          {{ opt.n }}
+          更多筛选<template v-if="activeFilterCount"> · 已选 {{ activeFilterCount }}</template>
         </button>
       </div>
     </div>
@@ -2086,6 +2205,84 @@ watch(
       </div>
     </div>
   </div>
+
+  <!-- 全部筛选弹框（方案 1）：默认行数/选项收起后从这里看全部 -->
+  <Teleport to="body">
+    <div
+      v-if="filterMoreOpen"
+      data-filter-more
+      data-tv-scope
+      data-tv-keep-open
+      class="fixed inset-0 z-[230] flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+      @click.self="closeFilterMore"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="全部筛选"
+        class="glass-dialog flex max-h-[85vh] w-full max-w-2xl flex-col rounded-t-2xl border border-line text-ink shadow-2xl sm:rounded-2xl"
+      >
+        <div class="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
+          <h3 class="text-sm font-medium">筛选</h3>
+          <button
+            type="button"
+            class="rounded-md border border-line bg-field px-2.5 py-1 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            @click="closeFilterMore"
+          >
+            关闭
+          </button>
+        </div>
+        <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+          <div v-for="(g, gi) in filterGroups" :key="'more-' + g.key">
+            <div class="mb-1.5 text-xs text-ink-3">{{ g.name }}</div>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="(opt, oi) in g.value"
+                :key="opt.v"
+                type="button"
+                :data-tv-first="gi === 0 && oi === 0 ? '' : undefined"
+                :aria-pressed="filterActive(filterDraft, g, oi, opt.v)"
+                class="rounded-full border px-3 py-1.5 text-xs transition"
+                :class="
+                  filterActive(filterDraft, g, oi, opt.v)
+                    ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+                    : 'border-line bg-card text-ink-2 hover:border-accent/30 hover:bg-card-hover hover:text-ink'
+                "
+                @click="toggleDraftFilter(g.key, opt.v)"
+              >
+                {{ opt.n }}
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="flex shrink-0 items-center gap-2 border-t border-line px-4 py-3">
+          <button
+            type="button"
+            class="rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+            :disabled="!Object.keys(filterDraft).length"
+            @click="resetFilterDraft"
+          >
+            重置
+          </button>
+          <span class="min-w-0 flex-1" />
+          <button
+            type="button"
+            class="rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            @click="closeFilterMore"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="rounded-md bg-accent px-4 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim"
+            @click="applyFilterDraft"
+          >
+            完成
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 
   <!-- B 站源账号/登录/配置弹层（由第一个「配置」伪胶囊打开） -->
   <BiliAccountDialog
