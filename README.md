@@ -88,9 +88,12 @@
 
 - **源站时效**：不少源的播放地址绑定客户端 IP，几分钟后过期。
 - **线路存活**：上游源经常整条失效，需要手动换线。
-- **type 0 源**：需要浏览器解析，后端没有 WebView，Web 端不支持。
+- **type 0 源**：Web / PC 后端没有 WebView，只能服务端抓 HTML 近似解析（苹果CMS `player_aaaa`、JSON 内嵌 m3u8 等）；纯前端 JS 拼出的地址拿不到，TV 端可完整解析。
 - **多画质**：多数第三方源只在播放失败页提供「换个画质」，没有常驻选择器；**内置 B 站源**在播放页 B 菜单支持清晰度/编码切换。
-- **部分投影仪**：Android 9 / armeabi-v7a 设备上聚合搜索可能崩溃，尚未修复。
+- **部分投影仪**：Android 9 / armeabi-v7a 上的 32 位聚合搜索 GC 崩溃尚未根治；已隔离到 `:spider` 独立进程并自动退避重试，主界面不受影响。
+- **iPhone / iPad**：IPA 未签名需自签，免费 Apple ID 7 天过期；端内无 ffmpeg 转码，纯 ARM32 壳包与 Guard 站点转发仍不支持。
+
+完整清单（各端边界、缓存 / 弹幕、TV 专项等）见 [已知限制](https://upchr.github.io/meow/reference/limits.html)。
 
 </details>
 
@@ -112,10 +115,10 @@
 
 猫窝不内置第三方爬虫片源或盗版源包；除少量免配置公开入口（豆瓣元数据、红果短剧、哔哩哔哩内置源）外，站点配置、爬虫包与令牌均由用户自行准备、导入和更新。下表列出常见生态叫法、配置入口与上游参考（上游仅表示格式/协议来源，不代表项目内置或背书其内容）：
 
-<details open>
+<details>
 <summary><strong>支持的源生态与源包</strong>（CatVod/TVBox/Fongmi、drpy / drpy2、Python、Park、HGhubX、HPP、猫影视/猫源、苹果CMS、多仓/源服务、直播源）</summary>
 
-**🟢 无需额外运行时**
+**一、无需额外运行时**
 
 | 源类型 | 配置 / 站点写法 | 怎么用 | 上游 / 参考 |
 |---|---|---|---|
@@ -124,13 +127,13 @@
 | 📦 多仓 / 源仓索引与源服务 | `{"urls":[...]}`；静态目录源服务 | 探测各仓选一个导入；可发布 `config.all.json` + 爬虫包 + 引擎源目录；支持图片包 / Base64 伪装 | [Fongmi/TV](https://github.com/Fongmi/TV)（`parseDepot` 语义） |
 | 📺 直播源 | IPTV `m3u` / `txt`、TVBox / 源包 `lives[]`、网页直播频道 | 设置页维护、刷新和排序；逐线路请求头、EPG / 回看、验活；TV 网页直播虚拟鼠标 | [Fongmi/TV](https://github.com/Fongmi/TV)（`lives[]` 兼容） |
 
-**🔌 需 spider 包（jar / dex）**
+**二、需 spider 包（jar / dex）**
 
 | 源类型 | 配置 / 站点写法 | 怎么用 | 上游 / 参考 |
 |---|---|---|---|
 | 🔌 CatVod / TVBox / Fongmi 爬虫包 | `csp_XXX`；`config.json` / `config.all.json` + 顶层 `spider` jar | 支持 dex / class、站点级扩展 jar、Guard 加固壳与 `spiderJvm` 兼容字段 | [Fongmi/TV](https://github.com/Fongmi/TV)、[CatVodSpider](https://github.com/FongMi/CatVodSpider) |
 
-**🟩 需 Node 运行时**
+**三、需 Node 运行时**
 
 | 源类型 | 配置 / 站点写法 | 怎么用 | 上游 / 参考 |
 |---|---|---|---|
@@ -141,7 +144,7 @@
 | ⚡ HPP 插件源 | `hpp:<id>`，顶层 `hppSources` | 内置 HPP 1.0 引擎，单文件 ES 模块，支持 manifest / 插件目录 | [Minireel/HGhub](https://github.com/Minireel/HGhub)（HGhub Plugin Protocol） |
 | 🐱 猫影视 / 猫源整包配置 | `index.js.md5` 入口（同目录 `index.js` / `index.config.js`） | 内置猫源引擎（Node Worker 隔离），导入后展开为标准站点；只走 Node，不支持 QuickJS | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv)（`.js.md5` 入口形态） |
 
-**🐍 需 Python 运行时**
+**四、需 Python 运行时**
 
 | 源类型 | 配置 / 站点写法 | 怎么用 | 上游 / 参考 |
 |---|---|---|---|

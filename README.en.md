@@ -88,9 +88,12 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 
 - **Source freshness**: many playback URLs are bound to client IP and expire within minutes.
 - **Line liveness**: upstream sources often die entirely; manual line switching is required.
-- **type 0 sources**: need browser-side resolution; the backend has no WebView, so unsupported on Web.
+- **type 0 sources**: the Web / PC backend has no WebView and only approximates resolution by server-side HTML sniffing (Apple CMS `player_aaaa`, m3u8 embedded in JSON, etc.); URLs assembled by pure front-end JS are out of reach, while TV can resolve them natively.
 - **Multiple qualities**: most third-party sources only offer a "try another quality" option on the playback-failure page, with no persistent selector; the **built-in Bilibili source** does support quality/codec switching in the player's B menu.
-- **Some projectors**: aggregated search may crash on Android 9 / armeabi-v7a devices; not fixed yet.
+- **Some projectors**: the 32-bit aggregated-search GC crash on Android 9 / armeabi-v7a is not fully fixed; it is isolated in a `:spider` process with automatic backoff retry, so the main UI stays up.
+- **iPhone / iPad**: the IPA is unsigned and must be self-signed; a free Apple ID expires after 7 days; no on-device ffmpeg transcoding, and pure ARM32 shell packs / Guard site forwarding are still unsupported.
+
+For the complete list (per-client boundaries, cache / danmaku, TV specifics), see [Known limitations](https://upchr.github.io/meow/reference/limits.html).
 
 </details>
 
@@ -112,10 +115,10 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 
 Meow ships no third-party scraper sources or pirated source packs; apart from a few zero-config public entry points (Douban metadata, Hongguo short dramas and the built-in Bilibili source), site configs, spider jars and tokens are prepared, imported and updated by you. The table lists common ecosystem names, config entry points and upstream references (upstream only means format/protocol origin, not bundled or endorsed content):
 
-<details open>
+<details>
 <summary><strong>Supported source ecosystem &amp; packs</strong> (CatVod/TVBox/Fongmi, drpy / drpy2, Python, Park, HGhubX, HPP, cat media / Cat source, Apple CMS, multi-repo / source service, live sources)</summary>
 
-**🟢 No extra runtime**
+**1. No extra runtime**
 
 | Source type | Config / site form | How it works | Upstream / reference |
 |---|---|---|---|
@@ -124,13 +127,13 @@ Meow ships no third-party scraper sources or pirated source packs; apart from a 
 | 📦 Multi-repo / source-repo index & source service | `{"urls":[...]}`; static-directory source service | Probes repos and lets you pick one; can publish `config.all.json` + spider jars + engine source dirs; supports image packs / Base64 wrapping | [Fongmi/TV](https://github.com/Fongmi/TV) (`parseDepot` semantics) |
 | 📺 Live sources | IPTV `m3u` / `txt`, TVBox / source-pack `lives[]`, webpage live channels | Managed, refreshed and sorted in Settings; per-line headers, EPG / catch-up, liveness summary; virtual cursor on TV web live | [Fongmi/TV](https://github.com/Fongmi/TV) (`lives[]` compatibility) |
 
-**🔌 Requires a spider pack (jar / dex)**
+**2. Requires a spider pack (jar / dex)**
 
 | Source type | Config / site form | How it works | Upstream / reference |
 |---|---|---|---|
 | 🔌 CatVod / TVBox / Fongmi spider packs | `csp_XXX`; `config.json` / `config.all.json` + top-level `spider` jar | dex / class, per-site extension jars, hardened Guard shells and `spiderJvm` compatibility field | [Fongmi/TV](https://github.com/Fongmi/TV), [CatVodSpider](https://github.com/FongMi/CatVodSpider) |
 
-**🟩 Requires Node runtime**
+**3. Requires Node runtime**
 
 | Source type | Config / site form | How it works | Upstream / reference |
 |---|---|---|---|
@@ -141,7 +144,7 @@ Meow ships no third-party scraper sources or pirated source packs; apart from a 
 | ⚡ HPP plugin sources | `hpp:<id>`, top-level `hppSources` | Built-in HPP 1.0 engine, single-file ES modules with manifest / plugin directory | [Minireel/HGhub](https://github.com/Minireel/HGhub) (HGhub Plugin Protocol) |
 | 🐱 Cat media / Cat source bundle | `index.js.md5` entry (with `index.js` / `index.config.js` alongside) | Built-in Cat source engine in an isolated Node worker; expands into standard sites; Node only, no QuickJS fallback | [qfw66/xiugou-tv](https://github.com/qfw66/xiugou-tv) (`.js.md5` entry form) |
 
-**🐍 Requires Python runtime**
+**4. Requires Python runtime**
 
 | Source type | Config / site form | How it works | Upstream / reference |
 |---|---|---|---|
