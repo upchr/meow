@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchCategory, fetchDetail, fetchHome, proxyImage } from '@/api'
 import { networkErrorText, nextRetryDelay } from '@/api/networkRetry'
-import type { FilterGroup, HomeClass, HomeResult, VodItem } from '@/api/types'
+import type { FilterGroup, HomeClass, VodItem } from '@/api/types'
 import PosterCard from '@/components/common/PosterCard.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -25,6 +25,7 @@ import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import { isLandscapeViewport } from '@/compat/deviceForm'
 import { cleanIntro } from '@/utils/introText'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
+import { normalizeFilterMap } from '@/utils/filterCache'
 import { listBiliDisliked } from '@/utils/biliInteract'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
@@ -32,13 +33,22 @@ useReturnRestore('home')
 
 const store = useAppStore()
 
-const home = ref<HomeResult | null>(null)
 const classes = ref<HomeClass[]>([])
 const activeTid = ref('')
 const activeFilters = ref<Record<string, string>>({})
+/**
+ * 当前源所有分类的筛选组定义（`/home` 的 filters 原样按分类 id 保存）。
+ *
+ * <p>不能只放在一次性的 home 响应里：从详情返回时组件会重挂，必须和片单一起
+ * 写进 HomeSnap，否则缓存片单先出来、筛选条要等静默 /home 回来才出现，静默
+ * 失败时整个页面生命周期都不显示。切源时由 restoreHomeSnap 整份覆盖，避免
+ * 上一源的 filters 串到当前分类 id 相同的源上。
+ */
+const allFilters = ref<Record<string, FilterGroup[]>>({})
 const filterGroups = computed<FilterGroup[]>(() => {
-  if (!activeTid.value || !home.value?.filters) return []
-  return home.value.filters[activeTid.value] || []
+  const tid = String(activeTid.value || '')
+  if (!tid) return []
+  return allFilters.value[tid] || []
 })
 const list = ref<VodItem[]>([])
 /**
@@ -93,7 +103,10 @@ function retryHome() {
 }
 function onDeviceOnline() {
   deviceOffline.value = false
-  if (online.value && (!list.value.length || contentOffline.value)) void loadHome()
+  if (online.value && (silentHomeFailed || !list.value.length || contentOffline.value)) {
+    clearSilentRetry()
+    void loadHome(0, list.value.length > 0)
+  }
 }
 function onDeviceOffline() {
   deviceOffline.value = true
@@ -408,7 +421,12 @@ function openResumeDetail(): void {
  * 还要在窗口重新获得焦点 / 页面回到可见时重读一次（播放页返回首页时命中）。
  */
 function onResumeVisible(): void {
-  if (document.visibilityState === 'visible') refreshResume()
+  if (document.visibilityState !== 'visible') return
+  refreshResume()
+  if (silentHomeFailed && online.value && site.value) {
+    clearSilentRetry()
+    void loadHome(0, true)
+  }
 }
 
 onMounted(() => {
@@ -443,6 +461,9 @@ if (typeof window !== 'undefined') {
 }
 
 onBeforeUnmount(() => {
+  clearSilentRetry()
+  filterRefreshSeq++
+  filterRefreshPending = false
   window.removeEventListener('meow:home-refresh', onHomeRefresh)
   window.removeEventListener('focus', refreshResume)
   window.removeEventListener('meow:history-changed', refreshResume)
@@ -456,6 +477,10 @@ onBeforeUnmount(() => {
 function onBackendOnline(): void {
   refreshResume()
   if (online.value && !list.value.length) void loadHome()
+  else if (online.value && (silentHomeFailed || !Object.keys(allFilters.value).length)) {
+    clearSilentRetry()
+    void loadHome(0, true)
+  }
 }
 
 /** 后端通但一个站都没有：去设置页「搜索与源」导入配置，而不是让用户以为后端挂了 */
@@ -491,7 +516,7 @@ const firstRows = computed(() => (compact.value ? 2 : 3))
 const hasMore = computed(() => pagecount.value === 0 || page.value < pagecount.value)
 
 function reset() {
-  home.value = null
+  allFilters.value = {}
   classes.value = []
   activeTid.value = ''
   activeFilters.value = {}
@@ -510,6 +535,8 @@ interface HomeSnap {
   classes: HomeClass[]
   tid: string
   filters?: Record<string, string>
+  /** 每个分类的筛选组定义；旧版本缓存没有此字段，恢复为空后由静默刷新补齐 */
+  allFilters?: Record<string, FilterGroup[]>
   list: VodItem[]
   page: number
   pagecount: number
@@ -544,11 +571,13 @@ function saveTid(s: string, tid: string): void {
 /** @returns 是否成功用缓存铺了首屏（调用方据此决定要不要出骨架） */
 function restoreHomeSnap(): boolean {
   const s = site.value
+  allFilters.value = {}
   if (!s) return false
   const hit = cacheGet<HomeSnap>(homeCacheKey(s))
   if (!hit || !hit.data?.list?.length) return false
   const snap = hit.data
   classes.value = snap.classes || []
+  allFilters.value = normalizeFilterMap(snap.allFilters)
   list.value = snap.list
   page.value = snap.page || 1
   pagecount.value = snap.pagecount || 0
@@ -571,6 +600,7 @@ function saveHomeSnap(): void {
     classes: classes.value,
     tid: activeTid.value,
     filters: activeFilters.value,
+    allFilters: allFilters.value,
     list: list.value,
     page: page.value,
     pagecount: pagecount.value,
@@ -587,8 +617,70 @@ function saveHomeSnap(): void {
 let firstLoad = true
 /** 首屏请求序号：重试与换站点都换号，旧的那次不许再收尾（同 SearchView 的 runSeq） */
 let homeSeq = 0
+/** 是否有 /home 在途；用于避免切分类时再并发补一次 filters */
+let homePending = false
+/** 最近一次拿到有效 /home 响应的时间；同一站点近期已确认过 filters，切分类不再重复打 /home */
+let lastHomeOkAt = 0
+/** 静默刷新失败/拿到空响应后的有限次重试（不打扰用户，也不无限打源站） */
+let silentRetryTimer: number | null = null
+let silentRetryCount = 0
+let silentHomeFailed = false
+/** 按需补 filters 的请求序号（换站点时作废旧响应） */
+let filterRefreshSeq = 0
+let filterRefreshPending = false
 /** 退避用（仓库没有公共 sleep 工具） */
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+function clearSilentRetry(): void {
+  if (silentRetryTimer !== null) {
+    window.clearTimeout(silentRetryTimer)
+    silentRetryTimer = null
+  }
+  silentRetryCount = 0
+}
+
+function scheduleSilentHomeRetry(siteAtStart: string): void {
+  silentHomeFailed = true
+  if (silentRetryTimer !== null || silentRetryCount >= 2) return
+  if (!online.value || site.value !== siteAtStart) return
+  const delay = silentRetryCount === 0 ? 2000 : 5000
+  silentRetryCount++
+  silentRetryTimer = window.setTimeout(() => {
+    silentRetryTimer = null
+    if (!online.value || site.value !== siteAtStart) return
+    void loadHome(0, true)
+  }, delay)
+}
+
+/**
+ * 切分类时若当前分类没有任何筛选组，可能是上次静默 /home 失败（缓存恢复的旧
+ * 快照没有 allFilters）。补一次只更新筛选定义的 /home，不打断正在加载的分类
+ * 片单；同一站点近期成功拿过完整 /home 则不再重复请求。
+ */
+async function refreshFiltersIfNeeded(tid: string): Promise<void> {
+  if (!site.value || !online.value || homePending || filterRefreshPending) return
+  if (allFilters.value[String(tid)]?.length) return
+  if (lastHomeOkAt && Date.now() - lastHomeOkAt < HOME_CACHE_TTL) return
+  const siteAtStart = site.value
+  const seq = ++filterRefreshSeq
+  filterRefreshPending = true
+  try {
+    const h = await fetchHome(siteAtStart)
+    if (seq !== filterRefreshSeq || site.value !== siteAtStart) return
+    const next = normalizeFilterMap(h.filters)
+    const meaningful = Boolean(h.class?.length || Object.keys(next).length)
+    if (!meaningful) return
+    if (Object.keys(next).length) {
+      allFilters.value = next
+      saveHomeSnap()
+    }
+    lastHomeOkAt = Date.now()
+  } catch {
+    /* 补齐失败保持现状；下次切分类/恢复可见会再试 */
+  } finally {
+    if (seq === filterRefreshSeq) filterRefreshPending = false
+  }
+}
 
 /**
  * @param retry 内部用：本页首屏已经自动重试过几次（见 catch 里的退避）
@@ -611,6 +703,7 @@ async function loadHome(retry = 0, silent = false) {
   }
   const seq = ++homeSeq
   const siteAtStart = site.value
+  homePending = true
   if (!silent) {
     loading.value = true
     error.value = ''
@@ -618,9 +711,29 @@ async function loadHome(retry = 0, silent = false) {
   try {
     const h = await fetchHome(siteAtStart)
     if (seq !== homeSeq) return
-    contentOffline.value = false
-    home.value = h
-    classes.value = h.class || []
+    const nextClasses = h.class || []
+    const nextList = h.list || []
+    const nextFilters = normalizeFilterMap(h.filters)
+    const meaningful = Boolean(nextClasses.length || nextList.length || Object.keys(nextFilters).length)
+    if (!meaningful && silent) {
+      // 静默刷新拿到空对象（例如内置 B 站 Node 冷启动）：保留缓存里的分类/filters，退避重试
+      scheduleSilentHomeRetry(siteAtStart)
+      return
+    }
+    if (meaningful) {
+      contentOffline.value = false
+      clearSilentRetry()
+      silentHomeFailed = false
+      lastHomeOkAt = Date.now()
+      /*
+       * filters 按分类返回。静默刷新偶尔只给 class 不给 filters，不能拿空对象
+       * 把刚恢复出来的旧筛选组冲掉；非静默刷新（手动刷新/首次进入）才以源为准清空。
+       */
+      if (!silent || Object.keys(nextFilters).length || !Object.keys(allFilters.value).length) {
+        allFilters.value = nextFilters
+      }
+    }
+    classes.value = nextClasses
     if (classes.value.length) {
       // 记住用户上次选的分类：缓存恢复、静默刷新、换分类都靠它
       const want = activeTid.value || savedTid(siteAtStart)
@@ -662,10 +775,13 @@ async function loadHome(retry = 0, silent = false) {
       return
     }
     /*
-     * 静默刷新失败：旧内容已经在屏幕上，不报错、不重试 —— 用户不该因为
-     * 后台刷新失败看到一整块错误横幅。
+     * 静默刷新失败：旧内容已经在屏幕上，不报错；安排有限次退避重试，
+     * 恢复后补上分类/filters，不打扰用户。
      */
-    if (silent) return
+    if (silent) {
+      scheduleSilentHomeRetry(siteAtStart)
+      return
+    }
     /*
      * 冷启动竞态：保持 loading（界面是骨架屏而不是错误页），退避后再来一次。
      * 给用户的观感是"首屏慢了一点"，而不是先甩一整页 Failed to fetch。
@@ -685,6 +801,7 @@ async function loadHome(retry = 0, silent = false) {
     error.value = networkErrorText(e, '刷新')
   } finally {
     if (seq === homeSeq) {
+      homePending = false
       if (!silent) loading.value = false
       firstLoad = false
     }
@@ -804,29 +921,32 @@ function needsMoreFill() {
  */
 async function ensureFavFilters(): Promise<void> {
   if (!isBiliSite.value || activeTid.value !== 'favorite') return
-  if (home.value?.filters?.favorite) return
+  if (allFilters.value.favorite?.length) return
   try {
     const r = await fetchBiliFavFolders(site.value)
     if (!r.loggedIn || !Array.isArray(r.list) || !r.list.length) return
-    if (!home.value || activeTid.value !== 'favorite') return
-    home.value.filters = {
-      ...(home.value.filters || {}),
+    if (!isBiliSite.value || !site.value || activeTid.value !== 'favorite') return
+    allFilters.value = {
+      ...allFilters.value,
       favorite: [{
         key: 'media_id',
         name: '收藏夹',
         value: r.list.map((f) => ({ n: `${f.title} (${f.count})`, v: f.id })),
       }],
     }
+    // 收藏夹筛选是异步补的：马上写回快照，否则刚存的列表快照里没有它，返回后又会消失
+    saveHomeSnap()
   } catch {
     /* 收藏夹拉取失败不阻断收藏内容展示（后端会默认第一个收藏夹） */
   }
 }
 
 function onBiliAccountChanged(): void {
-  if (home.value?.filters && home.value.filters.favorite) {
-    const next = { ...home.value.filters }
+  if (allFilters.value.favorite) {
+    const next = { ...allFilters.value }
     delete next.favorite
-    home.value.filters = next
+    allFilters.value = next
+    saveHomeSnap()
   }
   void loadHome(0, true)
 }
@@ -1095,6 +1215,8 @@ function switchClass(tid: string) {
   window.scrollTo({ top: 0 })
   void ensureFavFilters()
   fillFirstScreen()
+  // 旧快照没有 allFilters 且上次静默 /home 失败时，切分类顺手补一次筛选定义
+  void refreshFiltersIfNeeded(tid)
   // 左右滑切换时新分类胶囊不一定在可视区，和焦点/转屏一样把它居中
   void nextTick(() => {
     const el = chipsEl.value?.querySelector<HTMLElement>('[data-chip-active="1"]')
@@ -1383,6 +1505,19 @@ watch(
     if (prev && cur && cur === prev) return
     // 离线期间不预取：等 meow:backend-online 再拉
     if (!online.value) return
+    /*
+     * 换站点先作废旧请求与重试，再恢复新站点自己的缓存；restoreHomeSnap 会
+     * 把 allFilters 整份替换成新站点快照（旧快照没有就是空），不会把上一源的
+     * 筛选条残留到当前源。
+     */
+    clearSilentRetry()
+    silentHomeFailed = false
+    lastHomeOkAt = 0
+    homeSeq++
+    homePending = false
+    filterRefreshSeq++
+    filterRefreshPending = false
+    loading.value = false
     /*
      * 有会话缓存就先铺上再后台刷新（返回体感，2026-11-30 性能批）。
      * 没有缓存（首次进 / 换站点）才 reset 出骨架。
