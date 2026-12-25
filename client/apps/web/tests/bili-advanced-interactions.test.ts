@@ -75,6 +75,28 @@ it('B 站播放页用官方高能进度曲线替换弹幕热力', () => {
     expect(DETAIL).toContain('waitMs: 4000')
   })
 
+  it('遥控器快捷打开的更多推荐关闭后不自动重开 B 菜单', () => {
+    expect(PLAY).toContain("const biliRelatedFromMenu = ref(true)")
+    expect(PLAY).toContain("openBiliRelated('shortcut')")
+    expect(PLAY).toContain('function focusAfterBiliRelatedClose()')
+    expect(PLAY).toContain("? '[data-bili-menu-toggle]'")
+    expect(PLAY).toContain(": '[data-tv-primary]'")
+    expect(PLAY).toContain('if (biliRelatedFromMenu.value)')
+    // 推荐面板是底部横向轨道，TV 左右键在卡片按钮间移动焦点。
+    expect(PLAY).toContain('data-bili-related-panel')
+    expect(PLAY).toContain('data-tv-scroll')
+    expect(PLAY).toContain('bili-related-rail')
+    expect(PLAY).toContain('overflow-x-auto')
+    // 投影仪 Chromium 66 不认 inset-x-3（inset-inline），面板会撑到全部卡片的总宽，
+    // 轨道 clientWidth === scrollWidth 不产生横向滚动 → 右键焦点跑出屏外。必须用物理 left/right。
+    expect(PLAY).toContain('absolute left-3 right-3 bottom-[4.25rem]')
+    // B 站 related 单页约 40 条；不能在播放页再截成 12 条，否则右键到末尾像失效。
+    expect(PLAY).toContain('const BILI_RELATED_LIMIT = 40')
+    expect(PLAY).toContain('.slice(0, BILI_RELATED_LIMIT)')
+    // 推荐面板属于外部 overlay；控制栏自动隐藏后播放器也不能抢左右键。
+    expect(PLAYER).toContain('if (isTvEnv() && props.externalOverlayOpen) return')
+  })
+
   it('起播失败自动降档 + 设备编码过滤', () => {
     expect(PLAY).toContain('tryBiliAutoDowngrade')
     expect(PLAY).toContain('filterBiliQualities(raw, biliDeviceCodecCaps)')

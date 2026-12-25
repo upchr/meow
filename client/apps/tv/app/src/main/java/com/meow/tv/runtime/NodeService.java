@@ -74,6 +74,7 @@ public class NodeService extends Service {
 
     private void boot() {
         try {
+            prepareProcessTempDir();
             if (!RuntimeModuleState.enabled(this)) {
                 // 用户关了：别起来，但把状态写清楚（设置页要显示"已关闭"而不是"未运行"）
                 state(false, 0, "", "");
@@ -294,6 +295,32 @@ public class NodeService extends Service {
             while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
         } catch (Throwable t) {
             android.util.Log.w("MeowNode", "copy launcher failed", t);
+        }
+    }
+
+    /**
+     * 在 native Node 启动前钉住可写临时目录。
+     *
+     * <p>部分正式 Android TV/投影 ROM 没有可写的 {@code /tmp}，而 nodejs-mobile
+     * 不会像 iOS 那样自动注入应用沙盒 {@code TMPDIR}。同步 HTTP worker 依赖临时
+     * 文件回传响应，目录不可写时会表现为 B 站等源拿到空 body。必须在
+     * {@code api.startProcess()} 前通过 {@code Os.setenv} 修改 native 进程环境；
+     * JS 入口里的兜底设置无法覆盖 Node/libuv 在更早阶段读取的环境。
+     */
+    private void prepareProcessTempDir() {
+        try {
+            File tmpDir = new File(getFilesDir(), "gateway/tmp");
+            if (!tmpDir.isDirectory() && !tmpDir.mkdirs() && !tmpDir.isDirectory()) {
+                android.util.Log.w("MeowNode", "create node tmp dir failed: " + tmpDir);
+                return;
+            }
+            String p = tmpDir.getAbsolutePath();
+            android.system.Os.setenv("TMPDIR", p, true);
+            android.system.Os.setenv("TMP", p, true);
+            android.system.Os.setenv("TEMP", p, true);
+            android.system.Os.setenv("MEOW_SYNC_HTTP_TMP", p, true);
+        } catch (Throwable t) {
+            android.util.Log.w("MeowNode", "prepare node tmp env failed", t);
         }
     }
 

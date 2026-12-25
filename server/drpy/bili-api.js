@@ -20,6 +20,8 @@ const REFERER = 'https://www.bilibili.com'
 const LIVE_REFERER = 'https://live.bilibili.com'
 
 const ACCOUNT_TID = '__bili_account__'
+// archive/related 单页候选上限；官方接口通常返回约 40 条，且没有分页参数。
+const BILI_RELATED_LIMIT = 40
 
 /** WBI 混淆表（与 PiliPlus wbi_sign.dart / newBV ApiSign.kt 一致） */
 const MIXIN_TAB = [
@@ -1854,7 +1856,8 @@ const pbpCache = new Map()
     const p = resolveUgcParams(raw)
     const j = requestApi('/x/web-interface/archive/related', p, { timeout: 4500 })
     const items = Array.isArray(j.data) ? j.data : []
-    return { list: items.slice(0, 12).map((it) => mapUgcItem(it)).filter(Boolean) }
+    // B 站该接口单页约返回 40 条且没有分页参数；TV 横向轨道保留完整候选，避免到 12 个后右键像“翻不过去”。
+    return { list: items.slice(0, BILI_RELATED_LIMIT).map((it) => mapUgcItem(it)).filter(Boolean) }
   }
 
   // ---------------------------------------------------------------- 评论

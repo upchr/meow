@@ -8535,6 +8535,9 @@ function onTvDownFocused(): boolean {
 function onKey(e: KeyboardEvent) {
   const v = video.value
   if (!v) return
+  // B 站自建浮层（更多推荐/B 菜单等）打开时，遥控器按键全部交给浮层内的 TV 焦点导航。
+  // 否则控制栏自动隐藏后，左右键会落到播放器 seek 分支，表现为推荐轨道“右键翻不过去”。
+  if (isTvEnv() && props.externalOverlayOpen) return
   // ★ 控制栏可见时，方向键要交给 tv-nav 去移动焦点，播放器不能再抢。
   //
   //   为什么：TV 上控制栏一出来，用户下一步必然是"左右选按钮、ok 触发"。

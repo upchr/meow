@@ -24,12 +24,16 @@ const { url, init, outFile, sab } = workerData
 const ctl = new Int32Array(sab)
 
 function done(state, payload) {
+  let ok = false
   try {
     fs.writeFileSync(outFile, JSON.stringify(payload))
+    ok = true
   } catch (e) {
-    // 写不进去时主线程读不到文件，会按失败处理；至少把信号放出去别让它干等
+    // 写入失败不能再回 state=1：主线程读不到文件会把失败当空响应。
+    // 改成写错误状态，主线程按失败抛出（上一条的 mp4/m3u8 请求不会静默变空）。
+    try { console.error('[sync-http] write result failed:', (e && e.message) || e) } catch (_) {}
   }
-  Atomics.store(ctl, 0, state)
+  Atomics.store(ctl, 0, ok ? state : 2)
   Atomics.notify(ctl, 0)
 }
 

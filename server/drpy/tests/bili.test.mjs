@@ -517,7 +517,16 @@ test('相关推荐与楼中楼二级回复展开（分页）', () => {
         return { status: 200, json: { code: 0, data: { bvid: 'BV1aa', aid: 99, cid: 123 } } }
       }
       if (url.includes('/x/web-interface/archive/related')) {
-        return { status: 200, json: { code: 0, data: [{ bvid: 'BV1rel', aid: 7, title: '相关视频', pic: 'https://i0.hdslb.com/r.jpg', owner: { name: 'UP' }, stat: { view: 100, danmaku: 1, like: 2 }, duration: 60 }] } }
+        const related = Array.from({ length: 41 }, (_, i) => ({
+          bvid: i === 0 ? 'BV1rel' : `BV1rel${i}`,
+          aid: 7 + i,
+          title: `相关视频${i}`,
+          pic: 'https://i0.hdslb.com/r.jpg',
+          owner: { name: 'UP' },
+          stat: { view: 100, danmaku: 1, like: 2 },
+          duration: 60,
+        }))
+        return { status: 200, json: { code: 0, data: related } }
       }
       if (url.includes('/x/v2/reply/reply')) {
         replyCalls++
@@ -529,7 +538,7 @@ test('相关推荐与楼中楼二级回复展开（分页）', () => {
     },
   })
   const rel = client.related('BV1aa')
-  assert.equal(rel.list.length, 1)
+  assert.equal(rel.list.length, 40)
   assert.equal(rel.list[0].vod_id, 'BV1rel')
   const r1 = client.replies('BV1aa', { root: '100', page: 1 })
   assert.equal(r1.replies.length, 1)

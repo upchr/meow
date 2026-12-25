@@ -2064,9 +2064,13 @@ function toggleBiliAutoNext(): void {
   } catch (_) { /* ignore */ }
 }
 const biliRelatedOpen = ref(false)
+// B 站相关推荐接口无分页，服务端最多保留约 40 条；播放页不要二次截断到一屏多一点。
+const BILI_RELATED_LIMIT = 40
 const biliRelated = ref<VodItem[]>([])
 const biliRelatedLoading = ref(false)
 const biliRelatedErr = ref('')
+/** 从 B 站菜单进入时，返回键回到 B 菜单；遥控器下键快捷进入时，关闭后直接回到播放控制。 */
+const biliRelatedFromMenu = ref(true)
 let biliRelatedSeq = 0
 
 // B 站播放页「视频信息」抽屉：简介/标签/互动数据 + 热门评论预览（完整交互仍走详情页）
@@ -2182,7 +2186,9 @@ async function loadBiliRelated(bvidArg?: string): Promise<void> {
   try {
     const r = await fetchBiliRelated(site, bvid)
     if (seq !== biliRelatedSeq) return
-    biliRelated.value = (r.list || []).filter((x) => String(x.vod_id || '') !== bvid).slice(0, 12)
+    biliRelated.value = (r.list || [])
+      .filter((x) => String(x.vod_id || '') !== bvid)
+      .slice(0, BILI_RELATED_LIMIT)
   } catch (e) {
     if (seq !== biliRelatedSeq) return
     biliRelated.value = []
@@ -2191,7 +2197,8 @@ async function loadBiliRelated(bvidArg?: string): Promise<void> {
     if (seq === biliRelatedSeq) biliRelatedLoading.value = false
   }
 }
-function openBiliRelated(): void {
+function openBiliRelated(source: 'menu' | 'shortcut' = 'menu'): void {
+  biliRelatedFromMenu.value = source === 'menu'
   biliMenuOpen.value = false
   biliQualityOpen.value = false
   biliDmOpen.value = false
@@ -2209,12 +2216,20 @@ function openBiliRelated(): void {
 }
 function onPlayerDownAgain(): void {
   if (!isBiliPlay.value || !biliRelatedTarget.value) return
-  openBiliRelated()
+  openBiliRelated('shortcut')
+}
+function focusAfterBiliRelatedClose(): void {
+  wakeBiliBar()
+  // 菜单进入：把焦点交回 B 菜单入口；快捷下键进入：交回播放/暂停主按钮，
+  // 避免焦点停在 B 入口后用户按 OK 又被理解成“重新打开 B 弹框”。
+  const selector = biliRelatedFromMenu.value
+    ? '[data-bili-menu-toggle]'
+    : '[data-tv-primary]'
+  focusTvSelector(selector, 160)
 }
 function closeBiliRelated(): void {
   biliRelatedOpen.value = false
-  wakeBiliBar()
-  focusTvSelector('[data-bili-menu-toggle]', 160)
+  focusAfterBiliRelatedClose()
 }
 function playBiliRelated(v: VodItem): void {
   const id = String(v.vod_id || '').trim()
@@ -2668,13 +2683,25 @@ watch(biliOverlayOpen, (open) => {
         biliDmReportPicked.value = null
         return true
       }
+      // 相关推荐可能来自 B 菜单，也可能是播放中按两次下键快捷唤起。
+      // 后者关闭后直接回播放控制，不能自动把 B 菜单再弹出来。
+      if (biliRelatedOpen.value) {
+        biliRelatedOpen.value = false
+        if (biliRelatedFromMenu.value) {
+          biliMenuOpen.value = true
+          wakeBiliBar()
+          void nextTick(() => focusTvSelector('[data-bili-menu-panel] button[data-tv-first]', 60))
+        } else {
+          focusAfterBiliRelatedClose()
+        }
+        return true
+      }
       const hasSubPanel =
         biliTripleOpen.value ||
         biliInfoOpen.value ||
         biliQualityOpen.value ||
         biliDmOpen.value ||
         biliDmManageOpen.value ||
-        biliRelatedOpen.value ||
         biliSubOpen.value
       if (hasSubPanel) {
         biliTripleOpen.value = false
@@ -2682,7 +2709,6 @@ watch(biliOverlayOpen, (open) => {
         biliQualityOpen.value = false
         biliDmOpen.value = false
         biliDmManageOpen.value = false
-        biliRelatedOpen.value = false
         biliSubOpen.value = false
         // 逐层关闭：B 站子面板 → B 菜单 → 控制栏 → 播放页
         biliMenuOpen.value = true
@@ -7710,7 +7736,7 @@ onBeforeUnmount(() => {
             type="button"
             data-bili-menu-related
             class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition hover:bg-white/10"
-            @click="openBiliRelated"
+            @click="openBiliRelated('menu')"
           >
             <span class="flex-1 font-medium">相关推荐</span>
             <span class="text-[11px] text-ink-3">下一集 / 更多</span>
@@ -7787,11 +7813,11 @@ onBeforeUnmount(() => {
           data-tv-scope
           data-tv-keep-open
           data-bili-related-panel
-          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[172] max-h-[calc(100%-5.5rem)] w-[min(28rem,calc(100%-1.5rem))] overflow-y-auto rounded-xl border border-white/10 bg-black/80 p-2 text-ink shadow-2xl"
+          class="pointer-events-auto absolute left-3 right-3 bottom-[4.25rem] z-[172] flex max-h-[46vh] flex-col rounded-xl border border-white/10 bg-black/80 p-2.5 text-ink shadow-2xl backdrop-blur-md"
           @click.stop
         >
-          <div class="mb-1.5 flex items-center gap-2 px-1.5 py-1">
-            <span class="flex-1 text-sm font-medium">相关推荐</span>
+          <div class="mb-2 flex shrink-0 items-center gap-2 px-1">
+            <span class="flex-1 text-sm font-medium">更多推荐</span>
             <span class="text-[11px] text-ink-3">{{ biliRelated.length }} 条</span>
             <button
               type="button"
@@ -7820,17 +7846,21 @@ onBeforeUnmount(() => {
           <div v-else-if="!biliRelated.length" class="px-2 py-4 text-center text-xs text-ink-3">
             暂无相关推荐
           </div>
-          <div v-else class="space-y-1">
+          <div
+            v-else
+            data-tv-scroll
+            class="bili-related-rail flex gap-2 overflow-x-auto overflow-y-hidden pb-1"
+          >
             <button
               v-for="(v, idx) in biliRelated"
               :key="v.vod_id"
               type="button"
               :data-tv-first="idx === 0 ? 'true' : undefined"
-              class="flex w-full items-center gap-2.5 rounded-lg p-1.5 text-left transition hover:bg-white/10"
+              class="w-44 shrink-0 rounded-lg p-1 text-left transition hover:bg-white/10 focus-visible:bg-white/10 xl:w-52"
               :title="v.vod_name"
               @click="playBiliRelated(v)"
             >
-              <div class="aspect-video w-24 shrink-0 overflow-hidden rounded bg-white/10">
+              <div class="aspect-video w-full overflow-hidden rounded-md bg-white/10">
                 <img
                   v-if="v.vod_pic"
                   :src="proxyImage(v.vod_pic)"
@@ -7840,8 +7870,10 @@ onBeforeUnmount(() => {
                   loading="lazy"
                 />
               </div>
-              <div class="min-w-0 flex-1">
-                <div class="line-clamp-2 text-xs leading-snug text-ink">{{ v.vod_name }}</div>
+              <div class="px-0.5 pb-0.5 pt-1.5">
+                <div class="line-clamp-2 min-h-[2rem] text-xs leading-snug text-ink">
+                  {{ v.vod_name }}
+                </div>
                 <div class="mt-1 truncate text-[10px] text-ink-3">
                   {{ v.vod_actor || 'UP主' }} · {{ v.vod_remarks || '' }}
                 </div>

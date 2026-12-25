@@ -45,6 +45,20 @@ function envDefault(key, value) {
 }
 
 /*
+ * Android 没有可写的 /tmp（见下方 PARKRT_CACHE 注释）。sync-http 的 worker
+ * 通道用 os.tmpdir() 下的临时文件回传响应；默认 /tmp 写不进去时，所有同步
+ * HTTP（B 站引擎、.js 源）都会“成功但拿到空 body”，表现为 B 站首页报
+ * 「nav 接口未返回 wbi_img」（投影仪 Android 9 实测）。先建好可写目录并
+ * 在加载任何引擎前把临时目录环境变量钉死。
+ */
+const TMP_DIR = path.join(GATEWAY_DIR, 'tmp')
+try { fs.mkdirSync(TMP_DIR, { recursive: true }) } catch (_) { /* 建不出来交给 sync-http 兜底探测 */ }
+envDefault('MEOW_SYNC_HTTP_TMP', TMP_DIR)
+envDefault('TMPDIR', TMP_DIR)
+envDefault('TMP', TMP_DIR)
+envDefault('TEMP', TMP_DIR)
+
+/*
  * 移动端引擎数据目录：wrapper 的 __dirname 取决于载荷来源（bundled 或下载版），
  * 统一以 FILES_DIR/gateway 为准。源脚本/状态放持久目录，不随载荷升级丢失。
  * cache 显式落到 gateway 下：Android 没有可写的 /tmp 和 /data/park-cache，
