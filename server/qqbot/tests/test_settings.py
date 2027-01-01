@@ -89,6 +89,16 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.set("auto_groups", "g1", "g1")  # 不支持按群
 
+    def test_auto_quota_high_limits(self):
+        self.store.set("auto_daily_group", 500)
+        self.store.set("auto_daily_user", 50)
+        self.store.set("auto_user_cooldown", 300)
+        self.assertEqual(self.store.value("auto_daily_group"), 500)
+        self.assertEqual(self.store.value("auto_daily_user"), 50)
+        self.assertEqual(self.store.value("auto_user_cooldown"), 300)
+        with self.assertRaises(ValueError):
+            self.store.set("auto_daily_group", 501)
+
     def test_bool_and_float_coercion(self):
         self.store.set("auto_admin_takeover", "关")
         self.assertFalse(self.store.value("auto_admin_takeover"))

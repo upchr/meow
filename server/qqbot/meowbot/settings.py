@@ -90,7 +90,7 @@ def build_specs(config) -> dict[str, Spec]:
         Spec("auto_group_gap", "同群两次间隔(秒)", "int", config.auto_group_gap, "auto",
              minimum=0, maximum=7200),
         Spec("auto_daily_group", "每群每天上限", "int", config.auto_daily_group, "auto",
-             minimum=0, maximum=200, help="0=不限"),
+             minimum=0, maximum=500, help="0=不限"),
         Spec("auto_daily_user", "每人每天上限", "int", config.auto_daily_user, "auto",
              minimum=0, maximum=50, help="0=不限"),
         Spec("auto_per_minute", "全局每分钟上限", "int", config.auto_per_minute, "auto",

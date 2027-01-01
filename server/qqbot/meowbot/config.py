@@ -369,10 +369,10 @@ class Config:
             auto_min_score=_env_float("QQBOT_AUTO_MIN_SCORE", 12.0),
             auto_min_docs=_env_int("QQBOT_AUTO_MIN_DOCS", 2),
             auto_max_chars=_env_int("QQBOT_AUTO_MAX_CHARS", 600),
-            auto_user_cooldown=_env_int("QQBOT_AUTO_USER_COOLDOWN", 600),
+            auto_user_cooldown=_env_int("QQBOT_AUTO_USER_COOLDOWN", 300),
             auto_group_gap=_env_int("QQBOT_AUTO_GROUP_GAP", 180),
-            auto_daily_group=_env_int("QQBOT_AUTO_DAILY_GROUP", 10),
-            auto_daily_user=_env_int("QQBOT_AUTO_DAILY_USER", 2),
+            auto_daily_group=_env_int("QQBOT_AUTO_DAILY_GROUP", 500),
+            auto_daily_user=_env_int("QQBOT_AUTO_DAILY_USER", 50),
             auto_per_minute=_env_int("QQBOT_AUTO_PER_MINUTE", 1),
             auto_quiet=_env("QQBOT_AUTO_QUIET"),
             # 入群欢迎：不自己欢迎，蹭 Q群管家 的欢迎消息被动回一句（默认关）
