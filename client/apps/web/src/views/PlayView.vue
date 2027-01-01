@@ -31,6 +31,7 @@ import {
   cacheIdFor,
   cancelTranscode,
   cancelTranscodeOnLeave,
+  fetchLibraryMeta,
   fetchMediaProbe,
   isStrmFile,
   libraryStream,
@@ -44,6 +45,7 @@ import {
   waitTranscode,
 } from '@/api/library'
 import { skipWindowFrom, startAtFrom, subTracksFrom, subtitleFormat } from '@/api/playExtras'
+import { fetchPanStatus } from '@/api/pan'
 import { isHi10p, nativeCanDecodeProbe, resolvePlaybackRoute, webCanDecodeVideo, webviewAudioCodecs } from '@/utils/playRoute'
 import type { MediaProbe } from '@/utils/playRoute'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
@@ -5278,6 +5280,33 @@ async function onHighDrop(p: {
   void tryTranscode(level || u, false, true, startAt, allowHevc)
 }
 
+let quarkOpenListCache: { lib: string; promise: Promise<boolean> } | null = null
+/**
+ * 当前片库是不是「夸克 + OpenList Token」登录。
+ *
+ * OpenList Token 只有 /open/v1/file/get_download_url 下载直链，拿不到网页端
+ * /file/v2/play 的转码流；非会员直链实测约 0.1~0.2MB/s，视频会一直缓冲/打不开。
+ * 失败提示必须说清这个原因，不能误导成“线路失效/格式不支持”。
+ */
+function isQuarkOpenListLibrary(): Promise<boolean> {
+  const lib = libraryLib.value
+  if (!lib) return Promise.resolve(false)
+  if (quarkOpenListCache && quarkOpenListCache.lib === lib) return quarkOpenListCache.promise
+  const promise = (async () => {
+    try {
+      const [meta, st] = await Promise.all([fetchLibraryMeta(), fetchPanStatus()])
+      const info = (meta.libs || []).find((x) => x.id === lib)
+      if (!info || info.type !== 'pan' || info.provider !== 'quark') return false
+      const q = (st.sites || []).find((s) => s.id === 'quark')
+      return !!(q && q.loggedIn && q.hasRefreshToken)
+    } catch {
+      return false
+    }
+  })()
+  quarkOpenListCache = { lib, promise }
+  return promise
+}
+
 async function onPlayerError(payload: PlayErrorPayload | string) {
   dbg('playerError', JSON.stringify(payload).slice(0, 120))
   /*
@@ -5342,6 +5371,24 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
     line: flag.value,
     traceId,
   })
+
+  if (
+    isLibraryPlay.value
+    && (kind === 'stall' || kind === 'timeout' || kind === 'network')
+    && (await isQuarkOpenListLibrary())
+  ) {
+    failureObj = createPlayFailure({
+      code: 'PLAY_QUARK_OPENLIST_SLOW',
+      kind,
+      stage: 'resolve',
+      source: 'origin',
+      retryable: true,
+      userMessage: '夸克 OpenList Token 只能获取下载直链（非会员约 0.1~0.2MB/s），视频加载不出来；请到「设置 → 网盘登录 → 夸克」改用扫码或 Cookie 登录',
+      detail: msg,
+      line: failureObj.line,
+      traceId,
+    })
+  }
 
   /*
    * `.strm` 的地址通常是**时效链接**（网盘签名几十分钟就过期）。

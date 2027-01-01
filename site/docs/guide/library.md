@@ -111,7 +111,7 @@
    - **短信验证码**：光鸭，先发送验证码再填写（需填光鸭 API client_id）；
    - **粘贴 Cookie**：夸克 / UC / 百度 / 115 / 天翼 / B 站，粘贴浏览器 Cookie；移动 139 的 Authorization（Basic）在「粘贴 Token」里粘贴；
    - **粘贴 Token**：阿里云盘 / 123 / 迅雷 / 光鸭 / 移动 139，粘贴浏览器请求头 `Authorization`（Bearer / JWT / Basic）；网页 Token 和 Cookie 不携带刷新令牌，到期后需要重新粘贴；迅雷要持续自动续期请用账号密码登录（登录态含 `refresh_token`，过期前自动刷新）；
-   - **OpenList Token**：阿里云盘 / 百度 / 115 / 123 / 夸克，粘贴从 [OpenList Token](https://api.oplist.org/) 获取的完整 JSON（包含 `refresh_token`），可自动续期；电视 / 遥控器不方便输入时，粘贴类页签也可用「手机扫码粘贴」。
+   - **OpenList Token**：阿里云盘 / 百度 / 115 / 123 / 夸克，粘贴从 [OpenList Token](https://api.oplist.org/) 获取的完整 JSON（包含 `refresh_token`），可自动续期；电视 / 遥控器不方便输入时，粘贴类页签也可用「手机扫码粘贴」。**夸克注意**：OpenList Token 只能获取下载直链，非会员限速约 0.1~0.2MB/s，在线视频容易卡顿或打不开；想流畅播放请用「扫码登录」或「粘贴 Cookie」（走网页端转码流）。
 3. 登录后凭据由后端加密保存在本机；支持「刷新令牌」、失效状态提示和「退出登录」。退出或切换账号会影响所有引用该网盘的片库。
 
 #### 手动粘贴凭据怎么获取

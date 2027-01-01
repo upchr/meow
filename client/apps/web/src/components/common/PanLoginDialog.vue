@@ -1434,6 +1434,12 @@ onBeforeUnmount(() => {
                   <div class="mt-1 text-[10px] leading-relaxed text-ink-4">
                     第三方站点（含使用其默认 AppID 授权），风险自负，猫窝不承担相关责任
                   </div>
+                  <div
+                    v-if="activeId === 'quark'"
+                    class="mt-1 text-[10px] leading-relaxed text-warn"
+                  >
+                    夸克 OpenList Token 只能获取下载直链（非会员限速约 0.1~0.2MB/s），在线视频容易卡顿或打不开；想流畅播放请返回用「扫码登录」或「粘贴 Cookie」。
+                  </div>
                 </div>
                 <div
                   v-else-if="method === 'cookie'"
