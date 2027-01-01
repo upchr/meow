@@ -654,4 +654,17 @@ describe('音乐模块 legacy 层（Chrome 66 投影仪）', () => {
     expect(handwritten).toContain("html[data-legacy-css='1'] .music-group-cover")
     expect(handwritten).toContain('padding-top: 100%;')
   })
+
+  it('音乐 SFC 自定义类 button 的 grid 居中在 Chrome 66 降级为 flex 居中', () => {
+    const block = handwritten.slice(
+      handwritten.indexOf("html[data-legacy-css='1'] .music-icon-btn"),
+      handwritten.indexOf("html[data-legacy-css='1'] .music-icon-btn") + 400,
+    )
+    expect(handwritten).toContain("html[data-legacy-css='1'] .music-icon-btn")
+    expect(handwritten).toContain("html[data-legacy-css='1'] .music-row-play")
+    expect(handwritten).toContain("html[data-legacy-css='1'] .now-transport-btn")
+    expect(block).toContain('display: flex;')
+    expect(block).toContain('align-items: center;')
+    expect(block).toContain('justify-content: center;')
+  })
 })

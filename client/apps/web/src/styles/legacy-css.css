@@ -268,6 +268,18 @@ html[data-legacy-css='1'] button[class~='grid'][class~='place-items-center'] {
   }
 }
 
+/* 音乐模块 SFC `<style>` 里自己写的 `display:grid;place-items:center`
+ * 按钮没有 utility 类名，上面两条 utility 规则匹配不到：2027-01-01
+ * 投影仪复验发现播放台暂停图标、上一首/下一首、曲库行播放等全部偏左
+ * （按钮 63px 宽时 SVG 中心偏 -16px）。只列确认是 button 的类，同样改 flex。 */
+html[data-legacy-css='1'] .music-icon-btn,
+html[data-legacy-css='1'] .music-row-play,
+html[data-legacy-css='1'] .now-transport-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 /* ══════════════════════════════════════════════════════════════════
    手写 CSS 里的 flex gap（2026-11-12 补）
    ══════════════════════════════════════════════════════════════════
