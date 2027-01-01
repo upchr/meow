@@ -25,7 +25,7 @@ import { getPrefs } from '@/stores/prefs'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import { isLandscapeViewport, isTvLargeLandscape } from '@/compat/deviceForm'
-import { currentShell, hasTvModule } from '@/compat/shell'
+import { currentShell, hasTvModule, isTvEnv } from '@/compat/shell'
 import { cleanIntro } from '@/utils/introText'
 import { cacheDrop, cacheGet, cacheSet } from '@/utils/resourceCache'
 import { normalizeFilterMap } from '@/utils/filterCache'
@@ -426,6 +426,10 @@ const resumeStaff = computed(() => {
   if (d.vod_actor) rows.push({ k: '主演', v: d.vod_actor })
   return rows
 })
+// TV 样式会把演职员行 display:none；没有简介时若还渲染右栏，只剩一个「剧情简介」空标题。
+const resumeSideVisible = computed(
+  () => !!resumeIntro.value || (resumeStaff.value.length > 0 && !isTvEnv()),
+)
 
 /**
  * 续播卡的显示名与海报。
@@ -2482,10 +2486,10 @@ watch(
             <lg 隐藏（平板/手机上宽度不够，硬塞会把标题压成省略号）。
           -->
           <div
-            v-if="resumeIntro || resumeChips.length || resumeStaff.length"
+            v-if="resumeSideVisible"
             class="hero-side hero-divider hidden w-[26rem] shrink-0 flex-col border-l pl-5 lg:flex"
           >
-            <p class="hero-ink-3 text-[11px] font-medium tracking-[0.08em]">剧情简介</p>
+            <p class="hero-ink-3 text-[11px] font-medium tracking-[0.08em]">{{ resumeIntro ? '剧情简介' : '影片信息' }}</p>
             <p
               v-if="resumeIntro"
               class="hero-ink-2 hero-intro mt-2 overflow-hidden text-[13px] leading-[1.75] [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:4]"

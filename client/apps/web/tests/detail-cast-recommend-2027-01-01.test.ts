@@ -105,6 +105,93 @@ describe('详情页升级：小窗精简控制条', () => {
   })
 })
 
+describe('详情页升级：小窗浮层自动淡出 / 倒序切换 / 竖屏继续看条', () => {
+  const detail = read('views/DetailView.vue')
+  const css = read('styles/tokens.css')
+
+  it('小窗顶部浮层无操作自动淡出，触屏/鼠标/遥控器/焦点可唤回', () => {
+    expect(detail).toContain('INLINE_CHROME_IDLE_MS = 3500')
+    expect(detail).toContain('inlineChromeHidden')
+    expect(detail).toContain('onInlineChromeActivity')
+    expect(detail).toContain('onInlineChromeKeydown')
+    expect(detail).toContain("window.addEventListener('keydown', onInlineChromeKeydown, true)")
+    expect(detail).toContain('detail-inline-chrome-hidden')
+    expect(css).toContain('.detail-inline-chrome-hidden .detail-inline-actions')
+    expect(css).toContain('visibility: hidden;')
+  })
+
+  it('全部剧集支持正/倒序切换，仍按源原始下标播放与标新', () => {
+    expect(detail).toContain('const epReverse = ref(false)')
+    expect(detail).toContain('function epOriginalIndex')
+    expect(detail).toContain('function toggleEpOrder')
+    expect(detail).toContain('data-ep-order-toggle')
+    expect(detail).toContain('epPageRangeLabel')
+    expect(detail).toContain('isNewEp(epOriginalIndex(epIdx))')
+    expect(detail).toContain(':data-ep-index="epOriginalIndex(epIdx)"')
+    expect(css).toContain('.detail-ep-order-btn.is-on')
+  })
+
+  it('竖屏滑过主按钮后出现底部「继续看」条，内嵌播放/误关恢复时让位', () => {
+    expect(detail).toContain('data-mobile-resume')
+    expect(detail).toContain('showCompact && !inlineActive && lines.length && !inlineRecover')
+    expect(detail).toContain('mobileResumeTitle')
+    expect(detail).toContain('onMobileResumeClick')
+    expect(css).toContain('.detail-mobile-resume')
+    expect(css).toContain('@media (max-width: 767px) and (orientation: portrait)')
+    expect(css).toContain('bottom: calc(var(--tabbar-clear, 0px) + 0.65rem)')
+  })
+})
+
+describe('详情页升级：小窗加载信息 / 误关恢复 / 竖屏滚动收底栏', () => {
+  const detail = read('views/DetailView.vue')
+  const css = read('styles/tokens.css')
+
+  it('小窗加载与错误占位带片名、集名和线路名', () => {
+    expect(detail).toContain('detail-inline-loading-title')
+    expect(detail).toContain('detail-inline-loading-chip')
+    expect(detail).toContain('detail-inline-error-context')
+    expect(css).toContain('.detail-inline-loading-ring')
+    expect(css).toContain('.detail-inline-error-btn.is-primary')
+  })
+
+  it('误关小窗后 6.5 秒内可一键恢复播放，「继续看」条避让', () => {
+    expect(detail).toContain('data-inline-recover')
+    expect(detail).toContain('function armInlineRecover')
+    expect(detail).toContain('function restoreInline')
+    expect(detail).toContain('inlineRecover && !inlineActive')
+    expect(detail).toContain('6500')
+    expect(css).toContain('.detail-inline-recover')
+    expect(css).toContain('@keyframes detail-recover-in')
+  })
+
+  it('竖屏详情下滑收起底部标签栏，上滑/离开/展开全屏恢复', () => {
+    expect(detail).toContain('detail-mobile-nav-quiet')
+    expect(detail).toContain('evalDetailMobileNavQuiet')
+    expect(detail).toContain('onInlineExpandedChange')
+    expect(css).toContain('html.detail-mobile-nav-quiet .mobile-tabbar')
+    expect(css).toContain('html.detail-mobile-nav-quiet .detail-mobile-resume')
+  })
+
+  it('内嵌小窗播放中主按钮切为全屏播放/加载/重试，不再挂着立即播放', () => {
+    expect(detail).toContain('const primaryPlayLabel = computed')
+    expect(detail).toContain('function onPrimaryPlay')
+    expect(detail).toContain("return '全屏播放'")
+    expect(detail).toContain("return '重试播放'")
+    expect(detail).toContain('detail-primary-spin')
+    expect(css).toContain('.detail-primary-spin')
+    expect(css).toContain('.detail-inline-actions .detail-inline-pill')
+  })
+
+  it('首页继续观看卡没有可显示的简介/演职员时不渲染空「剧情简介」右栏', () => {
+    const home = read('views/HomeView.vue')
+    expect(home).toContain('const resumeSideVisible = computed(')
+    expect(home).toContain('v-if="resumeSideVisible"')
+    expect(home).toContain('!isTvEnv()')
+    expect(home).toContain("resumeIntro ? '剧情简介' : '影片信息'")
+    expect(home).not.toContain('v-if="resumeIntro || resumeChips.length || resumeStaff.length"')
+  })
+})
+
 describe('详情页升级：低内核安全约束', () => {
   it('新增样式全部使用老内核可识别属性（不引 aspect-ratio / color-mix / inset 简写）', () => {
     const css = read('styles/tokens.css')

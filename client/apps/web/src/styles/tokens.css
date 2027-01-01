@@ -3297,6 +3297,35 @@ html[data-tv='1'] .ambient-poster {
 .detail-inline-pill:hover {
   background: rgba(0, 0, 0, 0.86);
 }
+/* 小窗右上角「展开/关闭」触屏热区（2027-01-01）：视觉仍是小胶囊，手指更好点 */
+.detail-inline-actions .detail-inline-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.9rem;
+  padding-top: 0.34rem;
+  padding-bottom: 0.34rem;
+  line-height: 1;
+}
+@media (max-width: 639px) {
+  .detail-inline-actions .detail-inline-pill {
+    min-height: 2.2rem;
+    padding: 0.45rem 0.8rem;
+    font-size: 0.78rem;
+  }
+}
+/* 详情页主按钮：内嵌小窗加载时的微型转圈 */
+.detail-primary-spin {
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  opacity: 0.8;
+  animation: detail-inline-spin 0.8s linear infinite;
+}
 
 /*
  * 小窗精简控制条（2027-01-01，对齐 CatTV previewMode 思路）：
@@ -4030,19 +4059,391 @@ html[data-mode='light'] .detail-rec-section {
   }
 }
 
-/* 竖屏手机内嵌播放：顶部视频全宽贴边（不再在左右留 12px 白边），更像原生播放器 */
-@media (max-width: 639px) and (orientation: portrait) {
+/* 竖屏内嵌播放整页吸顶（2027-01-01）：fixed + 等高占位块，滚动到演员/推荐时视频也不被带走 */
+.detail-cols--inline > .detail-inline-spacer {
+  display: none;
+}
+@media (orientation: portrait) {
+  .detail-cols--inline > .detail-inline-spacer {
+    display: block;
+    width: 100%;
+    height: 56.25vw;
+  }
   .detail-cols--inline > .detail-inline-player {
+    position: fixed;
     top: var(--header-h);
-    width: calc(100% + 1.5rem);
-    margin-right: -0.75rem;
-    margin-left: -0.75rem;
+    right: 0;
+    left: 0;
+    z-index: 15;
+    width: 100%;
+    margin: 0;
   }
   .detail-cols--inline > .detail-inline-player .detail-inline-stage {
     border-radius: 0 0 1rem 1rem;
     box-shadow: none;
   }
 }
+
+/* 小窗顶部浮层自动淡出（2027-01-01）：无操作 3.5s 后片名胶囊/展开/关闭淡出，
+   触屏、鼠标、遥控器按键或焦点进入时由 DetailView 移除 .detail-inline-chrome-hidden 唤回；
+   展开全屏态不带这个类，保持原样。 */
+.detail-inline-title-pill,
+.detail-inline-actions {
+  transition: opacity 0.28s ease, transform 0.28s ease, visibility 0s linear 0s;
+}
+.detail-inline-chrome-hidden .detail-inline-title-pill,
+.detail-inline-chrome-hidden .detail-inline-actions {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(-0.25rem);
+  transition: opacity 0.28s ease, transform 0.28s ease, visibility 0s linear 0.28s;
+}
+
+/* 全部剧集面板正/倒序切换（对齐 CatTV EpisodeRow） */
+.detail-ep-order-btn {
+  flex: 0 0 auto;
+  min-width: 3.2rem;
+  margin-left: 0.45rem;
+  padding-right: 0.7rem;
+  padding-left: 0.7rem;
+  justify-content: center;
+}
+.detail-ep-order-btn.is-on {
+  border-color: var(--color-accent);
+  background-color: var(--color-card-hover);
+  color: var(--color-accent);
+}
+.detail-ep-order-btn + .detail-sheet-close {
+  margin-left: 0.45rem;
+}
+
+/* 竖屏底部「继续看」常驻条（2027-01-01）：默认隐藏，仅竖屏小屏显示 */
+.detail-mobile-resume {
+  display: none;
+  position: fixed;
+  right: 0.75rem;
+  bottom: calc(var(--tabbar-clear, 0px) + 0.65rem);
+  left: 0.75rem;
+  z-index: 35;
+  align-items: center;
+  padding: 0.55rem 0.7rem 0.55rem 0.6rem;
+  border: 1px solid var(--color-line);
+  border-radius: 1.25rem;
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  text-align: left;
+  box-shadow:
+    0 12px 30px -16px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 0.16s ease, background-color 0.16s ease, bottom 0.18s ease;
+}
+.detail-mobile-resume:active {
+  transform: scale(0.985);
+}
+.detail-mobile-resume-play {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  margin-right: 0.65rem;
+  border-radius: 50%;
+  background-color: var(--color-accent);
+  color: var(--color-on-accent);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+.detail-mobile-resume-play svg {
+  width: 1rem;
+  height: 1rem;
+}
+.detail-mobile-resume-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.detail-mobile-resume-title {
+  overflow: hidden;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-mobile-resume-sub {
+  margin-top: 0.15rem;
+  overflow: hidden;
+  color: var(--color-ink-3);
+  font-size: 0.7rem;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-mobile-resume-chev {
+  flex: 0 0 auto;
+  width: 1rem;
+  height: 1rem;
+  margin-left: 0.4rem;
+  color: var(--color-ink-3);
+}
+@media (max-width: 767px) and (orientation: portrait) {
+  .detail-mobile-resume {
+    display: flex;
+    animation: detail-resume-in 0.22s ease-out;
+  }
+}
+@keyframes detail-resume-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 小窗加载/错误占位（2027-01-01）：片名 + 集名 + 线路 + 微光条，切集/换线时不再只有一句干巴巴的“获取地址” */
+.detail-inline-placeholder {
+  background-color: rgba(0, 0, 0, 0.88);
+  background-image: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.1), rgba(0, 0, 0, 0) 62%);
+}
+.detail-inline-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 92%;
+}
+.detail-inline-loading-ring {
+  width: 1.55rem;
+  height: 1.55rem;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-top-color: var(--color-accent);
+  border-radius: 50%;
+  animation: detail-inline-spin 0.8s linear infinite;
+}
+@keyframes detail-inline-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.detail-inline-loading-title {
+  max-width: 100%;
+  margin-top: 0.55rem;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-inline-loading-sub {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 0.28rem;
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 0.68rem;
+  line-height: 1.1;
+}
+.detail-inline-loading-chip {
+  display: inline-block;
+  padding: 0.16rem 0.45rem;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.88);
+}
+.detail-inline-loading-line {
+  margin-left: 0.38rem;
+}
+.detail-inline-loading-bars {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 3px;
+  margin-top: 0.55rem;
+}
+.detail-inline-loading-bars i {
+  display: block;
+  width: 2rem;
+  height: 3px;
+  margin: 0 0.15rem;
+  border-radius: 2px;
+  background-color: rgba(255, 255, 255, 0.18);
+  animation: detail-inline-bar 1.2s ease-in-out infinite;
+}
+.detail-inline-loading-bars i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.detail-inline-loading-bars i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@keyframes detail-inline-bar {
+  0%,
+  100% {
+    opacity: 0.22;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+.detail-inline-loading-hint {
+  margin-top: 0.45rem;
+  color: rgba(255, 255, 255, 0.46);
+  font-size: 0.64rem;
+  line-height: 1.1;
+}
+.detail-inline-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 20rem;
+}
+.detail-inline-error-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 0.3rem;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 0.68rem;
+  line-height: 1.15;
+}
+.detail-inline-error-line {
+  margin-left: 0.4rem;
+}
+.detail-inline-error-msg {
+  color: #ff8a8a;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.detail-inline-error-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 0.65rem;
+}
+.detail-inline-error-btn {
+  padding: 0.4rem 0.8rem;
+  border: 0;
+  border-radius: 0.45rem;
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.72rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.16s ease, transform 0.16s ease, opacity 0.16s ease;
+}
+.detail-inline-error-btn + .detail-inline-error-btn {
+  margin-left: 0.5rem;
+}
+.detail-inline-error-btn:hover {
+  background-color: rgba(255, 255, 255, 0.2);
+}
+.detail-inline-error-btn:active {
+  transform: scale(0.96);
+}
+.detail-inline-error-btn.is-primary {
+  background-color: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: 600;
+}
+.detail-inline-error-btn.is-primary:hover {
+  background-color: var(--color-accent);
+  opacity: 0.9;
+}
+
+/* 误关小窗恢复条（2027-01-01）：和「继续看」条同位让位，更轻更短 */
+.detail-inline-recover {
+  position: fixed;
+  right: 0;
+  bottom: calc(var(--tabbar-clear, 0px) + 0.65rem);
+  left: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  width: calc(100% - 1.5rem);
+  max-width: 21rem;
+  margin: 0 auto;
+  padding: 0.42rem 0.55rem 0.42rem 0.5rem;
+  border: 1px solid var(--color-line-hover);
+  border-radius: 999px;
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  text-align: left;
+  box-shadow:
+    0 14px 34px -18px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: bottom 0.18s ease, transform 0.16s ease, background-color 0.16s ease;
+  animation: detail-recover-in 0.22s ease-out;
+}
+.detail-inline-recover:active {
+  transform: scale(0.985);
+}
+.detail-inline-recover-icon {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-right: 0.5rem;
+  border-radius: 50%;
+  background-color: var(--color-accent);
+  color: var(--color-on-accent);
+}
+.detail-inline-recover-icon svg {
+  width: 0.8rem;
+  height: 0.8rem;
+}
+.detail-inline-recover-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-inline-recover-action {
+  flex: 0 0 auto;
+  margin-left: 0.55rem;
+  color: var(--color-accent);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+@keyframes detail-recover-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.4rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 竖屏详情页下滑收起底部标签栏（2027-01-01）：把空间让给「继续看」条/误关恢复条；
+   上滑或回到顶部恢复。只由 DetailView 挂 html.detail-mobile-nav-quiet，离开详情页即清。 */
+@media (max-width: 639px) {
+  html.detail-mobile-nav-quiet .mobile-tabbar {
+    opacity: 0;
+    transform: translateY(140%);
+    pointer-events: none;
+  }
+  html.detail-mobile-nav-quiet .detail-mobile-resume,
+  html.detail-mobile-nav-quiet .detail-inline-recover {
+    bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  }
+}
+
 /* 展开全屏时锁住底页滚动，避免滚动条占边或遥控器把底层详情滚走 */
 html.meow-inline-expanded,
 html.meow-inline-expanded body {

@@ -322,8 +322,9 @@ describe('详情页/播放页标新：接线门禁', () => {
     expect(detail).toContain('sessionNewEpisodes(site, vid)')
     expect(detail).toContain('recordUpdateHit')
     expect(detail).toContain('自上次看新增')
-    // 集数格子上要有新标
-    expect(detail).toContain('isNewEp(epRange.start + epIdx)')
+    // 集数格子上要有新标（2027-01-01 起格子的展示顺序可倒置，按源原始下标判新集）
+    expect(detail).toContain('isNewEp(epOriginalIndex(epIdx))')
+    expect(detail).toContain('function epOriginalIndex')
   })
 
   it('播放页：复用会话范围，播到新集才消费提醒', () => {

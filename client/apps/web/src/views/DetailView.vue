@@ -126,12 +126,27 @@ type InlineEpisode = { name: string; url: string }
 const inlineActive = ref(false)
 /** 小窗展开到全屏：只改同一播放器容器样式，不卸载 VideoPlayer、不重新取流 */
 const inlineExpanded = ref(false)
+/**
+ * 小窗顶部浮层（片名胶囊 + 展开/关闭）自动淡出（2027-01-01）：
+ * 420px 横屏小窗里这两个浮层长期压着画面顶部；无操作 3.5s 后淡出，
+ * 触屏/鼠标/遥控器按键/焦点进入时再唤回。展开全屏态不隐藏，行为保持原样。
+ */
+const inlineChromeVisible = ref(true)
+const INLINE_CHROME_IDLE_MS = 3500
+let inlineChromeTimer = 0
+const inlineChromeHidden = computed(
+  () => inlineActive.value && !inlineExpanded.value && !!inlineSrc.value && !inlineError.value && !inlineChromeVisible.value,
+)
 const inlineLoading = ref(false)
 const inlineError = ref('')
 const inlineSrc = ref('')
 const inlineDanmakuUrl = ref('')
 const inlinePlay = ref<PlayResult | null>(null)
 const inlineMuted = ref(false)
+/** 误点「关闭」/返回后的小窗恢复条（2027-01-01）：6.5 秒内可一键接着原进度看 */
+type InlineRecoverState = { ep: InlineEpisode; lineIdx: number; lineName: string; label: string }
+const inlineRecover = ref<InlineRecoverState | null>(null)
+let inlineRecoverTimer = 0
 const inlineLineIndex = ref(0)
 const inlineEpIndex = ref(-1)
 const inlinePlayerEl = ref<InstanceType<typeof VideoPlayer> | null>(null)
@@ -144,9 +159,17 @@ const historyRev = ref(0)
 const inlineLine = computed(() => lines.value[inlineLineIndex.value] || lines.value[activeLine.value] || null)
 const inlineEpisodes = computed(() => inlineLine.value?.episodes || [])
 const inlineEp = computed<InlineEpisode | null>(() => inlineEpisodes.value[inlineEpIndex.value] || null)
+function inlineEpDisplayName(name: string): string {
+  const s = String(name || '').trim()
+  if (!s) return ''
+  return /^\d{1,4}$/.test(s) ? `第 ${Number(s)} 集` : s
+}
+const inlineEpLabel = computed(() => inlineEpDisplayName(inlineEp.value?.name || ''))
 const inlineTitle = computed(() => {
   const n = item.value?.vod_name || ''
-  return inlineEp.value ? `${n} · ${inlineEp.value.name}` : n
+  const ep = inlineEpLabel.value
+  if (!n) return ep
+  return ep ? `${n} · ${ep}` : n
 })
 
 // 氛围色：海报平均色 → 顶部径向渐变（采样/缓存/降级都在组合式里，
@@ -162,12 +185,58 @@ const ambientStyle = useAmbient(() => item.value?.vod_pic)
 const titleEl = ref<HTMLElement | null>(null)
 const showCompact = ref(false)
 let compactRaf = 0
+/**
+ * 竖屏详情页下滑时收起底部标签栏（2027-01-01）：
+ * 详情页滚到演员/推荐时，「继续看」条 + 底栏原本要叠两层；下滑收底栏、
+ * 上滑或回到顶部恢复。只在本页挂 html.detail-mobile-nav-quiet，卸载即清。
+ */
+let detailNavQuiet = false
+let detailNavLastY = 0
+let detailNavRunDir = 0
+let detailNavRunStart = 0
+function setDetailMobileNavQuiet(on: boolean) {
+  if (detailNavQuiet === on) return
+  detailNavQuiet = on
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('detail-mobile-nav-quiet', on)
+  }
+}
+function evalDetailMobileNavQuiet() {
+  const y = Math.max(0, window.scrollY || 0)
+  if (y < 72) {
+    detailNavLastY = y
+    detailNavRunDir = 0
+    detailNavRunStart = y
+    setDetailMobileNavQuiet(false)
+    return
+  }
+  const dy = y - detailNavLastY
+  detailNavLastY = y
+  if (Math.abs(dy) < 2) return
+  const dir = dy > 0 ? 1 : -1
+  if (dir !== detailNavRunDir) {
+    detailNavRunDir = dir
+    detailNavRunStart = y
+  }
+  if (dir > 0 && y > 150 && y - detailNavRunStart >= 28) {
+    setDetailMobileNavQuiet(true)
+  } else if (dir < 0 && (detailNavRunStart - y >= 16 || y < 150)) {
+    setDetailMobileNavQuiet(false)
+  }
+}
+function resetDetailMobileNavQuiet() {
+  detailNavLastY = typeof window !== 'undefined' ? Math.max(0, window.scrollY || 0) : 0
+  detailNavRunDir = 0
+  detailNavRunStart = detailNavLastY
+  setDetailMobileNavQuiet(false)
+}
 function evalCompact() {
   if (compactRaf) return
   compactRaf = requestAnimationFrame(() => {
     compactRaf = 0
     const el = titleEl.value
     showCompact.value = !!el && el.getBoundingClientRect().bottom < 72
+    evalDetailMobileNavQuiet()
     checkBiliLazy()
   })
 }
@@ -184,6 +253,7 @@ onBeforeUnmount(() => {
   prefetchFirstSeq++
   window.removeEventListener('scroll', evalCompact)
   if (compactRaf) cancelAnimationFrame(compactRaf)
+  setDetailMobileNavQuiet(false)
   if (prefetchFirstTimer) {
     window.clearTimeout(prefetchFirstTimer)
     prefetchFirstTimer = undefined
@@ -1702,6 +1772,7 @@ let inlineResumeAllowed = true
 async function startInline(ep: InlineEpisode, lineIdx = activeLine.value, opts: { noResume?: boolean } = {}) {
   const line = lines.value[lineIdx]
   if (!line) return
+  clearInlineRecover()
   const idx = line.episodes.findIndex((e) => e.url === ep.url && e.name === ep.name)
   const targetEp = idx >= 0 ? line.episodes[idx] : ep
   // 切集/换线前先把上一集进度落盘，避免 5 秒心跳间隔内的进度丢失
@@ -1718,6 +1789,8 @@ async function startInline(ep: InlineEpisode, lineIdx = activeLine.value, opts: 
   inlinePlay.value = null
   inlineMuted.value = false
   inlineResumedKey = ''
+  clearInlineChromeTimer()
+  inlineChromeVisible.value = true
   recordInlineHistory()
   try {
     let pr = await fetchPlay(site, line.name, targetEp.url)
@@ -1738,16 +1811,21 @@ async function startInline(ep: InlineEpisode, lineIdx = activeLine.value, opts: 
     inlineDanmakuUrl.value = buildInlineDanmakuUrl(pr, targetEp.name)
     inlineSrc.value = src
     inlineLoading.value = false
+    scheduleInlineChromeHide()
   } catch (e: any) {
     if (myEpoch !== inlineEpoch) return
     inlineLoading.value = false
     inlineSrc.value = ''
     inlineError.value = showSourceErrorToast(e, { fallback: '内嵌播放加载失败，请稍后重试' })
+    clearInlineChromeTimer()
+    inlineChromeVisible.value = true
   }
 }
 
 function stopInline() {
   inlineEpoch++
+  clearInlineChromeTimer()
+  inlineChromeVisible.value = true
   try {
     inlinePlayerEl.value?.pauseSilent?.()
   } catch {
@@ -1765,8 +1843,46 @@ function stopInline() {
   inlineResumedKey = ''
 }
 
+function clearInlineRecover() {
+  if (inlineRecoverTimer) {
+    window.clearTimeout(inlineRecoverTimer)
+    inlineRecoverTimer = 0
+  }
+  if (inlineRecover.value) inlineRecover.value = null
+}
+
+function armInlineRecover() {
+  const ep = inlineEp.value
+  if (!ep) return
+  if (inlineRecoverTimer) window.clearTimeout(inlineRecoverTimer)
+  inlineRecover.value = {
+    ep: { name: ep.name, url: ep.url },
+    lineIdx: inlineLineIndex.value,
+    lineName: inlineLine.value?.name || '',
+    label: inlineEpLabel.value || ep.name,
+  }
+  inlineRecoverTimer = window.setTimeout(() => {
+    inlineRecoverTimer = 0
+    inlineRecover.value = null
+  }, 6500)
+}
+
+function restoreInline() {
+  const r = inlineRecover.value
+  if (!r) return
+  clearInlineRecover()
+  let idx = lines.value.findIndex((l) => l.name === r.lineName)
+  if (idx < 0) idx = Math.max(0, Math.min(r.lineIdx, lines.value.length - 1))
+  const line = lines.value[idx]
+  const ep = line?.episodes?.find((e) => e.url === r.ep.url && e.name === r.ep.name) || r.ep
+  if (!line || !ep) return
+  haptic(8)
+  void startInline(ep, idx)
+}
+
 function closeInline() {
   flushInlineProgress(true)
+  armInlineRecover()
   stopInline()
 }
 
@@ -1774,6 +1890,7 @@ function onInlineLoaded(ev?: { duration?: number }) {
   const v = item.value
   const ep = inlineEp.value
   if (!v || !ep) return
+  wakeInlineChrome()
   const key = `${inlineLineIndex.value}|${ep.url}|${ep.name}`
   if (inlineResumedKey === key) return
   inlineResumedKey = key
@@ -1836,6 +1953,8 @@ function onInlineEnded() {
 function onInlineError(payload?: { msg?: string; failure?: { userMessage?: string } }) {
   const msg = payload?.failure?.userMessage || payload?.msg || '内嵌播放失败'
   inlineError.value = normalizeSourceError(msg, { fallback: '内嵌播放失败，请稍后重试' })
+  clearInlineChromeTimer()
+  inlineChromeVisible.value = true
 }
 
 function retryInline() {
@@ -1845,6 +1964,44 @@ function retryInline() {
     const first = inlineEpisodes.value[0]
     if (first) void startInline(first, inlineLineIndex.value)
   }
+}
+
+function clearInlineChromeTimer() {
+  if (!inlineChromeTimer) return
+  window.clearTimeout(inlineChromeTimer)
+  inlineChromeTimer = 0
+}
+
+function scheduleInlineChromeHide() {
+  clearInlineChromeTimer()
+  if (!inlineActive.value || inlineExpanded.value || inlineError.value || !inlineSrc.value) return
+  inlineChromeTimer = window.setTimeout(() => {
+    inlineChromeTimer = 0
+    if (inlineActive.value && !inlineExpanded.value && !inlineError.value) {
+      inlineChromeVisible.value = false
+    }
+  }, INLINE_CHROME_IDLE_MS)
+}
+
+function wakeInlineChrome() {
+  clearInlineChromeTimer()
+  inlineChromeVisible.value = true
+  scheduleInlineChromeHide()
+}
+
+function onInlineChromeActivity() {
+  if (!inlineActive.value || inlineExpanded.value) return
+  if (!inlineChromeVisible.value) inlineChromeVisible.value = true
+  scheduleInlineChromeHide()
+}
+
+function onInlineChromeKeydown(ev: KeyboardEvent) {
+  if (!inlineActive.value || inlineExpanded.value) return
+  const target = ev.target as HTMLElement | null
+  const tag = target?.tagName || ''
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return
+  if (!inlineChromeVisible.value) inlineChromeVisible.value = true
+  scheduleInlineChromeHide()
 }
 
 function enableInlineSound() {
@@ -1868,6 +2025,7 @@ function openFullPlayPage() {
   if (!ep) return
   const line = inlineLine.value
   flushInlineProgress(true)
+  clearInlineRecover()
   stopInline()
   goFullPlay(ep, line || undefined)
 }
@@ -1902,6 +2060,10 @@ function onInlineExpandedChange(on: boolean) {
   if (typeof document !== 'undefined') {
     document.documentElement.classList.toggle('meow-inline-expanded', on)
   }
+  if (on) setDetailMobileNavQuiet(false)
+  clearInlineChromeTimer()
+  inlineChromeVisible.value = true
+  if (!on) scheduleInlineChromeHide()
   syncInlinePageBack()
 }
 watch(inlineExpanded, onInlineExpandedChange)
@@ -2456,6 +2618,68 @@ function playResume() {
   if (r) play(r.ep)
 }
 
+// ---------------------------------------------------------------- 竖屏底部「继续看」常驻条（2027-01-01）
+// 手机/竖屏往下滑到演员、推荐、评论时，主按钮早已滚出视口；
+// 复用 showCompact（片名滚出顶栏）作为触发条件，只在竖屏且未内嵌播放时由 CSS 显示。
+const mobileResumeTitle = computed(() => (lastWatched.value ? `继续看 ${lastWatched.value.label}` : '立即播放'))
+const mobileResumeSub = computed(() => {
+  const lw = lastWatched.value
+  if (lw) {
+    const parts = [`看到 ${clock(lw.pos)}`]
+    const epNo = epNoOf(lw.label)
+    if (epCount.value > 1 && epNo) parts.push(`${epNo}/${epCount.value}`)
+    if (lw.from) parts.push(`来自 ${lw.from}`)
+    return parts.join(' · ')
+  }
+  const ep = lines.value[activeLine.value]?.episodes?.[0]?.name || ''
+  if (!ep) return `共 ${epCount.value} 集`
+  const epNo = epNoOf(ep)
+  const label = epNo ? `第 ${epNo} 集` : ep
+  return epCount.value > 1 ? `${label} · 共 ${epCount.value} 集` : label
+})
+function onMobileResumeClick(): void {
+  if (!lines.value.length) return
+  haptic(8)
+  if (lastWatched.value) playResume()
+  else playFirst()
+}
+
+// 内嵌小窗播放中，详情页主按钮同步变成「全屏播放 / 正在加载 / 重试播放」，
+// 不再一边小窗播着、下面还挂着亮绿色「立即播放」让人误以为要点两次。
+const primaryPlayLabel = computed(() => {
+  if (inlineActive.value) {
+    if (inlineLoading.value) return '正在加载…'
+    if (inlineError.value) return '重试播放'
+    return '全屏播放'
+  }
+  if (lastWatched.value) return `继续看 ${lastWatched.value.label}`
+  return '立即播放'
+})
+const primaryPlayDisabled = computed(() => inlineActive.value && inlineLoading.value)
+const primaryPlayTitle = computed(() => {
+  if (inlineActive.value) {
+    if (inlineLoading.value) return '正在获取播放地址'
+    if (inlineError.value) return '重新尝试获取播放地址'
+    return '全屏播放（当前进度与弹幕连续，不重新加载）'
+  }
+  const lw = lastWatched.value
+  if (!lw) return ''
+  return lw.from ? `从 ${clock(lw.pos)} 继续（上次在 ${lw.from} 看的）` : `从 ${clock(lw.pos)} 继续`
+})
+function onPrimaryPlay(): void {
+  if (inlineActive.value) {
+    if (inlineLoading.value) return
+    if (inlineError.value) {
+      retryInline()
+      return
+    }
+    expandInline()
+    return
+  }
+  if (lastWatched.value) playResume()
+  else playFirst()
+}
+
 // ---------------------------------------------------------------- 缓存整季
 
 /**
@@ -2498,19 +2722,46 @@ function onEpViewportResize() {
 const EP_PAGE_SIZE = 100
 /** 当前选集分段下标（0 = 第 1-100 集） */
 const epPage = ref(0)
+/**
+ * 全部剧集面板倒序开关（2027-01-01，对齐 CatTV EpisodeRow 的正/倒序切换）：
+ * 只影响「全部剧集」弹层的展示顺序；货架、播放、进度记录仍按源原始顺序。
+ */
+const epReverse = ref(false)
 /** 选集滚动容器：切换分段后要滚回顶部、TV 上还要把焦点交给首集 */
 const epScrollEl = ref<HTMLElement | null>(null)
 const epPages = computed(() => Math.max(1, Math.ceil(epCount.value / EP_PAGE_SIZE)))
-/** 当前分段的集数区间（下标） */
+/** 当前分段的展示区间（按当前正/倒序计算） */
 const epRange = computed(() => {
   const start = epPage.value * EP_PAGE_SIZE
   return { start, end: Math.min(start + EP_PAGE_SIZE, epCount.value) }
 })
-/** 当前分段里的剧集 */
+/** 当前分段里的剧集（展示顺序） */
 const epSlice = computed(() => {
   const all = lines.value[activeLine.value]?.episodes || []
-  return all.slice(epRange.value.start, epRange.value.end)
+  const ordered = epReverse.value ? all.slice().reverse() : all
+  return ordered.slice(epRange.value.start, epRange.value.end)
 })
+
+/** 当前分段第 displayOffset 个格子对应的源原始集下标（播放/高亮/新集都按原始下标） */
+function epOriginalIndex(displayOffset: number): number {
+  if (!epCount.value) return 0
+  const pos = epRange.value.start + displayOffset
+  return epReverse.value ? Math.max(0, epCount.value - 1 - pos) : pos
+}
+
+/** 源原始集下标 → 展示顺序位置 */
+function epDisplayPosition(originalIndex: number): number {
+  if (!epCount.value) return 0
+  return epReverse.value ? Math.max(0, epCount.value - 1 - originalIndex) : originalIndex
+}
+
+/** 分段胶囊文字：倒序时仍显示该段包含的原始集号区间（如 107-206） */
+function epPageRangeLabel(page: number): string {
+  const start = page * EP_PAGE_SIZE
+  const end = Math.min(start + EP_PAGE_SIZE, epCount.value) - 1
+  if (!epReverse.value) return `${start + 1}-${end + 1}`
+  return `${epCount.value - end}-${epCount.value - start}`
+}
 
 // ---------------------------------------------------------------- 选集货架（2027-01-01）
 
@@ -2703,7 +2954,7 @@ const allEpBackHandler = (): boolean => {
 async function openAllEpisodes(): Promise<void> {
   if (!epCount.value) return
   const target = shelfAnchorIndex.value
-  epPage.value = Math.floor(target / EP_PAGE_SIZE)
+  epPage.value = Math.floor(epDisplayPosition(target) / EP_PAGE_SIZE)
   allEpOpen.value = true
   pushModalBack(allEpBackHandler)
   await nextTick()
@@ -2715,6 +2966,22 @@ async function openAllEpisodes(): Promise<void> {
   const w = window as unknown as { __meowTvFocus?: (el: Element, pin?: boolean) => boolean }
   if (cur && typeof w.__meowTvFocus === 'function') w.__meowTvFocus(cur, true)
   else if (!cur) focusTvSelector('[data-all-eps-sheet] [data-ep-index]', 60)
+}
+
+/**
+ * 正序 / 倒序切换（2027-01-01）：保持当前段号不变并回到该段顶部——
+ * 从第 1 段点倒序直接看到最新一集（如 107-206），而不是被锚点集拖到最后一页。
+ */
+async function toggleEpOrder(): Promise<void> {
+  haptic(8)
+  epReverse.value = !epReverse.value
+  await nextTick()
+  const box = epScrollEl.value
+  if (!box) return
+  box.scrollTop = 0
+  const first = box.querySelector<HTMLElement>('.detail-ep-grid-btn')
+  const focus = (window as unknown as { __meowTvFocus?: (el: Element, pin?: boolean) => void }).__meowTvFocus
+  if (first && typeof focus === 'function') focus(first, true)
 }
 
 function closeAllEpisodes(restoreFocus = true): void {
@@ -2840,6 +3107,9 @@ function clock(s: number): string {
 onMounted(() => {
   // 窗口/字体变化（TV 根字号随视口阶梯）会改变行宽，折叠判定要重量
   window.addEventListener('resize', onDescResize)
+  // 遥控器/键盘任意键唤回小窗顶部浮层（被自动淡出隐藏时）
+  window.addEventListener('keydown', onInlineChromeKeydown, true)
+  resetDetailMobileNavQuiet()
   // 有缓存先渲染（播放页返回时不再闪骨架），再静默刷新
   const had = restoreDetail()
   void load(had)
@@ -2876,6 +3146,9 @@ onBeforeUnmount(() => {
     inlinePrevPageBack = undefined
     window.dispatchEvent(new Event('meow:tv-pageback'))
   }
+  window.removeEventListener('keydown', onInlineChromeKeydown, true)
+  clearInlineChromeTimer()
+  clearInlineRecover()
 })
 </script>
 
@@ -2988,10 +3261,23 @@ onBeforeUnmount(() => {
         横屏（≥lg 且 landscape）：网格放到左上角作 16:9 小窗，右栏选集仍贴顶，
         左栏海报/简介/按钮顺延到小窗下方。弹幕/控件/进度全部复用 VideoPlayer。
       -->
+      <!--
+        竖屏内嵌播放用 position: fixed 吸顶（2027-01-01）：
+        原 sticky 的包含块是 .detail-cols，页面下方新增演员/推荐后，滚出两栏容器
+        播放器就被带走。fixed + 这个等高占位块，既不跳动也能整页吸顶。
+      -->
+      <div v-if="inlineActive" class="detail-inline-spacer" aria-hidden="true"></div>
       <div
         v-if="inlineActive"
         class="detail-inline-player min-w-0"
-        :class="inlineExpanded ? 'detail-inline-player--expanded' : ''"
+        :class="[
+          inlineExpanded ? 'detail-inline-player--expanded' : '',
+          inlineChromeHidden ? 'detail-inline-chrome-hidden' : '',
+        ]"
+        @mousedown.capture="onInlineChromeActivity"
+        @touchstart.passive="onInlineChromeActivity"
+        @mousemove.passive="onInlineChromeActivity"
+        @focusin="onInlineChromeActivity"
       >
         <div
           class="detail-inline-stage relative w-full overflow-hidden rounded-panel bg-black shadow-2xl"
@@ -3035,21 +3321,35 @@ onBeforeUnmount(() => {
             />
             <div
               v-else
-              class="grid h-full w-full place-items-center bg-black/85 px-4 text-center text-white"
+              class="detail-inline-placeholder grid h-full w-full place-items-center px-4 text-center text-white"
             >
-              <div v-if="inlineLoading" class="flex flex-col items-center gap-2">
-                <div class="h-7 w-7 animate-spin rounded-full border-2 border-white/20 border-t-accent" />
-                <p class="text-xs text-white/65">正在获取播放地址…</p>
+              <div v-if="inlineLoading" class="detail-inline-loading" aria-live="polite">
+                <span class="detail-inline-loading-ring" aria-hidden="true"></span>
+                <p class="detail-inline-loading-title">{{ item?.vod_name || inlineTitle }}</p>
+                <p v-if="inlineEp || inlineLine?.name" class="detail-inline-loading-sub">
+                  <span v-if="inlineEp" class="detail-inline-loading-chip">{{ inlineEpLabel }}</span>
+                  <span v-if="inlineLine?.name" class="detail-inline-loading-line">{{ inlineLine.name }}</span>
+                </p>
+                <div class="detail-inline-loading-bars" aria-hidden="true">
+                  <i></i><i></i><i></i>
+                </div>
+                <p class="detail-inline-loading-hint">正在获取播放地址…</p>
               </div>
-              <div v-else-if="inlineError" class="max-w-[20rem]">
-                <p class="text-xs text-hot">{{ inlineError }}</p>
-                <div class="mt-2.5 flex items-center justify-center gap-2">
+              <div v-else-if="inlineError" class="detail-inline-error" role="alert">
+                <p v-if="inlineEp || inlineLine?.name" class="detail-inline-error-context">
+                  <span v-if="inlineEp">{{ inlineEpLabel }}</span>
+                  <span v-if="inlineLine?.name" class="detail-inline-error-line">{{ inlineLine.name }}</span>
+                </p>
+                <p class="detail-inline-error-msg">{{ inlineError }}</p>
+                <div class="detail-inline-error-actions">
                   <button
-                    class="rounded-md bg-white/12 px-3 py-1.5 text-xs text-white transition hover:bg-white/20"
+                    type="button"
+                    class="detail-inline-error-btn"
                     @click="retryInline"
                   >重试</button>
                   <button
-                    class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent"
+                    type="button"
+                    class="detail-inline-error-btn is-primary"
                     @click="openFullPlayPage"
                   >去完整播放页</button>
                 </div>
@@ -3245,36 +3545,87 @@ onBeforeUnmount(() => {
             <button
               v-if="lastWatched && lines.length"
               data-tv-first
-              class="detail-primary-btn flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40 max-sm:w-full max-sm:justify-center max-sm:py-3"
-              :title="lastWatched.from
-                ? `从 ${clock(lastWatched.pos)} 继续（上次在 ${lastWatched.from} 看的）`
-                : `从 ${clock(lastWatched.pos)} 继续`"
-              @click="playResume"
+              class="detail-primary-btn flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-50 max-sm:w-full max-sm:justify-center max-sm:py-3"
+              :title="primaryPlayTitle"
+              :disabled="primaryPlayDisabled"
+              @click="onPrimaryPlay"
             >
-              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
+              <svg
+                v-if="inlineActive && !inlineLoading && !inlineError"
+                class="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+              </svg>
+              <svg
+                v-else-if="inlineActive && inlineError"
+                class="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />
+              </svg>
+              <span v-else-if="inlineActive" class="detail-primary-spin" aria-hidden="true"></span>
+              <svg v-else class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M8 5v14l11-7z" />
               </svg>
-              继续看 {{ lastWatched.label }}
+              {{ primaryPlayLabel }}
               <!-- 集数进度（2026-11-30 对齐大厂）：只给标签不给总数，用户不知道还剩多少 -->
-              <span v-if="epCount > 1" class="text-xs font-normal opacity-75">
+              <span v-if="!inlineActive && epCount > 1" class="text-xs font-normal opacity-75">
                 {{ epNoOf(lastWatched.label) || '' }}<template v-if="epNoOf(lastWatched.label)">/</template>{{ epCount }}
               </span>
               <!-- 跨源兜底时标明来处，否则用户会以为"在 A 源看过的进度"凭空出现 -->
               <span
-                v-if="lastWatched.from"
+                v-if="!inlineActive && lastWatched.from"
                 class="rounded bg-black/15 px-1.5 py-0.5 text-xs font-normal opacity-90"
               >来自 {{ lastWatched.from }}</span>
             </button>
             <button
               v-else-if="lines.length"
               data-tv-first
-              class="detail-primary-btn flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
-              @click="playFirst"
+              class="detail-primary-btn flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-50"
+              :title="primaryPlayTitle"
+              :disabled="primaryPlayDisabled"
+              @click="onPrimaryPlay"
             >
-              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
+              <svg
+                v-if="inlineActive && !inlineLoading && !inlineError"
+                class="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+              </svg>
+              <svg
+                v-else-if="inlineActive && inlineError"
+                class="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />
+              </svg>
+              <span v-else-if="inlineActive" class="detail-primary-spin" aria-hidden="true"></span>
+              <svg v-else class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M8 5v14l11-7z" />
               </svg>
-              立即播放
+              {{ primaryPlayLabel }}
             </button>
             <!--
               无播放源（豆瓣原生源的常态）：绿色主按钮不能是"立即播放"——
@@ -4652,6 +5003,17 @@ onBeforeUnmount(() => {
           </div>
           <button
             type="button"
+            data-ep-order-toggle
+            class="detail-soft-btn detail-ep-order-btn"
+            :class="{ 'is-on': epReverse }"
+            :title="epReverse ? '当前倒序，点击切回正序' : '当前正序，点击切换倒序'"
+            :aria-pressed="epReverse"
+            @click="toggleEpOrder"
+          >
+            {{ epReverse ? '倒序' : '正序' }}
+          </button>
+          <button
+            type="button"
             data-detail-sheet-first
             class="detail-sheet-close"
             @click="closeAllEpisodes()"
@@ -4669,7 +5031,7 @@ onBeforeUnmount(() => {
             :class="p - 1 === epPage ? 'is-active' : ''"
             @click="selectEpPage(p - 1)"
           >
-            {{ (p - 1) * EP_PAGE_SIZE + 1 }}-{{ Math.min(p * EP_PAGE_SIZE, epCount) }}
+            {{ epPageRangeLabel(p - 1) }}
           </button>
         </div>
         <!--
@@ -4698,9 +5060,9 @@ onBeforeUnmount(() => {
               :key="ep.name + ep.url"
               type="button"
               class="detail-ep-grid-btn relative rounded-md bg-card px-2 py-2 text-center text-[13px] text-ink-2 transition hover:bg-accent/20 hover:text-accent max-sm:px-1 max-sm:py-2 max-sm:text-[12px]"
-              :class="{ 'is-current': epRange.start + epIdx === shelfAnchorIndex }"
-              :data-ep-index="epRange.start + epIdx"
-              :title="isNewEp(epRange.start + epIdx) ? `${ep.name} · 自上次看新增` : ep.name"
+              :class="{ 'is-current': epOriginalIndex(epIdx) === shelfAnchorIndex }"
+              :data-ep-index="epOriginalIndex(epIdx)"
+              :title="isNewEp(epOriginalIndex(epIdx)) ? `${ep.name} · 自上次看新增` : ep.name"
               @click="haptic(8); play(ep); closeAllEpisodes(false)"
               @focus="revealEpLabel"
             >
@@ -4708,7 +5070,7 @@ onBeforeUnmount(() => {
               <span class="ep-label no-scrollbar block overflow-x-auto whitespace-nowrap">{{ ep.name }}</span>
               <!-- 新集数红点：格子小（一行 8 个），点比角标省地方 -->
               <span
-                v-if="isNewEp(epRange.start + epIdx)"
+                v-if="isNewEp(epOriginalIndex(epIdx))"
                 class="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
               />
             </button>
@@ -4773,4 +5135,41 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </Teleport>
+
+  <!-- 误关小窗恢复条（2027-01-01）：点关闭/按返回误触后 6.5 秒内一键接着原进度看 -->
+  <button
+    v-if="inlineRecover && !inlineActive"
+    type="button"
+    data-inline-recover
+    class="detail-inline-recover"
+    :aria-label="`已关闭小窗，继续播放 ${inlineRecover.label}`"
+    @click="restoreInline"
+  >
+    <span class="detail-inline-recover-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+    </span>
+    <span class="detail-inline-recover-text">已关闭小窗 · {{ inlineRecover.label }}</span>
+    <span class="detail-inline-recover-action">继续播放</span>
+  </button>
+
+  <!-- 竖屏底部「继续看」常驻条（2027-01-01）：滑过主按钮后出现，内嵌播放/误关恢复时自动让位 -->
+  <button
+    v-if="showCompact && !inlineActive && lines.length && !inlineRecover"
+    type="button"
+    data-mobile-resume
+    class="detail-mobile-resume"
+    :aria-label="`${mobileResumeTitle}，${mobileResumeSub}`"
+    @click="onMobileResumeClick"
+  >
+    <span class="detail-mobile-resume-play" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+    </span>
+    <span class="detail-mobile-resume-body">
+      <span class="detail-mobile-resume-title">{{ mobileResumeTitle }}</span>
+      <span class="detail-mobile-resume-sub">{{ mobileResumeSub }}</span>
+    </span>
+    <svg class="detail-mobile-resume-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="m9 6 6 6-6 6" />
+    </svg>
+  </button>
 </template>
