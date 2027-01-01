@@ -112,6 +112,23 @@ public final class PanLoginSelfTest {
             check("xunlei review deviceid matches sign",
                     review.optString("deviceid").startsWith("div101.")
                             && review.optString("deviceid").equals(review.optString("devicesign")));
+            try {
+                PanLogin.XunleiSmsFlow flow = PanLogin.startXunleiSms(review);
+                check("xunlei sms token", "sms-tok".equals(flow.smsToken));
+                check("xunlei sms sendsms credit", "ck-sendsms".equals(flow.creditKey));
+                boolean wrongRejected = false;
+                try {
+                    PanLogin.finishXunleiSms(flow, "111111");
+                } catch (Exception e) {
+                    wrongRejected = true;
+                    check("xunlei wrong sms code message", String.valueOf(e.getMessage()).contains("验证码"));
+                }
+                check("xunlei wrong sms code rejected", wrongRejected);
+                String finalCredit = PanLogin.finishXunleiSms(flow, "654321");
+                check("xunlei sms report final credit", "ck-resolved".equals(finalCredit));
+            } catch (Exception e) {
+                check("xunlei sms flow: " + e, false);
+            }
         }
         try {
             String raw = PanLogin.loginThunder("review@example.com", "p@ss", "ck-resolved");
@@ -221,6 +238,32 @@ public final class PanLoginSelfTest {
                 } else {
                     json(ex, 200, new JSONObject().put("sessionID", "sess1").toString());
                 }
+            } else if (path.equals("/xunlei/xluser.core.login/v3/sendsms")) {
+                check("xunlei sendsms review params", query != null
+                        && query.contains("devicesign=div101.")
+                        && query.contains("creditkey=ck-init")
+                        && query.contains("smsEvent=34"));
+                json(ex, 200, new JSONObject().put("errorCode", 0)
+                        .put("token", "sms-tok").put("creditkey", "ck-sendsms").toString());
+            } else if (path.equals("/xunlei/xluser.core.login/v3/checksms")) {
+                check("xunlei checksms token", body.contains("sms-tok"));
+                check("xunlei checksms sendsms credit", body.contains("ck-sendsms"));
+                check("xunlei checksms code", body.contains("654321") || body.contains("111111"));
+                if (body.contains("654321")) {
+                    send(ex, 200, "<html></html>", "blogresult=0; Path=/",
+                            "securitytoken=sec-tok; Path=/", "creditkey=ck-check; Path=/");
+                } else {
+                    send(ex, 200, "<html></html>", "blogresult=1; Path=/", "error=smscode_error; Path=/");
+                }
+            } else if (path.equals("/xunlei/credit/v1/report")) {
+                check("xunlei report uses checksms credit", query != null
+                        && query.contains("creditkey=ck-check"));
+                check("xunlei report security token", query != null
+                        && query.contains("data=sec-tok")
+                        && query.contains("type=sms")
+                        && query.contains("scene=34"));
+                json(ex, 200, new JSONObject().put("code", 200)
+                        .put("creditkey", "ck-resolved").toString());
             } else if (path.equals("/xunlei/v1/shield/captcha/init")) {
                 JSONObject req = new JSONObject(body);
                 JSONObject meta = req.optJSONObject("meta");
@@ -339,7 +382,7 @@ public final class PanLoginSelfTest {
     }
 
     private static void json(HttpExchange ex, int code, String body) throws Exception {
-        send(ex, code, body, null);
+        send(ex, code, body);
     }
 
     private static void redirect(HttpExchange ex, String location, String cookie) throws Exception {
@@ -349,8 +392,12 @@ public final class PanLoginSelfTest {
         ex.close();
     }
 
-    private static void send(HttpExchange ex, int code, String body, String cookie) throws Exception {
-        if (cookie != null) ex.getResponseHeaders().add("Set-Cookie", cookie);
+    private static void send(HttpExchange ex, int code, String body, String... cookies) throws Exception {
+        if (cookies != null) {
+            for (String cookie : cookies) {
+                if (cookie != null) ex.getResponseHeaders().add("Set-Cookie", cookie);
+            }
+        }
         byte[] b = body.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().add("Content-Type", "application/json");
         ex.sendResponseHeaders(code, b.length);
@@ -360,7 +407,7 @@ public final class PanLoginSelfTest {
     }
 
     private static void notFound(HttpExchange ex) throws Exception {
-        send(ex, 404, new JSONObject().put("error", "not found " + ex.getRequestURI()).toString(), null);
+        send(ex, 404, new JSONObject().put("error", "not found " + ex.getRequestURI()).toString());
     }
 
     private static Map<String, String> form(String body) throws Exception {

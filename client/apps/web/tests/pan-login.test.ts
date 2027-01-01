@@ -599,7 +599,7 @@ describe('网盘登录弹层：OpenList 同款登录补齐', async () => {
     w.unmount()
   })
 
-  it('迅雷账号密码触发人机验证后展示 review 数据，回填 creditkey 二次登录', async () => {
+  it('迅雷触发人机验证自动发短信，应用内输入验证码带 smsFlowId 二次登录', async () => {
     const bodies: string[] = []
     let calls = 0
     const w = await open('xunlei', (url, init) => {
@@ -609,15 +609,10 @@ describe('网盘登录弹层：OpenList 同款登录补齐', async () => {
         if (calls === 1) {
           return {
             ok: false,
-            needVerify: true,
-            review: {
-              creditkey: 'ck-init',
-              reviewurl: 'https://i.xunlei.com/xlcaptcha/android.html?state=abc&deviceid=div101.aaaa',
-              deviceid: 'div101.aaaa',
-              devicesign: 'div101.aaaa',
-            },
-            verifyPage: 'https://i.xunlei.com/xlcaptcha/android.html',
-            msg: '本次登录需要人机验证',
+            needSms: true,
+            smsFlowId: 'flow-abc',
+            maskedPhone: '187****0189',
+            msg: '短信验证码已发送到 187****0189，请填写 6 位验证码后登录',
           }
         }
         return { ok: true }
@@ -636,22 +631,64 @@ describe('网盘登录弹层：OpenList 同款登录补齐', async () => {
     await new Promise((r) => setTimeout(r, 20))
     await w.vm.$nextTick()
     const text = document.body.textContent || ''
-    expect(text).toContain('本次登录需要人机验证')
-    expect(text).toContain('打开验证页面')
-    expect(text).toContain('div101.aaaa')
-    const creditInput = Array.from(document.querySelectorAll('input')).find((i) =>
-      (i.getAttribute('placeholder') || '').includes('creditkey'),
+    expect(text).toContain('187****0189')
+    expect(text).toContain('重新发送')
+    expect(text).not.toContain('打开验证页面')
+    const codeInput = Array.from(document.querySelectorAll('input')).find((i) =>
+      (i.getAttribute('placeholder') || '').includes('短信验证码'),
     ) as HTMLInputElement | undefined
-    expect(creditInput).toBeTruthy()
-    creditInput!.value = 'ck-final'
-    creditInput!.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(codeInput).toBeTruthy()
+    codeInput!.value = '654321'
+    codeInput!.dispatchEvent(new Event('input', { bubbles: true }))
     await w.vm.$nextTick()
-    clickButton('验证后重新登录')
+    clickButton('登录')
     await new Promise((r) => setTimeout(r, 20))
     expect(bodies.length).toBe(2)
-    expect(bodies[0]).toContain('"creditKey":""')
-    expect(bodies[1]).toContain('"creditKey":"ck-final"')
+    expect(bodies[0]).toContain('"smsFlowId":""')
+    expect(bodies[1]).toContain('"smsFlowId":"flow-abc"')
+    expect(bodies[1]).toContain('"smsCode":"654321"')
     w.unmount()
+  })
+
+  it('TV 收到迅雷短信验证后把焦点移到应用内验证码输入框', async () => {
+    const focused: Element[] = []
+    const w = window as unknown as {
+      __meowTvNav?: () => void
+      __meowTvFocus?: (el: Element, pin?: boolean) => boolean
+    }
+    w.__meowTvNav = () => {}
+    w.__meowTvFocus = (el) => {
+      focused.push(el)
+      return true
+    }
+    try {
+      await open('xunlei', (url) => {
+        if (url.includes('/api/pan/login')) {
+          return {
+            ok: false,
+            needSms: true,
+            smsFlowId: 'flow-tv',
+            maskedPhone: '187****0189',
+            msg: '短信验证码已发送到 187****0189，请填写 6 位验证码后登录',
+          }
+        }
+        return null
+      })
+      const inputs = Array.from(document.querySelectorAll('input')) as HTMLInputElement[]
+      inputs[0].value = '13800138000'
+      inputs[0].dispatchEvent(new Event('input', { bubbles: true }))
+      inputs[1].value = 'secret'
+      inputs[1].dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 0))
+      clickButton('登录')
+      await new Promise((r) => setTimeout(r, 20))
+      const smsInput = document.querySelector('input[data-pan-sms-code]')
+      expect(smsInput).toBeTruthy()
+      expect(focused[focused.length - 1]).toBe(smsInput)
+    } finally {
+      delete w.__meowTvNav
+      delete w.__meowTvFocus
+    }
   })
 
   it('光鸭短信登录先发验证码再校验，请求带 client_id', async () => {

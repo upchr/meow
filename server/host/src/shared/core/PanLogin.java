@@ -3,6 +3,7 @@ package core;
 import okhttp3.FormBody;
 import okhttp3.Headers;
 import okhttp3.MediaType;
+import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
@@ -231,6 +232,223 @@ public final class PanLogin {
                 .put("captchaToken", captchaToken)
                 .put("tokenType", token.optString("token_type", "Bearer"));
         return out.toString();
+    }
+
+    /**
+     * 迅雷登录触发 review_panel 时的短信验证会话：凭据保存在服务端内存，前端只拿
+     * flowId；用户在应用内输入 6 位短信验证码后，由后端完成 checksms + report
+     * 换取最终 creditkey，再重新走账号密码登录。
+     */
+    public static final class XunleiSmsFlow {
+        private static final long TTL_MS = 10 * 60 * 1000L;
+        final Map<String, String> baseParams;
+        final String deviceSign;
+        final String creditKey;
+        final String smsToken;
+        final String maskedMobile;
+        final long createdAt;
+
+        XunleiSmsFlow(Map<String, String> baseParams, String deviceSign, String creditKey,
+                      String smsToken, String maskedMobile) {
+            this.baseParams = baseParams;
+            this.deviceSign = deviceSign;
+            this.creditKey = creditKey;
+            this.smsToken = smsToken;
+            this.maskedMobile = maskedMobile == null ? "" : maskedMobile;
+            this.createdAt = System.currentTimeMillis();
+        }
+
+        public boolean isExpired() {
+            return System.currentTimeMillis() - createdAt > TTL_MS;
+        }
+
+        public String maskedMobile() {
+            return maskedMobile;
+        }
+    }
+
+    /** review_panel → sendsms：自动向绑定手机发送短信验证码并返回待填写会话。 */
+    public static XunleiSmsFlow startXunleiSms(JSONObject review) throws Exception {
+        if (review == null) throw new IOException("迅雷验证数据为空");
+        String reviewUrl = review.optString("reviewurl", "");
+        String deviceSign = firstNonEmpty(review, "deviceid", "devicesign");
+        Map<String, String> base = new LinkedHashMap<>(query(reviewUrl));
+        base.remove("deviceid");
+        if (!deviceSign.isEmpty()) base.put("devicesign", deviceSign);
+        String creditKey = firstNonEmpty(review, "creditkey");
+        if (creditKey.isEmpty()) creditKey = base.getOrDefault("creditkey", "");
+        base.put("creditkey", creditKey);
+        base.put("smsEvent", "34");
+        if (!base.containsKey("fromPlatformVersion") && base.containsKey("platformVersion")) {
+            base.put("fromPlatformVersion", base.get("platformVersion"));
+        }
+        String url = base("xunlei", "https://xluser-ssl.xunlei.com")
+                + "/xluser.core.login/v3/sendsms?" + buildQuery(base);
+        RawResp r = call("GET", url, xunleiVerifyHeaders(), null, null, false);
+        JSONObject j = parseLooseJson(r);
+        int errorCode = j.optInt("errorCode", j.optInt("error_code", 0));
+        String error = firstNonEmpty(j, "error_description", "error", "msg");
+        if (errorCode != 0 || (!error.isEmpty() && !"success".equalsIgnoreCase(error))) {
+            if (errorCode == 1007 || errorCode == 6) {
+                throw new IOException("迅雷要求图形验证码，请稍后重试或改用验证页面完成验证");
+            }
+            String detail = !error.isEmpty() ? error : ("errorCode=" + errorCode);
+            throw new IOException("迅雷发送短信验证码失败：" + detail);
+        }
+        String token = j.optString("token", "");
+        if (token.isEmpty()) throw new IOException("迅雷发送验证码未返回 token");
+        String nextCredit = firstNonEmpty(j, "creditkey");
+        if (nextCredit.isEmpty()) nextCredit = creditKey;
+        String masked = base.getOrDefault("mobile", "");
+        return new XunleiSmsFlow(base, deviceSign, nextCredit, token, masked);
+    }
+
+    /** 应用内输入短信验证码 → checksms → credit/v1/report，返回最终 creditkey。 */
+    public static String finishXunleiSms(XunleiSmsFlow flow, String smsCode) throws Exception {
+        if (flow == null) throw new IOException("短信验证会话不存在，请重新登录获取验证码");
+        String code = smsCode == null ? "" : smsCode.trim();
+        if (!code.matches("\\d{6}")) throw new IOException("请输入 6 位短信验证码");
+        Map<String, String> params = new LinkedHashMap<>(flow.baseParams);
+        params.put("creditkey", flow.creditKey);
+        params.put("smsEvent", "34");
+        params.put("token", flow.smsToken);
+        params.put("smsCode", code);
+        MultipartBody.Builder mb = new MultipartBody.Builder().setType(MultipartBody.FORM);
+        for (Map.Entry<String, String> e : params.entrySet()) {
+            if (e.getValue() != null) mb.addFormDataPart(e.getKey(), e.getValue());
+        }
+        RawResp r = call("POST", base("xunlei", "https://xluser-ssl.xunlei.com")
+                        + "/xluser.core.login/v3/checksms",
+                xunleiVerifyHeaders(), mb.build(), null, false);
+        Map<String, String> cookies = responseCookies(r);
+        mergeBodyCookies(cookies, r.body);
+        JSONObject j = null;
+        try {
+            j = parseLooseJson(r);
+        } catch (Exception ignored) {
+        }
+        String blog = j == null ? "" : firstNonEmpty(j, "blogresult");
+        if (blog.isEmpty()) blog = cookies.getOrDefault("blogresult", "");
+        String err = j == null ? "" : firstNonEmpty(j, "error_description", "error", "msg");
+        if (err.isEmpty()) err = cookies.getOrDefault("error", "");
+        boolean ok = "0".equals(blog) || (blog.isEmpty() && err.isEmpty());
+        if (!ok) {
+            if (err.isEmpty() || err.matches("(?i).*(sms|code|verify).*")) {
+                throw new IOException("短信验证码不对或已过期，请检查后重新输入");
+            }
+            throw new IOException("短信验证码验证失败：" + err);
+        }
+        String securityToken = j == null ? "" : firstNonEmpty(j, "securitytoken", "securityToken");
+        if (securityToken.isEmpty()) {
+            securityToken = cookies.getOrDefault("securitytoken",
+                    cookies.getOrDefault("securityToken", ""));
+        }
+        if (securityToken.isEmpty()) throw new IOException("迅雷验证未返回安全令牌，请重新获取验证码");
+        String checkCredit = j == null ? "" : firstNonEmpty(j, "creditkey");
+        if (checkCredit.isEmpty()) checkCredit = cookies.getOrDefault("creditkey", flow.creditKey);
+        Map<String, String> report = new LinkedHashMap<>();
+        report.put("deviceid", flow.deviceSign);
+        report.put("creditkey", checkCredit);
+        report.put("type", "sms");
+        report.put("scene", "34");
+        report.put("userid", flow.baseParams.getOrDefault("userID", ""));
+        report.put("data", securityToken);
+        report.put("result", blog.isEmpty() ? "0" : blog);
+        report.put("appid", flow.baseParams.getOrDefault("appid", XL_APP_ID));
+        RawResp rr = call("GET", base("xunlei", "https://xluser-ssl.xunlei.com")
+                        + "/credit/v1/report?" + buildQuery(report),
+                xunleiVerifyHeaders(), null, null, false);
+        JSONObject rj = parseLooseJson(rr);
+        int rc = rj.optInt("code", 0);
+        String finalCredit = firstNonEmpty(rj, "creditkey");
+        if (rc != 200 || finalCredit.isEmpty()) {
+            String detail = firstNonEmpty(rj, "msg", "error_description", "error");
+            throw new IOException("迅雷短信验证确认失败" + (detail.isEmpty() ? "" : "：" + detail));
+        }
+        return finalCredit;
+    }
+
+    private static Map<String, String> xunleiVerifyHeaders() {
+        Map<String, String> h = new LinkedHashMap<>();
+        h.put("User-Agent", XL_UA);
+        h.put("accept", "*/*");
+        h.put("origin", "https://i.xunlei.com");
+        h.put("referer", "https://i.xunlei.com/xlcaptcha/android.html");
+        return h;
+    }
+
+    private static String buildQuery(Map<String, String> params) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : params.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) continue;
+            if (sb.length() > 0) sb.append('&');
+            sb.append(urlEnc(e.getKey())).append('=').append(urlEnc(e.getValue()).replace("+", "%20"));
+        }
+        return sb.toString();
+    }
+
+    private static JSONObject parseLooseJson(RawResp r) throws Exception {
+        String b = r.body == null ? "" : r.body.trim();
+        if (b.startsWith("{")) return new JSONObject(b);
+        int start = b.indexOf('{');
+        int end = b.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            try {
+                return new JSONObject(b.substring(start, end + 1));
+            } catch (Exception ignored) {
+            }
+        }
+        throw new IOException("接口返回不是 JSON（HTTP " + r.code + "）："
+                + (b.length() > 160 ? b.substring(0, 160) + "…" : b));
+    }
+
+    private static Map<String, String> responseCookies(RawResp r) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (r.headers == null) return out;
+        for (String sc : r.headers.values("Set-Cookie")) {
+            if (sc == null || sc.isEmpty()) continue;
+            String pair = sc.split(";", 2)[0].trim();
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            out.put(pair.substring(0, eq).trim(), decodeCookie(pair.substring(eq + 1).trim()));
+        }
+        return out;
+    }
+
+    private static void mergeBodyCookies(Map<String, String> out, String body) {
+        if (body == null || body.isEmpty()) return;
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    "(?:document\\.)?cookie\\s*=\\s*['\"]([^'\"]+)['\"]",
+                    java.util.regex.Pattern.CASE_INSENSITIVE).matcher(body);
+            while (m.find()) parseCookiePair(m.group(1), out);
+            java.util.regex.Matcher sc = java.util.regex.Pattern.compile(
+                    "setCookie\\s*\\(\\s*['\"]([^'\"]+)['\"]\\s*,\\s*['\"]([^'\"]*)['\"]",
+                    java.util.regex.Pattern.CASE_INSENSITIVE).matcher(body);
+            while (sc.find()) out.put(sc.group(1).trim(), decodeCookie(sc.group(2).trim()));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void parseCookiePair(String raw, Map<String, String> out) {
+        if (raw == null) return;
+        for (String piece : raw.split("[;,]")) {
+            String pair = piece.trim();
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String k = pair.substring(0, eq).trim();
+            if (!k.matches("[A-Za-z0-9_.-]+")) continue;
+            out.put(k, decodeCookie(pair.substring(eq + 1).trim()));
+        }
+    }
+
+    private static String decodeCookie(String v) {
+        if (v == null || v.indexOf('%') < 0) return v == null ? "" : v;
+        try {
+            return URLDecoder.decode(v, "UTF-8");
+        } catch (Exception e) {
+            return v;
+        }
     }
 
     private static final class XunleiLogin {

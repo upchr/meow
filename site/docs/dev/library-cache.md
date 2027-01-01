@@ -99,10 +99,12 @@
   - 移动 139：账号密码（`step1~3` 同款，`Authorization = base64(pc:account:authToken)`）/
     Authorization（Basic）；触发 139 邮箱风控时自动发送短信验证码，前端补 `smsCode` 二次提交；
   - 迅雷：账号密码（OpenList `drivers/thunder` 同款：`xluser.core.login/v3/login` + `captcha/init` +
-    `auth/signin/token`）；登录返回 `review_panel` 时后端把
-    `{creditkey, reviewurl&deviceid, deviceid, devicesign}` 结构化返回前端，用户在
-    `https://i.xunlei.com/xlcaptcha/android.html` 完成图片/短信验证后回填新的 `creditkey`
-    再登录（同一账号密码的 `deviceid=md5(账号+密码)` 固定不变）。登录态初始化 `captcha/init`
+    `auth/signin/token`）；登录返回 `review_panel` 时后端不把外部验证页甩给前端，而是立即用
+    `reviewurl` 参数调用 `v3/sendsms` 自动发短信，返回 `needSms=true + smsFlowId + maskedPhone`；
+    用户在应用内输入 6 位验证码（TV 同样走 `[data-tv-scope]` 方向键聚焦 + 原生输入框），前端带
+    `smsFlowId + smsCode` 二次调用 `/api/pan/login`，后端完成 `v3/checksms` + `credit/v1/report`
+    换取最终 `creditkey` 后重新走账号密码登录（同一账号密码的 `deviceid=md5(账号+密码)` 固定不变，
+    验证码错误保留会话可重输，10 分钟过期；也兼容直接传 `creditKey`）。登录态初始化 `captcha/init`
     按 OpenList 只传账号标识，不带 `timestamp`/`captcha_sign`；登录成功返回
     `access_token`/`refresh_token`/`captchaToken`/`expires_at`，之后过期前自动刷新；
     接口返回 `error_code=16/10/4121/4122` 触发 token 刷新重试，`error_code=9/captcha_invalid`
@@ -134,7 +136,7 @@
 | `pan115` | `Pan115Driver` | `drivers/115`、`drivers/115_open` | `Pan115.List` / `Link`；`Open115.List` / `Link` | Cookie 端用 `proapi.115.com/app/chrome/downurl` + `Pan115Crypto` 加解密并透传 `Set-Cookie`；与上游一致只有下载地址、无独立播放转码链，原石用户链路受账号限速；TV 真机目录已验证，播放待账号 |
 | `tianyi` | `TianyiDriver` | `drivers/189` | `Cloud189.List` / `Link` | 网页 Cookie + `listFiles.action` / `getFileInfo.action`，用 `downloadUrl`（上游同为下载直链，无独立播放分支）；登录密码换 Cookie 已按 `newLogin` 对齐，待账号真机验证 |
 | `mobile139` | `Mobile139Driver` | `drivers/139` | `Yun139.List` / `Link` / `getLink` / `requestRoute` | 签名头与路由策略对齐上游，播放用 `getDownloadUrl` 的 `cdnUrl`（上游 `videoPreview` 仅在 Other，不作为播放链）；账号密码 + 风控短信登录已对齐，待账号真机验证 |
-| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` / `Request` / `RefreshCaptchaTokenAtLogin` | `api-pan.xunlei.com/drive/v1`；播放优先用 `medias[].link.url`，取不到再回退 `web_content_link`（网页 Bearer 已实测列目录、Range 206 和拖动；媒体链单连接约 0.27–0.30MB/s、旧下载链约 0.15MB/s，迅雷按连接限速）。PC 便携端对 ≥16MB 的迅雷片库大文件走 `LibraryRoutes.pipeThunderParallel()`：5 路并发 Range（256KB 首片 + 1MB 分片）按序下发，实测约 1.1–1.6MB/s，PlayView 1080p 起播、拖动到 30 分钟和连续播放正常、无丢帧；小文件/其他网盘仍走普通代理；重新粘贴 Token 时保留已保存的 `deviceid` / `refresh_token` / `captchaToken`；网页裸 JWT 无 `refresh_token` 不能自动续期，OpenList JSON 含 `refresh_token` 才支持自动刷新；密码登录已补 OpenList 同款 `review_panel` 人机验证数据展示 + `creditkey` 回填重登（真实账号已实测短信验证码验证通过、`kind=password`、`hasRefreshToken=true`、列目录 3 目录/6 文件正常），登录后保存 `expires_at` 并支持错误码 `16/10/4121/4122` 刷新 token、`9/captcha_invalid`（含 HTTP 400）自动刷新并持久化 `captcha_token`；上游 `Thunder` 在 refresh_token 失败时会用保存的账号密码重登，猫窝不保存密码，因此 refresh_token 失效后需用户重新登录 |
+| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` / `Request` / `RefreshCaptchaTokenAtLogin` | `api-pan.xunlei.com/drive/v1`；播放优先用 `medias[].link.url`，取不到再回退 `web_content_link`（网页 Bearer 已实测列目录、Range 206 和拖动；媒体链单连接约 0.27–0.30MB/s、旧下载链约 0.15MB/s，迅雷按连接限速）。PC 便携端对 ≥16MB 的迅雷片库大文件走 `LibraryRoutes.pipeThunderParallel()`：5 路并发 Range（256KB 首片 + 1MB 分片）按序下发，实测约 1.1–1.6MB/s，PlayView 1080p 起播、拖动到 30 分钟和连续播放正常、无丢帧；小文件/其他网盘仍走普通代理；重新粘贴 Token 时保留已保存的 `deviceid` / `refresh_token` / `captchaToken`；网页裸 JWT 无 `refresh_token` 不能自动续期，OpenList JSON 含 `refresh_token` 才支持自动刷新；密码登录在 `review_panel` 人机验证时改为应用内短信验证（后端自动 sendsms，前端只填 6 位验证码，后端 checksms/report 后重登）；上游短信验证码链路已用真实账号手工验证过，应用内二次提交由 `PanLoginSelfTest` mock 覆盖，账号密码直登实测 `kind=password`、`hasRefreshToken=true`、列目录 3 目录/6 文件正常，登录后保存 `expires_at` 并支持错误码 `16/10/4121/4122` 刷新 token、`9/captcha_invalid`（含 HTTP 400）自动刷新并持久化 `captcha_token`；上游 `Thunder` 在 refresh_token 失败时会用保存的账号密码重登，猫窝不保存密码，因此 refresh_token 失效后需用户重新登录 |
 | `guangya` | `GuangyaDriver` | `drivers/guangyapan` | `GuangYaPan.List` / `Link` / `requestVerificationID` | `api.guangyapan.com`；播放用 `get_res_download_url` 的 `signedURL`，上游相同无独立播放分支；两段式短信 + token / 刷新已对齐，待账号真机验证 |
 
 **无账号对齐自测**：`server/host/test-fixtures/PanDriversSelfTest.java` 用本地 mock server 覆盖

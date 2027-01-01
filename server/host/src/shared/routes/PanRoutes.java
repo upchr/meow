@@ -128,6 +128,10 @@ public final class PanRoutes {
     private static volatile int pastePort = 0;
     private static Timer pasteCleaner;
 
+    /** 迅雷账号密码触发 review_panel 后的短信验证会话（10 分钟有效）。 */
+    private static final Map<String, core.PanLogin.XunleiSmsFlow> XUNLEI_SMS_FLOWS =
+            new ConcurrentHashMap<>();
+
     private static final class PasteSession {
         final String site;
         final long at;
@@ -1151,6 +1155,8 @@ public final class PanRoutes {
         String password = body.optString("password", "");
         String smsCode = body.optString("smsCode", "").trim();
         String creditKey = body.optString("creditKey", "").trim();
+        String smsFlowId = body.optString("smsFlowId", "").trim();
+        XUNLEI_SMS_FLOWS.entrySet().removeIf(en -> en.getValue().isExpired());
         Pan p = pan(site);
         if (p == null || !p.supports("password")) {
             Api.sendError(ex, 400, "该网盘不支持账号密码登录");
@@ -1177,7 +1183,18 @@ public final class PanRoutes {
             } else if ("mobile139".equals(site)) {
                 raw = core.PanLogin.loginMobile139(passport, password, smsCode);
             } else if ("xunlei".equals(site)) {
-                raw = core.PanLogin.loginThunder(passport, password, creditKey);
+                if (!smsFlowId.isEmpty()) {
+                    core.PanLogin.XunleiSmsFlow flow = XUNLEI_SMS_FLOWS.get(smsFlowId);
+                    if (flow == null || flow.isExpired()) {
+                        XUNLEI_SMS_FLOWS.remove(smsFlowId);
+                        throw new IOException("短信验证码已过期，请重新获取验证码");
+                    }
+                    String finalCredit = core.PanLogin.finishXunleiSms(flow, smsCode);
+                    XUNLEI_SMS_FLOWS.remove(smsFlowId);
+                    raw = core.PanLogin.loginThunder(passport, password, finalCredit);
+                } else {
+                    raw = core.PanLogin.loginThunder(passport, password, creditKey);
+                }
             } else {
                 Api.sendError(ex, 400, p.name + " 暂不支持账号密码登录");
                 return;
@@ -1192,8 +1209,32 @@ public final class PanRoutes {
             Api.sendJson(ex, 200, new JSONObject()
                     .put("ok", false).put("needSms", true).put("msg", e.getMessage()).toString());
         } catch (core.PanLogin.VerificationRequiredException e) {
-            // OpenList 同款 review_panel：不自动绕过人机验证，把验证数据交给前端展示；
-            // 用户完成图片/短信验证后把新的 creditkey 填回，再点一次登录即可。
+            if ("xunlei".equals(site)) {
+                // OpenList review_panel：在应用内直接走短信验证码流程，不把外部验证页
+                // 和 reviewCb/creditkey 手工操作甩给用户（TV 遥控器也填不了）。
+                if (!smsFlowId.isEmpty()) XUNLEI_SMS_FLOWS.remove(smsFlowId);
+                try {
+                    core.PanLogin.XunleiSmsFlow flow = core.PanLogin.startXunleiSms(e.review);
+                    String flowId = java.util.UUID.randomUUID().toString().replace("-", "");
+                    XUNLEI_SMS_FLOWS.put(flowId, flow);
+                    String masked = flow.maskedMobile();
+                    String msg = masked.isEmpty()
+                            ? "短信验证码已发送，请填写 6 位验证码后登录"
+                            : "短信验证码已发送到 " + masked + "，请填写 6 位验证码后登录";
+                    Api.sendJson(ex, 200, new JSONObject()
+                            .put("ok", false)
+                            .put("needSms", true)
+                            .put("smsFlowId", flowId)
+                            .put("maskedPhone", masked)
+                            .put("msg", msg)
+                            .toString());
+                } catch (Exception se) {
+                    core.LogBuffer.warn("pan", "迅雷发送登录短信验证码失败：" + se.getMessage());
+                    Api.sendError(ex, 400, se.getMessage() == null ? "发送短信验证码失败，请稍后重试" : se.getMessage());
+                }
+                return;
+            }
+            // 其它网盘保留 review_panel 手动验证兜底。
             Api.sendJson(ex, 200, new JSONObject()
                     .put("ok", false)
                     .put("needVerify", true)
