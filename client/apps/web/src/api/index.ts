@@ -6,6 +6,7 @@ import type {
   SearchGroup,
   SearchResult,
   Site,
+  VodItem,
 } from './types'
 // 只借类型：HistoryItem 是进度状态的真源形状，另定义一份会漂。
 import type { HistoryItem } from '../stores/history'
@@ -977,10 +978,16 @@ export async function fetchSearchAll(
  * <p>`refresh` = 绕过结果缓存、强制真跑全部源。搜索页的「重新搜索」
  * 按钮用它；普通搜索走缓存（同词第二次是毫秒级）。
  */
-/** 豆瓣演职员 + 评分（宿主代理 frodo，2026-11-30；只对豆瓣源可用） */
+/** 豆瓣演职员 + 评分（宿主代理 frodo，2026-11-30；2027-01-01 起带演员头像/角色/id） */
+export interface DoubanCreditActor {
+  id?: string
+  name: string
+  avatar?: string
+  role?: string
+}
 export interface DoubanCredits {
   ok: boolean
-  actors?: Array<{ name: string; avatar: string }>
+  actors?: DoubanCreditActor[]
   directors?: string[]
   rating?: string
   /** 类型 / 片长 / 语言（豆瓣上游顺带返回，2026-11-30） */
@@ -991,6 +998,41 @@ export interface DoubanCredits {
 
 export async function fetchDoubanCredits(id: string): Promise<DoubanCredits> {
   return request<DoubanCredits>(`/api/douban/credits?id=${encodeURIComponent(id)}`, { timeout: 12_000 })
+}
+
+/** 豆瓣相关推荐（2027-01-01）：id 或 title+year 二选一，后端自动解析条目并取 /recommendations。 */
+export interface DoubanRecommendResult {
+  ok: boolean
+  subjectId?: string
+  kind?: string
+  items?: VodItem[]
+}
+
+export async function fetchDoubanRecommend(params: {
+  id?: string
+  title?: string
+  year?: string
+}): Promise<DoubanRecommendResult> {
+  const qs: string[] = []
+  if (params.id) qs.push(`id=${encodeURIComponent(params.id)}`)
+  if (params.title) qs.push(`title=${encodeURIComponent(params.title)}`)
+  if (params.year) qs.push(`year=${encodeURIComponent(params.year)}`)
+  return request<DoubanRecommendResult>(`/api/douban/recommend?${qs.join('&')}`, { timeout: 15_000 })
+}
+
+/** 豆瓣演员资料（演员卡点开时懒加载）。 */
+export interface DoubanPerson {
+  ok: boolean
+  id?: string
+  name?: string
+  latin?: string
+  avatar?: string
+  shortInfo?: string
+  meta?: string[][]
+}
+
+export async function fetchDoubanPerson(id: string): Promise<DoubanPerson> {
+  return request<DoubanPerson>(`/api/douban/person?id=${encodeURIComponent(id)}`, { timeout: 10_000 })
 }
 
 export async function startSearch(

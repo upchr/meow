@@ -6,6 +6,9 @@ import {
   cancelSearch,
   fetchDetail,
   fetchDoubanCredits,
+  fetchDoubanPerson,
+  fetchDoubanRecommend,
+  type DoubanCreditActor,
   fetchParse,
   fetchPlay,
   fetchSearchSnapshot,
@@ -982,6 +985,18 @@ function cancelBiliReply(): void {
 
 function onBiliReplyEscape(e: KeyboardEvent): void {
   if (e.key !== 'Escape') return
+  if (actorSheet.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeActorSheet()
+    return
+  }
+  if (allEpOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeAllEpisodes()
+    return
+  }
   if (biliAiOpen.value) {
     e.preventDefault()
     e.stopPropagation()
@@ -1030,6 +1045,11 @@ onBeforeUnmount(() => {
   if (biliAiBackHandler && w.__meowTvConsumeBack === biliAiBackHandler) {
     w.__meowTvConsumeBack = biliAiPrevBack
   }
+  if (modalBackFn && w.__meowTvConsumeBack === modalBackFn) {
+    w.__meowTvConsumeBack = modalBackPrev
+  }
+  modalBackFn = null
+  modalBackPrev = null
 })
 
 function isBiliReplyTarget(root: string, parent: string): boolean {
@@ -1464,6 +1484,7 @@ async function load(silent = false) {
     )
     syncFavorite()
     void loadCredits()
+    void loadRecommend()
     maybePrefetchFirstDanmaku(v.vod_name || '')
   } catch (e: any) {
     if (!silent) {
@@ -1984,8 +2005,59 @@ const creditMeta = ref<{ genre: string; duration: string; language: string }>({
   duration: '',
   language: '',
 })
+/** 豆瓣 /credits 返回的演员卡数据（真实头像 + 角色 + id）；其他源退回 vod_actor 名字卡 */
+const creditActors = ref<DoubanCreditActor[]>([])
+
+type ActorCard = {
+  key: string
+  id?: string
+  name: string
+  avatar: string
+  role: string
+}
+
+function splitActorNames(raw: unknown): string[] {
+  const s = String(raw || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\[[^\]]*\]/g, ' ')
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const piece of s.split(/[\/,，、|;；]+/)) {
+    const name = piece.replace(/\s+/g, ' ').trim()
+    if (!name || name.length > 40 || seen.has(name)) continue
+    seen.add(name)
+    out.push(name)
+  }
+  return out
+}
+
+const actorCards = computed<ActorCard[]>(() => {
+  if (creditActors.value.length) {
+    return creditActors.value
+      .filter((a) => a && a.name)
+      .slice(0, 16)
+      .map((a, i) => ({
+        key: a.id ? `id:${a.id}` : `name:${a.name}:${i}`,
+        id: a.id || '',
+        name: a.name,
+        avatar: a.avatar || '',
+        role: a.role || '',
+      }))
+  }
+  if (biliUgcId.value) return []
+  return splitActorNames(item.value?.vod_actor)
+    .slice(0, 12)
+    .map((name, i) => ({ key: `name:${name}:${i}`, name, avatar: '', role: '' }))
+})
+
+function onCastAvatarError(ev: Event): void {
+  const img = ev.target as HTMLElement | null
+  if (img) img.style.display = 'none'
+}
 
 async function loadCredits() {
+  creditActors.value = []
+  creditMeta.value = { genre: '', duration: '', language: '' }
   if (site !== 'Douban') return
   const vid = item.value?.vod_id || id
   if (!/^\d{4,12}$/.test(String(vid))) return
@@ -1997,10 +2069,152 @@ async function loadCredits() {
         duration: String(r.duration || ''),
         language: String(r.language || ''),
       }
+      if (Array.isArray(r.actors)) {
+        creditActors.value = r.actors
+          .filter((a) => a && String(a.name || '').trim())
+          .map((a) => ({
+            id: a.id ? String(a.id) : '',
+            name: String(a.name).trim(),
+            avatar: String(a.avatar || ''),
+            role: String(a.role || ''),
+          }))
+      }
     }
   } catch {
-    /* 拉不到就保持文本形态，不影响详情页 */
+    /* 拉不到就保持文本/名字卡形态，不影响详情页 */
   }
+}
+
+// ---------------------------------------------------------------- 相关推荐（豆瓣条目）
+
+/**
+ * 相关推荐（2027-01-01，对齐 CatTV 的相关推荐栏）：
+ * - 豆瓣源：直接用条目 id 取 /recommendations；
+ * - 其他源：宿主按片名+年份在豆瓣匹配条目再取推荐；匹配不到就整块不渲染。
+ * 与 B 站 UGC 的相关推荐（fetchBiliRelated，懒加载）互不抢占：B 站详情不走这里。
+ */
+const recItems = ref<VodItem[]>([])
+const recLoading = ref(false)
+let recSeq = 0
+let recLoadedFor = ''
+
+async function loadRecommend() {
+  const v = item.value
+  if (!v || isBiliSite.value) {
+    recItems.value = []
+    recLoading.value = false
+    return
+  }
+  const vid = String(v.vod_id || id || '').trim()
+  const title = String(v.vod_name || '').trim()
+  if (!title && !(site === 'Douban' && /^\d{4,12}$/.test(vid))) {
+    recItems.value = []
+    return
+  }
+  const key = `${site}|${vid}|${title}`
+  if (recLoadedFor === key) return
+  recLoadedFor = key
+  const seq = ++recSeq
+  recItems.value = []
+  recLoading.value = true
+  try {
+    const year = String(v.vod_year || v.vod_pubdate || '').slice(0, 4)
+    const r =
+      site === 'Douban' && /^\d{4,12}$/.test(vid)
+        ? await fetchDoubanRecommend({ id: vid })
+        : await fetchDoubanRecommend({ title, year })
+    if (seq !== recSeq) return
+    recItems.value = (r?.items || []).slice(0, 12)
+  } catch {
+    if (seq === recSeq) recItems.value = []
+  } finally {
+    if (seq === recSeq) recLoading.value = false
+  }
+}
+
+function openRecommend(v: VodItem): void {
+  const rid = String(v.vod_id || '').trim()
+  if (!rid) return
+  void router.push({ name: 'detail', params: { site: 'Douban', id: rid }, query: { name: v.vod_name || '' } })
+}
+
+// ---------------------------------------------------------------- 演员资料弹层
+
+const actorSheet = ref<ActorCard | null>(null)
+const actorSheetPerson = ref<{
+  name?: string
+  latin?: string
+  avatar?: string
+  shortInfo?: string
+  meta?: string[][]
+} | null>(null)
+const actorSheetLoading = ref(false)
+let actorSheetSeq = 0
+
+const backWin = window as unknown as { __meowTvConsumeBack?: (() => boolean) | null }
+let modalBackPrev: (() => boolean) | null = null
+let modalBackFn: (() => boolean) | null = null
+
+function pushModalBack(fn: () => boolean): void {
+  modalBackPrev = backWin.__meowTvConsumeBack || null
+  modalBackFn = fn
+  backWin.__meowTvConsumeBack = fn
+}
+
+function popModalBack(fn: () => boolean): void {
+  if (modalBackFn === fn && backWin.__meowTvConsumeBack === fn) {
+    backWin.__meowTvConsumeBack = modalBackPrev
+  }
+  if (modalBackFn === fn) {
+    modalBackFn = null
+    modalBackPrev = null
+  }
+}
+
+const actorSheetBackHandler = (): boolean => {
+  closeActorSheet()
+  return true
+}
+
+function openActorSheet(a: ActorCard): void {
+  actorSheet.value = a
+  actorSheetPerson.value = null
+  actorSheetLoading.value = false
+  const seq = ++actorSheetSeq
+  pushModalBack(actorSheetBackHandler)
+  if (a.id) {
+    actorSheetLoading.value = true
+    void fetchDoubanPerson(a.id)
+      .then((p) => {
+        if (seq !== actorSheetSeq || !actorSheet.value) return
+        if (p && p.ok) actorSheetPerson.value = p
+      })
+      .catch(() => {
+        /* 拿不到详细资料时仍展示卡片上已有的头像/姓名 */
+      })
+      .finally(() => {
+        if (seq === actorSheetSeq) actorSheetLoading.value = false
+      })
+  }
+  focusTvSelector('[data-detail-sheet-first]', 80)
+}
+
+function closeActorSheet(restoreFocus = true): void {
+  if (!actorSheet.value) return
+  const key = actorSheet.value.key
+  actorSheet.value = null
+  actorSheetPerson.value = null
+  actorSheetSeq++
+  actorSheetLoading.value = false
+  popModalBack(actorSheetBackHandler)
+  if (restoreFocus) focusTvSelector(`[data-cast-key="${key.replace(/"/g, '\\"')}"]`, 80)
+}
+
+function searchActorWorks(): void {
+  const name = actorSheet.value?.name || ''
+  closeActorSheet(false)
+  if (!name) return
+  void router.push({ name: 'search', query: { wd: name } })
 }
 /** 从搜索页点进来的详情，返回时直接退回原搜索页（不新建一层搜索路由） */
 function cameFromSearch(): boolean {
@@ -2298,6 +2512,100 @@ const epSlice = computed(() => {
   return all.slice(epRange.value.start, epRange.value.end)
 })
 
+// ---------------------------------------------------------------- 选集货架（2027-01-01）
+
+/**
+ * 详情页默认只展示「正在看 / 上次看到」附近的一排选集卡（对齐 CatTV EpisodeRow），
+ * 完整 100+ 集网格收进「全部剧集」面板。这样首屏不再被几十个数字格淹没，
+ * 横屏播放时右栏也只占一行高度，不再把详情卡挤出视口。
+ */
+const SHELF_MAX = 9
+const shelfEl = ref<HTMLElement | null>(null)
+
+/** 货架的中心：正在内嵌播放的那一集 > 上次看到的那一集 > 第 1 集 */
+const shelfAnchorIndex = computed(() => {
+  const eps = lines.value[activeLine.value]?.episodes || []
+  if (!eps.length) return 0
+  if (inlineActive.value && inlineLineIndex.value === activeLine.value && inlineEpIndex.value >= 0) {
+    return Math.max(0, Math.min(inlineEpIndex.value, eps.length - 1))
+  }
+  const lw = lastWatched.value
+  if (lw) {
+    const i = eps.findIndex((e) => e.url === lw.ep.url && e.name === lw.ep.name)
+    if (i >= 0) return i
+  }
+  return 0
+})
+
+const shelfItems = computed(() => {
+  const eps = lines.value[activeLine.value]?.episodes || []
+  const total = eps.length
+  if (!total) return []
+  if (total <= SHELF_MAX) return eps.map((ep, index) => ({ ep, index }))
+  const anchor = shelfAnchorIndex.value
+  const start = Math.max(0, Math.min(anchor - Math.floor(SHELF_MAX / 2), total - SHELF_MAX))
+  return eps.slice(start, start + SHELF_MAX).map((ep, i) => ({ ep, index: start + i }))
+})
+
+function epTileNo(name: string, index: number): string {
+  const n = epNoOf(name) || index + 1
+  return n < 10 ? `0${n}` : String(n)
+}
+
+/** 货架卡行号已经展示集号时，纯数字/「第 N 集」不再重复显示第二行 */
+function epTileSub(name: string): string {
+  const s = String(name || '').trim()
+  if (!s) return ''
+  if (/^\d{1,4}$/.test(s)) return ''
+  if (/^第?\s*0*\d{1,4}\s*[集话期]?$/.test(s)) return ''
+  return s
+}
+
+function shelfTag(index: number): string {
+  const eps = lines.value[activeLine.value]?.episodes || []
+  const ep = eps[index]
+  if (!ep) return ''
+  if (inlineActive.value && inlineLineIndex.value === activeLine.value && inlineEpIndex.value === index) {
+    return '正在播放'
+  }
+  const lw = lastWatched.value
+  if (lw && lw.ep.url === ep.url && lw.ep.name === ep.name) return '上次看到'
+  return ''
+}
+
+function centerRailEl(rail: HTMLElement | null, el: HTMLElement | null): void {
+  if (!rail || !el) return
+  if (rail.scrollWidth <= rail.clientWidth + 1) {
+    rail.scrollLeft = 0
+    return
+  }
+  const er = rail.getBoundingClientRect()
+  const br = el.getBoundingClientRect()
+  const delta = br.left - er.left + br.width / 2 - er.width / 2
+  const max = Math.max(0, rail.scrollWidth - rail.clientWidth)
+  rail.scrollLeft = Math.max(0, Math.min(max, rail.scrollLeft + delta))
+}
+
+function centerShelfCard(ev: FocusEvent): void {
+  const el = ev.currentTarget as HTMLElement | null
+  centerRailEl(shelfEl.value, el)
+}
+
+function centerShelfAnchor(): void {
+  const rail = shelfEl.value
+  if (!rail) return
+  const el = rail.querySelector<HTMLElement>(`[data-shelf-index="${shelfAnchorIndex.value}"]`)
+  centerRailEl(rail, el)
+}
+
+watch(
+  [shelfAnchorIndex, epCount, () => lines.value[activeLine.value]?.name || '', inlineActive],
+  () => {
+    void nextTick(centerShelfAnchor)
+  },
+  { flush: 'post' },
+)
+
 /**
  * 集名长度 → 网格列宽（所有端共用，2026-12-01 用户口径）。
  *
@@ -2382,6 +2690,38 @@ async function selectEpPage(p: number) {
   }).__meowTvFocus
   // 只在 TV 壳里移动焦点（web/PC 没有这个全局函数，鼠标点击不该被抢焦点）
   if (first && typeof focus === 'function') focus(first, true)
+}
+
+// ---------------------------------------------------------------- 全部剧集面板（2027-01-01）
+
+const allEpOpen = ref(false)
+const allEpBackHandler = (): boolean => {
+  closeAllEpisodes()
+  return true
+}
+
+async function openAllEpisodes(): Promise<void> {
+  if (!epCount.value) return
+  const target = shelfAnchorIndex.value
+  epPage.value = Math.floor(target / EP_PAGE_SIZE)
+  allEpOpen.value = true
+  pushModalBack(allEpBackHandler)
+  await nextTick()
+  const box = epScrollEl.value
+  const cur = box?.querySelector<HTMLElement>(`[data-ep-index="${target}"]`) || null
+  if (box) {
+    box.scrollTop = Math.max(0, (cur?.offsetTop || 0) - Math.max(0, box.clientHeight / 2 - 32))
+  }
+  const w = window as unknown as { __meowTvFocus?: (el: Element, pin?: boolean) => boolean }
+  if (cur && typeof w.__meowTvFocus === 'function') w.__meowTvFocus(cur, true)
+  else if (!cur) focusTvSelector('[data-all-eps-sheet] [data-ep-index]', 60)
+}
+
+function closeAllEpisodes(restoreFocus = true): void {
+  if (!allEpOpen.value) return
+  allEpOpen.value = false
+  popModalBack(allEpBackHandler)
+  if (restoreFocus) focusTvSelector('[data-all-eps-trigger]', 80)
 }
 
 function headerJsonOf(h: unknown): string {
@@ -2519,11 +2859,13 @@ onBeforeUnmount(() => {
   spaceSeq++
   biliSecondaryStartSeq++
   clearBiliSecondaryTimers()
+  if (owns && taskId) void cancelSearch(taskId)
   if (biliLazyCheckTimer) {
     window.clearTimeout(biliLazyCheckTimer)
     biliLazyCheckTimer = undefined
   }
-  if (owns && taskId) void cancelSearch(taskId)
+  recSeq++
+  actorSheetSeq++
   if (inlineActive.value) flushInlineProgress(true)
   inlineEpoch++
   if (typeof document !== 'undefined') {
@@ -2805,7 +3147,7 @@ onBeforeUnmount(() => {
             >{{ s.title || `第 ${s.season_no} 季` }}</button>
           </div>
 
-          <div class="surface-1 mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-panel px-3 py-2 text-sm text-ink-3 max-sm:mt-2 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:text-[13px]">
+          <div class="detail-meta-strip mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-sm text-ink-3 max-sm:mt-2 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:text-[13px]">
             <!-- 评分（2026-11-30）：豆瓣原生源单独下发 vod_score，CMS 源配置里带就显示 -->
             <span
               v-if="item.vod_score"
@@ -2840,9 +3182,11 @@ onBeforeUnmount(() => {
             导演：<span class="text-ink-2">{{ cleanLine(item.vod_director) }}</span>
           </div>
           <!-- 演职员：保持文本（frodo 的 movie 接口不回 actor.avatar，
-               头卡会是一排空圈；等有头像来源再改回卡片形态） -->
+               头卡会是一排空圈；等有头像来源再改回卡片形态）
+               2027-01-01：演员阵容区已统一成演员卡（豆瓣真头像 / 其他源首字头像），
+               有卡片时不再重复「主演：…」这一行，只留导演。 -->
           <div
-            v-if="item.vod_actor && !biliUgcId"
+            v-if="item.vod_actor && !biliUgcId && !actorCards.length"
             class="detail-credit-line mt-1 line-clamp-2 text-sm text-ink-3 max-sm:text-[13px]"
           >
             主演：<span class="text-ink-2">{{ cleanLine(item.vod_actor) }}</span>
@@ -2901,7 +3245,7 @@ onBeforeUnmount(() => {
             <button
               v-if="lastWatched && lines.length"
               data-tv-first
-              class="flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40 max-sm:w-full max-sm:justify-center max-sm:py-3"
+              class="detail-primary-btn flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40 max-sm:w-full max-sm:justify-center max-sm:py-3"
               :title="lastWatched.from
                 ? `从 ${clock(lastWatched.pos)} 继续（上次在 ${lastWatched.from} 看的）`
                 : `从 ${clock(lastWatched.pos)} 继续`"
@@ -2924,7 +3268,7 @@ onBeforeUnmount(() => {
             <button
               v-else-if="lines.length"
               data-tv-first
-              class="flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
+              class="detail-primary-btn flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
               @click="playFirst"
             >
               <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
@@ -2940,7 +3284,7 @@ onBeforeUnmount(() => {
             <button
               v-else-if="searchTitle"
               data-tv-first
-              class="flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim"
+              class="detail-primary-btn flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim"
               @click="searchOtherSources"
             >
               <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -2952,14 +3296,14 @@ onBeforeUnmount(() => {
             <!-- 有进度时保留"从头看"的出口，否则用户只能删历史才能重看 -->
             <button
               v-if="lastWatched && lines.length"
-              class="flex items-center gap-2 rounded-lg bg-card px-5 py-2.5 text-sm font-medium text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+              class="detail-secondary-btn flex items-center gap-2 rounded-lg bg-card px-5 py-2.5 text-sm font-medium text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
               @click="playFirst"
             >
               从第 1 集看
             </button>
 
             <button
-              class="flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium transition"
+              class="detail-secondary-btn flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium transition"
               :class="
                 favorited
                   ? 'bg-accent/15 text-accent hover:bg-accent/25'
@@ -3003,7 +3347,7 @@ onBeforeUnmount(() => {
             -->
             <button
               v-if="item?.vod_name && lines.length"
-              class="flex items-center gap-2 rounded-lg bg-card px-5 py-2.5 text-sm font-medium text-ink-2 transition hover:bg-card-hover hover:text-ink"
+              class="detail-secondary-btn detail-quiet-btn flex items-center gap-2 rounded-lg bg-card px-5 py-2.5 text-sm font-medium text-ink-2 transition hover:bg-card-hover hover:text-ink"
               title="用剧名去搜索其他源"
               @click="router.push({ name: 'search', query: { wd: item.vod_name } })"
             >
@@ -3020,42 +3364,61 @@ onBeforeUnmount(() => {
       <!-- 右栏：播放源 + 剧集 -->
       <div data-tv-col="right" class="min-w-0 flex-1 max-sm:mt-0.5">
         <!-- 播放源 -->
-        <section v-if="lines.length" class="surface-1 rounded-panel p-4 max-sm:p-3">
-          <h2 class="text-sm font-medium text-ink-2">播放源</h2>
-          <div class="mt-3 flex flex-wrap gap-2">
+        <section v-if="lines.length" class="surface-1 detail-control-panel rounded-panel p-4 max-sm:p-3">
+          <div class="detail-panel-head">
+            <h2 class="text-sm font-medium text-ink-2">播放源</h2>
+            <span v-if="lines.length > 1" class="detail-panel-hint">{{ lines.length }} 条线路</span>
+          </div>
+          <div class="detail-source-rail mt-2.5">
             <button
               v-for="(l, i) in lines"
               :key="l.name + i"
-              class="rounded-full px-4 py-1.5 text-sm transition max-sm:px-3 max-sm:py-1 max-sm:text-[13px]"
-              :class="
-                i === activeLine
-                  ? 'bg-accent font-medium text-on-accent'
-                  : 'bg-card text-ink-2 hover:bg-card-hover hover:text-ink'
-              "
+              type="button"
+              class="detail-source-pill"
+              :class="i === activeLine ? 'is-active' : ''"
+              :aria-pressed="i === activeLine"
               @click="selectLine(i)"
             >
-              {{ l.name }}
-              <span class="ml-1 text-[11px] opacity-60">{{ l.episodes.length }}</span>
+              <span class="min-w-0 truncate">{{ l.name }}</span>
+              <span class="detail-source-count">{{ l.episodes.length }}</span>
             </button>
           </div>
 
-          <div class="mt-8 flex flex-wrap items-center gap-3 max-sm:mt-6">
-            <h2 class="text-sm font-medium text-ink-2">剧集</h2>
-            <span class="text-[11px] text-ink-3">当前线路 {{ epCount }} 集</span>
-            <button
-              class="ml-auto rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
-              :disabled="cacheBusy || !epCount"
-              :title="`把「${lines[activeLine]?.name || ''}」这条线路的全部 ${epCount} 集加入离线缓存队列`"
-              @click="cacheSeason"
-            >
-              {{ cacheBusy ? '准备中…' : '缓存整季' }}
-            </button>
+          <div class="detail-ep-head mt-6">
+            <div class="detail-ep-title-row">
+              <h2 class="text-sm font-medium text-ink-2">剧集</h2>
+              <span class="ml-2 text-[11px] text-ink-3">当前线路 {{ epCount }} 集</span>
+            </div>
+            <div class="detail-ep-head-actions">
+              <button
+                v-if="epCount > 1"
+                type="button"
+                data-all-eps-trigger
+                class="detail-soft-btn"
+                :title="`查看全部 ${epCount} 集`"
+                @click="openAllEpisodes"
+              >
+                全部 {{ epCount }} 集
+                <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m9 6 6 6-6 6" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="detail-soft-btn"
+                :disabled="cacheBusy || !epCount"
+                :title="`把「${lines[activeLine]?.name || ''}」这条线路的全部 ${epCount} 集加入离线缓存队列`"
+                @click="cacheSeason"
+              >
+                {{ cacheBusy ? '准备中…' : '缓存整季' }}
+              </button>
+            </div>
           </div>
 
           <!-- 成功了要给"去哪看"的出口：缓存是后台任务，光说"已加入"用户不知道下一步 -->
           <div
             v-if="cacheMsg"
-            class="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-field px-2.5 py-1.5 text-[11px] leading-relaxed text-ink-2"
+            class="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg bg-field px-2.5 py-1.5 text-[11px] leading-relaxed text-ink-2"
           >
             <span class="min-w-0 flex-1">{{ cacheMsg }}</span>
             <button
@@ -3066,63 +3429,40 @@ onBeforeUnmount(() => {
               去离线页查看进度
             </button>
           </div>
-          <!--
-            分段胶囊：每 100 集一段（2026-11-04）。
-            只在真的超过 100 集时出现 —— 常见 24/40 集的剧不该多出一行按钮。
-          -->
-          <div v-if="epPages > 1" class="mt-3 flex flex-wrap items-center gap-1.5">
-            <button
-              v-for="p in epPages"
-              :key="p"
-              class="rounded-full px-3 py-1 text-xs transition max-sm:py-1.5"
-              :class="
-                p - 1 === epPage
-                  ? 'bg-accent font-medium text-on-accent'
-                  : 'bg-card text-ink-2 hover:bg-card-hover hover:text-ink'
-              "
-              @click="selectEpPage(p - 1)"
-            >
-              {{ (p - 1) * EP_PAGE_SIZE + 1 }}-{{ Math.min(p * EP_PAGE_SIZE, epCount) }}
-            </button>
-          </div>
 
           <!--
-            选集区自己滚：max-h 用视口比例，TV 的 CSS 视口比 PC 小得多。
-            ★ 不给 tabindex / data-tv-scroll（2026-11-04 修正）。
-              加了它会成为**焦点停靠点**，而它的矩形包住所有集数按钮，
-              几何上 primary=0+0.6 折扣，于是从第 1 集按下键先落到这个
-              空容器上（画一根左竖条），再按才进第 3 行。
-              滚动不需要它：tv-nav 的 scrollIntoViewWithin 会滚最近的
-              可滚祖先，焦点移到视口外的集数时自然跟着滚。
+            选集货架（2027-01-01）：默认只展示当前集附近的一排卡片（对齐 CatTV EpisodeRow），
+            完整分段网格收进「全部 N 集」面板。货架是横向滚动，不抢页面纵向空间；
+            首屏不再出现几十个数字格，横屏内嵌播放时右栏也能完整落在视口内。
           -->
-          <div ref="epScrollEl" class="detail-ep-scroll mt-3 -mx-2 max-h-[52vh] overflow-y-auto px-2 pb-2 pt-1">
-            <div
-              class="grid gap-2 max-sm:gap-1.5"
-              :class="
-                epLongNames
-                  ? /* 老内核（Chrome 66）不认 CSS min()/calc() 的网格轨道，inline style 会被丢弃；
-                       横屏至少两列靠这个类兜底，新内核的 inline style 再把它细化到 2~6 列 */
-                    'landscape:grid-cols-2'
-                  : 'grid-cols-3 max-sm:grid-cols-4 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-6 xl:grid-cols-8'
-              "
-              :style="epGridStyle"
-            >
+          <div v-if="shelfItems.length" class="detail-ep-shelf-wrap">
+            <div ref="shelfEl" class="detail-ep-shelf no-scrollbar" role="list" aria-label="附近剧集">
               <button
-                v-for="(ep, epIdx) in epSlice"
+                v-for="{ ep, index } in shelfItems"
                 :key="ep.name + ep.url"
-                class="relative rounded-md bg-card px-2 py-2 text-center text-[13px] text-ink-2 transition hover:bg-accent/20 hover:text-accent max-sm:px-1 max-sm:py-2 max-sm:text-[12px]"
-                :title="isNewEp(epRange.start + epIdx) ? `${ep.name} · 自上次看新增` : ep.name"
+                type="button"
+                role="listitem"
+                class="detail-ep-card"
+                :class="{
+                  'is-current': shelfTag(index) !== '',
+                  'is-playing': inlineActive && inlineLineIndex === activeLine && inlineEpIndex === index,
+                  'detail-ep-card--plain': !epTileSub(ep.name),
+                }"
+                :data-shelf-index="index"
+                :title="isNewEp(index) ? `${ep.name} · 自上次看新增` : ep.name"
                 @click="haptic(8); play(ep)"
-                @focus="revealEpLabel"
+                @focus="centerShelfCard"
               >
-                <!-- 长集名不截断：格子按最宽自适应；仍放不下时可横滚，聚焦自动居中 -->
-                <span class="ep-label no-scrollbar block overflow-x-auto whitespace-nowrap">{{ ep.name }}</span>
-                <!-- 新集数红点：格子小（一行 8 个），点比角标省地方 -->
-                <span
-                  v-if="isNewEp(epRange.start + epIdx)"
-                  class="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
-                />
+                <span class="detail-ep-card-top">
+                  <span class="detail-ep-card-no">{{ epTileNo(ep.name, index) }}</span>
+                  <span v-if="shelfTag(index)" class="detail-ep-card-tag">{{ shelfTag(index) }}</span>
+                  <span v-if="isNewEp(index)" class="detail-ep-card-new" aria-hidden="true"></span>
+                </span>
+                <span v-if="epTileSub(ep.name)" class="detail-ep-card-name">{{ ep.name }}</span>
               </button>
+            </div>
+            <div v-if="epCount > SHELF_MAX" class="detail-ep-shelf-hint">
+              左右滑动看前后集数，点「全部 {{ epCount }} 集」查看完整列表
             </div>
           </div>
         </section>
@@ -3184,6 +3524,89 @@ onBeforeUnmount(() => {
         </div>
       </div><!-- /右栏 -->
       </div><!-- /两栏容器 -->
+
+      <!--
+        演员阵容（2027-01-01，对齐 CatTV 演员头卡）：
+        豆瓣源用 /credits 的真实头像 + 角色；其他源退回 vod_actor 名字卡（首字头像），
+        不出现一排空圈。点卡片打开资料弹层（豆瓣演员懒加载生日/简介，其他源可去搜作品）。
+      -->
+      <section
+        v-if="actorCards.length"
+        class="detail-cast-section mt-6"
+        data-tv-section="detail-cast"
+      >
+        <div class="detail-section-head">
+          <h2 class="detail-section-title">演员阵容</h2>
+          <span class="detail-section-sub">{{ creditActors.length ? '豆瓣资料' : '主演' }}</span>
+        </div>
+        <div class="detail-cast-rail no-scrollbar">
+          <button
+            v-for="a in actorCards"
+            :key="a.key"
+            type="button"
+            class="detail-cast-card"
+            :data-cast-key="a.key"
+            :title="a.role ? `${a.name} · ${a.role}` : a.name"
+            @click="openActorSheet(a)"
+          >
+            <span class="detail-cast-avatar">
+              <span class="detail-cast-initial" aria-hidden="true">{{ a.name.slice(0, 1) }}</span>
+              <img
+                v-if="a.avatar"
+                :src="proxyImage(a.avatar)"
+                alt=""
+                class="detail-cast-img"
+                loading="lazy"
+                decoding="async"
+                referrerpolicy="no-referrer"
+                @error="onCastAvatarError"
+              />
+            </span>
+            <span class="detail-cast-name">{{ a.name }}</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 相关推荐（2027-01-01，对齐 CatTV 相关推荐栏；非 B 站走豆瓣条目推荐） -->
+      <section
+        v-if="!isBiliSite && (recItems.length || recLoading)"
+        class="detail-rec-section mt-6"
+        data-tv-section="detail-recommend"
+      >
+        <div class="detail-section-head">
+          <h2 class="detail-section-title">相关推荐</h2>
+          <span v-if="recLoading" class="detail-section-sub">正在为你挑选…</span>
+          <span v-else class="detail-section-sub">来自豆瓣</span>
+        </div>
+        <div v-if="recItems.length" class="detail-rec-rail no-scrollbar">
+          <button
+            v-for="r in recItems"
+            :key="r.vod_id"
+            type="button"
+            class="detail-rec-card"
+            :title="r.vod_name"
+            @click="openRecommend(r)"
+          >
+            <span class="detail-rec-poster">
+              <span class="detail-rec-poster-inner">
+                <PosterImage :src="r.vod_pic" :alt="r.vod_name" />
+              </span>
+              <span v-if="r.vod_score" class="detail-rec-score">{{ r.vod_score }}</span>
+            </span>
+            <span class="detail-rec-name">{{ r.vod_name }}</span>
+            <span v-if="r.vod_year || r.vod_area" class="detail-rec-meta">
+              {{ [r.vod_year, r.vod_area].filter(Boolean).join(' · ') }}
+            </span>
+          </button>
+        </div>
+        <div v-else class="detail-rec-rail" aria-hidden="true">
+          <div v-for="i in 5" :key="i" class="detail-rec-card detail-rec-card--ghost">
+            <span class="detail-rec-poster skeleton"></span>
+            <span class="detail-rec-ghost-line skeleton"></span>
+            <span class="detail-rec-ghost-line detail-rec-ghost-line--short skeleton"></span>
+          </div>
+        </div>
+      </section>
 
       <!-- 懒加载哨兵：滚到评论区附近才拉评论/相关推荐/UP 主投稿，首屏不并发打满 TV 端运行时 -->
       <div v-if="isBiliSite && item" ref="biliLazySentinel" data-bili-lazy-sentinel class="h-px w-full"></div>
@@ -4208,6 +4631,145 @@ onBeforeUnmount(() => {
           :title="item?.vod_name"
           @close="closeBiliAiSummary"
         />
+      </div>
+    </div>
+  </Teleport>
+
+  <!-- 全部剧集面板（2027-01-01）：完整分段网格 + 分段胶囊，复用详情页原有选集逻辑 -->
+  <Teleport to="body">
+    <div
+      v-if="allEpOpen"
+      data-tv-scope
+      data-tv-keep-open
+      class="detail-sheet-backdrop detail-sheet-backdrop--ep"
+      @click.self="closeAllEpisodes()"
+    >
+      <div data-all-eps-sheet class="detail-sheet detail-ep-sheet" role="dialog" aria-modal="true" aria-label="全部剧集">
+        <div class="detail-sheet-head">
+          <div class="min-w-0 flex-1">
+            <h3 class="detail-sheet-title">全部剧集</h3>
+            <p class="detail-sheet-sub truncate">{{ lines[activeLine]?.name || '当前线路' }} · 共 {{ epCount }} 集</p>
+          </div>
+          <button
+            type="button"
+            data-detail-sheet-first
+            class="detail-sheet-close"
+            @click="closeAllEpisodes()"
+          >
+            关闭
+          </button>
+        </div>
+        <!-- 分段胶囊：每 100 集一段（2026-11-04），只在真的超过 100 集时出现 -->
+        <div v-if="epPages > 1" class="detail-ep-pages">
+          <button
+            v-for="p in epPages"
+            :key="p"
+            type="button"
+            class="detail-page-pill"
+            :class="p - 1 === epPage ? 'is-active' : ''"
+            @click="selectEpPage(p - 1)"
+          >
+            {{ (p - 1) * EP_PAGE_SIZE + 1 }}-{{ Math.min(p * EP_PAGE_SIZE, epCount) }}
+          </button>
+        </div>
+        <!--
+          选集区自己滚：max-h 用视口比例，TV 的 CSS 视口比 PC 小得多。
+          ★ 不给 tabindex / data-tv-scroll（2026-11-04 修正）。
+            加了它会成为**焦点停靠点**，而它的矩形包住所有集数按钮，
+            几何上 primary=0+0.6 折扣，于是从第 1 集按下键先落到这个
+            空容器上（画一根左竖条），再按才进第 3 行。
+            滚动不需要它：tv-nav 的 scrollIntoViewWithin 会滚最近的
+            可滚祖先，焦点移到视口外的集数时自然跟着滚。
+        -->
+        <div ref="epScrollEl" class="detail-ep-scroll mt-3 -mx-2 max-h-[52vh] overflow-y-auto px-2 pb-2 pt-1">
+          <div
+            class="grid gap-2 max-sm:gap-1.5"
+            :class="
+              epLongNames
+                ? /* 老内核（Chrome 66）不认 CSS min()/calc() 的网格轨道，inline style 会被丢弃；
+                     横屏至少两列靠这个类兜底，新内核的 inline style 再把它细化到 2~6 列 */
+                  'landscape:grid-cols-2'
+                : 'grid-cols-3 max-sm:grid-cols-4 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-6 xl:grid-cols-8'
+            "
+            :style="epGridStyle"
+          >
+            <button
+              v-for="(ep, epIdx) in epSlice"
+              :key="ep.name + ep.url"
+              type="button"
+              class="detail-ep-grid-btn relative rounded-md bg-card px-2 py-2 text-center text-[13px] text-ink-2 transition hover:bg-accent/20 hover:text-accent max-sm:px-1 max-sm:py-2 max-sm:text-[12px]"
+              :class="{ 'is-current': epRange.start + epIdx === shelfAnchorIndex }"
+              :data-ep-index="epRange.start + epIdx"
+              :title="isNewEp(epRange.start + epIdx) ? `${ep.name} · 自上次看新增` : ep.name"
+              @click="haptic(8); play(ep); closeAllEpisodes(false)"
+              @focus="revealEpLabel"
+            >
+              <!-- 长集名不截断：格子按最宽自适应；仍放不下时可横滚，聚焦自动居中 -->
+              <span class="ep-label no-scrollbar block overflow-x-auto whitespace-nowrap">{{ ep.name }}</span>
+              <!-- 新集数红点：格子小（一行 8 个），点比角标省地方 -->
+              <span
+                v-if="isNewEp(epRange.start + epIdx)"
+                class="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
+              />
+            </button>
+          </div>
+        </div>
+        <div class="detail-sheet-foot">
+          <span>共 {{ epCount }} 集</span>
+          <span v-if="epPages > 1">第 {{ epPage + 1 }} / {{ epPages }} 段</span>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
+  <!-- 演员资料弹层（2027-01-01）：点演员卡打开，TV 可返回/Esc 关闭 -->
+  <Teleport to="body">
+    <div
+      v-if="actorSheet"
+      data-tv-scope
+      data-tv-keep-open
+      class="detail-sheet-backdrop detail-sheet-backdrop--actor"
+      @click.self="closeActorSheet()"
+    >
+      <div class="detail-sheet detail-actor-sheet" role="dialog" aria-modal="true" aria-label="演员资料">
+        <div class="detail-actor-head">
+          <span class="detail-cast-avatar detail-cast-avatar--lg">
+            <span class="detail-cast-initial" aria-hidden="true">{{ actorSheet.name.slice(0, 1) }}</span>
+            <img
+              v-if="(actorSheetPerson && actorSheetPerson.avatar) || actorSheet.avatar"
+              :src="proxyImage((actorSheetPerson && actorSheetPerson.avatar) || actorSheet.avatar)"
+              alt=""
+              class="detail-cast-img"
+              referrerpolicy="no-referrer"
+              @error="onCastAvatarError"
+            />
+          </span>
+          <div class="min-w-0 flex-1">
+            <h3 class="detail-sheet-title">{{ (actorSheetPerson && actorSheetPerson.name) || actorSheet.name }}</h3>
+            <p v-if="actorSheetPerson && actorSheetPerson.latin" class="detail-actor-latin">{{ actorSheetPerson.latin }}</p>
+            <p v-if="actorSheet.role" class="detail-actor-role">{{ actorSheet.role }}</p>
+          </div>
+          <button type="button" class="detail-sheet-close" @click="closeActorSheet()">关闭</button>
+        </div>
+        <div v-if="actorSheetLoading" class="detail-actor-loading">
+          <span class="detail-actor-loading-dot"></span>
+          正在加载资料…
+        </div>
+        <template v-else-if="actorSheetPerson">
+          <p v-if="actorSheetPerson.shortInfo" class="detail-actor-short">{{ actorSheetPerson.shortInfo }}</p>
+          <div v-if="actorSheetPerson.meta && actorSheetPerson.meta.length" class="detail-actor-meta">
+            <div v-for="row in actorSheetPerson.meta" :key="row[0]" class="detail-actor-meta-row">
+              <span class="detail-actor-meta-k">{{ row[0] }}</span>
+              <span class="detail-actor-meta-v">{{ row[1] }}</span>
+            </div>
+          </div>
+        </template>
+        <p v-else class="detail-actor-empty">暂无更多资料，可以搜搜 TA 参演的作品。</p>
+        <div class="detail-sheet-actions">
+          <button type="button" data-detail-sheet-first class="detail-sheet-primary" @click="searchActorWorks">
+            搜索 TA 的作品
+          </button>
+        </div>
       </div>
     </div>
   </Teleport>

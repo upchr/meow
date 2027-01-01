@@ -12995,7 +12995,7 @@ defineExpose({
         </button>
 
         <!-- 音量：手机有实体音量键，竖屏底栏让位给全屏/更多 -->
-        <div v-if="!miniMode" class="hidden shrink-0 items-center gap-1.5 sm:flex">
+        <div v-if="!miniMode" class="meow-ctrl-opt hidden shrink-0 items-center gap-1.5 sm:flex">
           <button
             class="grid h-9 w-9 place-items-center rounded-full transition hover:bg-white/10"
             :aria-label="muted || volume === 0 ? '取消静音' : '静音'"
@@ -13066,7 +13066,7 @@ defineExpose({
         <!-- 线路（紧跟选集右侧；与选集独立，单集时也能换线路） -->
         <button
           v-if="canPickLine && !miniMode"
-          class="hidden shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs text-ink transition hover:bg-white/20 sm:flex"
+          class="meow-ctrl-opt hidden shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs text-ink transition hover:bg-white/20 sm:flex"
           :class="showLinePanel ? 'bg-white/20' : ''"
           title="切换线路"
           @click.stop="toggleLinePanel($event)"
@@ -13123,7 +13123,7 @@ defineExpose({
         -->
         <template v-if="site && vodId && !miniMode">
           <button
-            class="hidden h-7 shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] transition hover:bg-white/20 lg:flex"
+            class="meow-ctrl-opt hidden h-7 shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] transition hover:bg-white/20 lg:flex"
             :class="marks.intro ? 'text-accent' : 'text-ink-3 hover:text-ink'"
             :title="
               marks.intro
@@ -13138,7 +13138,7 @@ defineExpose({
             <span class="tabular-nums">{{ marks.intro ? fmtClock(marks.intro) : '片头' }}</span>
           </button>
           <button
-            class="hidden h-7 shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] transition hover:bg-white/20 lg:flex"
+            class="meow-ctrl-opt hidden h-7 shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] transition hover:bg-white/20 lg:flex"
             :class="marks.outro ? 'text-accent' : 'text-ink-3 hover:text-ink'"
             :title="
               marks.outro
@@ -13183,7 +13183,7 @@ defineExpose({
         <!-- 弹幕搜索：自动抓不到时的手动兜底，紧邻开关 -->
         <button
           v-if="!miniMode"
-          class="hidden h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 transition hover:bg-white/20 sm:grid"
+          class="meow-ctrl-opt hidden h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 transition hover:bg-white/20 sm:grid"
           title="搜索弹幕"
           @click.stop="openDmSearch()"
         >
@@ -13208,7 +13208,7 @@ defineExpose({
         -->
         <button
           v-if="showDmSettingBtn"
-          class="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 transition hover:bg-white/20"
+          class="meow-ctrl-opt grid h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 transition hover:bg-white/20"
           title="弹幕设置"
           aria-label="弹幕设置"
           @click.stop="toggleDmPanel($event)"
@@ -13220,7 +13220,7 @@ defineExpose({
 
         <!-- 倍速 -->
         <RateSelect
-          class="shrink-0"
+          class="meow-ctrl-opt shrink-0"
           :parent-visible="showCtrl"
           :model-value="rate"
           :options="rateOptions"
@@ -13233,7 +13233,7 @@ defineExpose({
              用户报），所以小屏触屏隐藏、收进「更多」——菜单里这两项一直都在。 -->
         <button
           v-if="!miniMode"
-          class="touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
+          class="meow-ctrl-opt touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
           title="重新播放"
           aria-label="重新播放"
           @click="restart()"
@@ -13245,7 +13245,7 @@ defineExpose({
         </button>
         <button
           v-if="!miniMode"
-          class="touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
+          class="meow-ctrl-opt touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
           title="刷新"
           aria-label="刷新"
           @click="reloadSrc()"
@@ -13259,7 +13259,7 @@ defineExpose({
         <!-- 全屏放在「更多」左侧：底部右侧的锚是更多，全屏是最常用的高频项，紧挨着它 -->
         <button
           v-if="!miniMode"
-          class="hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10 tv-hide"
+          class="meow-ctrl-opt hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10 tv-hide"
           :title="isFsUi ? '退出全屏' : '全屏'"
           :aria-label="isFsUi ? '退出全屏' : '全屏'"
           @click="toggleFullscreen"
