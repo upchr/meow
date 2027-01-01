@@ -35,6 +35,8 @@ describe('中间档（640–1023）不再挤压搜索框', () => {
   it('「更多」菜单在 640–767 提供设置入口（<640 交给底部标签栏）', () => {
     const menu = header.slice(header.indexOf('data-more-menu'))
     expect(menu).toContain('to="/settings"')
+    // 音乐在 640–767 也是 md:flex 隐藏，必须由菜单兜住入口（<640 有底栏音乐 tab）
+    expect(menu).toContain('to="/music"')
     expect(menu).toMatch(
       /class="hidden[^"]*sm:block"[^>]*\n\s*@click="showMore = false"/,
     )

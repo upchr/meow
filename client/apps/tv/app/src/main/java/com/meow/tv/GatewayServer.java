@@ -813,6 +813,11 @@ public final class GatewayServer {
         if (started) return true;
         lifecycle = STATE_STARTING;
         appCtx = ctx.getApplicationContext();
+        // 网关进程（隔离模式 :spider，或非隔离主进程兜底）装载 SSDP 发现用的多播锁
+        try {
+            KtvLanBridge.installDiscoveryLock(appCtx);
+        } catch (Throwable ignored) {
+        }
         /*
          * 内置弹幕：装了 node 运行时模块就接上它自带的 danmu_api。
          *

@@ -162,6 +162,16 @@
   function invalidateItemsCache() {
     itemsCache = null
     itemsCacheRoot = null
+    /*
+     * 2027-01-01：pinnedCache 也必须一起失效。
+     *
+     * 踩过（KTV 全屏方向键完全不动）：非全屏时 .ktv-stage 是 static，
+     * pinned=false 被缓存；点「全屏」后同一个节点变成 fixed，几何上整屏
+     * 都是钉住层，但缓存还是 false → find() 的「顶栏内左右移动」分支
+     * 用 all.filter(pinnedCached) 得到空集直接 return false，焦点被困。
+     * 注释里写着“按完即丢”，实际却从来没有清过。
+     */
+    pinnedCache = null
   }
   /**
    * 最近一次真正加过焦点框的元素。
@@ -696,8 +706,41 @@
    *
    * 从内向外逐层修：父级滚动会改变子元素的位置，所以每层都要重新取矩形。
    */
+  /**
+   * 底部常驻操作条（如音乐迷你播放条）从视口底部往上的占位高度。
+   *
+   * <p>2027-01-01（投影仪实测）：音乐列表滚到最底部时，最后一行会被
+   * fixed 的迷你条压住；焦点框正好落在迷你条后面，继续按下键又没有候选
+   * —— 迷你条内的按钮永远到不了。滚动时把这段高度让出来，最后一行才能
+   * 完整露在迷你条上方，下一步下键就能落进迷你条。
+   *
+   * <p>页面用 `data-tv-dock="bottom"` 显式声明；焦点已经在条内不算遮挡，
+   * 弹层内（`[data-tv-scope]`）不启用，避免把弹层底部按钮顶出滚动区。
+   */
+  function bottomDockInset(el) {
+    if (el && el.closest && el.closest('[data-tv-scope]')) return 0
+    var bars = document.querySelectorAll('[data-tv-dock="bottom"]')
+    var inset = 0
+    var vh = window.innerHeight || 0
+    for (var i = 0; i < bars.length; i++) {
+      var b = bars[i]
+      if (!b || b === el || (b.contains && b.contains(el))) continue
+      var bs = getComputedStyle(b)
+      if (bs.display === 'none' || bs.visibility === 'hidden' || bs.opacity === '0') continue
+      var br = b.getBoundingClientRect()
+      if (br.height <= 1 || br.width <= 1) continue
+      if (br.top >= vh) continue
+      // 只认贴在视口下半部的底栏；正文里同名的静态块不算
+      if (br.bottom <= vh / 2) continue
+      var d = vh - br.top
+      if (d > inset) inset = d
+    }
+    return inset
+  }
+
   function scrollIntoViewWithin(el) {
     var pad = 8 // 留一点余量，别让焦点框贴着边缘
+    var dockInset = bottomDockInset(el)
     /*
      * 横向的余量要比纵向大：焦点环是 2px accent + 12px 辉光，合计外扩 14px。
      * 分类胶囊这类 overflow-x 容器如果只留 8px，环会被容器裁掉一小圈。
@@ -712,10 +755,14 @@
       if (scrollableY) {
         var nr = node.getBoundingClientRect()
         var er = el.getBoundingClientRect()
+        var visibleBottom = nr.bottom
+        if (dockInset > 0) {
+          visibleBottom = Math.min(visibleBottom, (window.innerHeight || 0) - dockInset)
+        }
         if (er.top < nr.top + pad) {
           node.scrollTop -= nr.top + pad - er.top
-        } else if (er.bottom > nr.bottom - pad) {
-          node.scrollTop += er.bottom - (nr.bottom - pad)
+        } else if (er.bottom > visibleBottom - pad) {
+          node.scrollTop += er.bottom - (visibleBottom - pad)
         }
       }
       /*
@@ -771,11 +818,15 @@
     // 弹层内的元素不算"在顶栏里"：站点下拉 DOM 上嵌在 .app-header 内，
     // 但它是上拉列表，要靠下面的滚动逻辑做最小必要滚动（见 move() 里的实测）。
     if (header && header.contains(el) && !el.closest('[data-tv-scope]')) return
+    // 音乐页自带的 sticky 顶栏（TV 上不使用全局 .app-header）：焦点在它
+    // 内部时同样不触发窗口滚动。
+    if (el.closest && el.closest('.music-head') && !el.closest('[data-tv-scope]')) return
     var padTop = pad + stickyTopHeight()
     var wr = el.getBoundingClientRect()
+    var bottomLimit = window.innerHeight - pad - dockInset
     if (wr.top < padTop) window.scrollBy(0, wr.top - padTop)
-    else if (wr.bottom > window.innerHeight - pad) {
-      window.scrollBy(0, wr.bottom - (window.innerHeight - pad))
+    else if (wr.bottom > bottomLimit) {
+      window.scrollBy(0, wr.bottom - bottomLimit)
     }
   }
 
@@ -800,6 +851,20 @@
      * 只收"已经吸到当前遮挡下沿"的那条：页面在顶部时它在文档流里，
      * 焦点滚动本身会把它留在上方，不需要额外让位。
      */
+    /*
+     * 音乐页在 TV 上不使用全局 .app-header，而是自己有一条 sticky 的
+     * .music-head（不挂 data-sticky-top，因为横屏 TV 上那个标记会被降成
+     * static）。不单独计入的话，子页滚回顶部时焦点会贴到 y=8，正好被
+     * 音乐顶栏盖住，且焦点中心比顶栏按钮还高，上键永远回不到主导航。
+     */
+    var mh = document.querySelector('.music-head')
+    if (mh) {
+      var mhPos = getComputedStyle(mh).position
+      if (mhPos === 'sticky' || mhPos === 'fixed') {
+        var mhr = mh.getBoundingClientRect()
+        if (mhr.top <= h + 1 && mhr.bottom > h) h = Math.max(h, mhr.bottom)
+      }
+    }
     var bars = document.querySelectorAll('[data-sticky-top]')
     for (var i = 0; i < bars.length; i++) {
       var b = bars[i]
@@ -955,6 +1020,7 @@
   function find(dir, includePinned, colMode) {
     // 一次按键内复用滚动区判断；第二次 find(dir, true) 会重新算，避免沿用旧布局。
     scrollParentCache = null
+    navRectCache = null
     var all = items()
     if (!all.length) return null
     /*
@@ -1143,6 +1209,73 @@
     return 0
   }
 
+  /*
+   * 元素参与几何导航的矩形：被滚动容器裁掉的候选投影回裁剪边界。
+   *
+   * 踩过（2027-01-01 投影仪/MuMu 复现）：KTV 点歌台列表滚到底后，上方已滚出
+   * `.ktv-picker-list` 的歌曲行，getBoundingClientRect() 仍然返回真实坐标 ——
+   * 有的正好落到搜索框/标签栏的位置上。方向键用矩形算几何，搜索框按 ↑ 时
+   * 这些「看不见但坐标压在头上」的行比顶栏「已点 / 关闭」更近，于是顶部两个
+   * 按钮永远拿不到焦点；BFS 审计里它们也确实是 0 条入边。
+   *
+   * 处理：完全滚出裁剪容器的候选，按滚出距离压缩后投影到裁剪边界外侧
+   * （越靠近边界越近，保留列表内逐行滚动的先后顺序）。这样它只会输给
+   * 可见的容器外控件，而不会和它们抢焦点；列表内上下键仍能选到下一行并
+   * 触发滚动。一次 find() 内缓存矩形，避免老内核重复取 computedStyle。
+   */
+  var navRectCache = null
+  function navRect(el) {
+    if (!navRectCache) navRectCache = new WeakMap()
+    var hit = navRectCache.get(el)
+    if (hit) return hit
+    var r = el.getBoundingClientRect()
+    var b = {
+      left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+      width: r.width, height: r.height
+    }
+    for (var n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+      var st = getComputedStyle(n)
+      var oy = st.overflowY
+      var ox = st.overflowX
+      var clipY = oy === 'auto' || oy === 'scroll' || oy === 'hidden' || oy === 'clip'
+      var clipX = ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip'
+      if (!clipY && !clipX) continue
+      var nr = n.getBoundingClientRect()
+      if (clipY) {
+        if (b.bottom <= nr.top + 0.5) {
+          var over = nr.top - b.bottom
+          var cy = nr.top - 1 - over / 1000
+          var hh = b.height
+          b.top = cy - hh / 2
+          b.bottom = cy + hh / 2
+        } else if (b.top >= nr.bottom - 0.5) {
+          var over2 = b.top - nr.bottom
+          var cy2 = nr.bottom + 1 + over2 / 1000
+          var hh2 = b.height
+          b.top = cy2 - hh2 / 2
+          b.bottom = cy2 + hh2 / 2
+        }
+      }
+      if (clipX) {
+        if (b.right <= nr.left + 0.5) {
+          var overX = nr.left - b.right
+          var cx = nr.left - 1 - overX / 1000
+          var ww = b.width
+          b.left = cx - ww / 2
+          b.right = cx + ww / 2
+        } else if (b.left >= nr.right - 0.5) {
+          var overX2 = b.left - nr.right
+          var cx2 = nr.right + 1 + overX2 / 1000
+          var ww2 = b.width
+          b.left = cx2 - ww2 / 2
+          b.right = cx2 + ww2 / 2
+        }
+      }
+    }
+    navRectCache.set(el, b)
+    return b
+  }
+
   /**
    * 几何最近邻选焦。
    *
@@ -1233,7 +1366,7 @@
         var sameScrollStop = el.hasAttribute && el.hasAttribute('data-tv-scroll') && el.contains(from)
         if (!sameScrollStop && scrollParentCached(el) !== fromRegion) continue
       }
-      var b = el.getBoundingClientRect()
+      var b = navRect(el)
       /*
        * 方向判定仍用中心点：必须"确实在那个方向"才有资格。
        * 用区间的话，一个横跨当前元素的超宽容器会在两个方向都算 0，
@@ -1459,7 +1592,18 @@
     if (isNaN(min)) min = 0
     if (isNaN(max)) max = 100
     if (isNaN(cur)) cur = min
-    var step = parseFloat(el.step)
+    /*
+     * 2027-01-01：不能直接读 el.step 属性。
+     *
+     * HTMLInputElement.step 在未写 step 属性时返回默认值 "1"，parseFloat
+     * 永远拿到 1 → 播放进度（max=歌曲毫秒数）每按一次只走 1ms，肉眼完全
+     * 没反应。只有显式写了 step 属性才用它的值；缺省 / any / 非正数按
+     * 1/20 量程走（进度条一次约 5 秒、音量一次约 5%）。
+     */
+    var stepAttr = el.getAttribute ? el.getAttribute('step') : null
+    var step = stepAttr === null || stepAttr === '' || stepAttr === 'any'
+      ? NaN
+      : parseFloat(stepAttr)
     if (isNaN(step) || step <= 0) step = (max - min) / 20 || 1
     var next = cur + (dir === 'right' ? step : -step)
     next = Math.max(min, Math.min(max, next))

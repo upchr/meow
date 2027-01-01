@@ -23,11 +23,37 @@ public final class KtvDiscoveryLan {
     }
 
     private static final String SERVICE = "urn:meow:device:Ktv:1";
+    private static volatile Runnable lockAcquire;
+    private static volatile Runnable lockRelease;
+
+    /** Android 侧注入 MulticastLock（手机 Wi-Fi 驱动默认过滤多播）；JVM 不设置即可。 */
+    public static void setMulticastLock(Runnable acquire, Runnable release) {
+        lockAcquire = acquire;
+        lockRelease = release;
+    }
 
     public static JSONArray discover(int timeoutMs) {
         int budget = timeoutMs <= 0 ? 2500 : Math.max(800, Math.min(6000, timeoutMs));
         JSONArray out = new JSONArray();
-        List<Ssdp.Hit> hits = Ssdp.search(new String[]{SERVICE}, budget, 500);
+        Runnable acquire = lockAcquire;
+        if (acquire != null) {
+            try {
+                acquire.run();
+            } catch (Throwable ignored) {
+            }
+        }
+        List<Ssdp.Hit> hits;
+        try {
+            hits = Ssdp.search(new String[]{SERVICE}, budget, 500);
+        } finally {
+            Runnable release = lockRelease;
+            if (release != null) {
+                try {
+                    release.run();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
         Map<String, JSONObject> byKey = new LinkedHashMap<String, JSONObject>();
         for (Ssdp.Hit hit : hits) {
             if (hit.st != null && !hit.st.isEmpty()

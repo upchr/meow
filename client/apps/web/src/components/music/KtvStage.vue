@@ -2688,12 +2688,20 @@ onBeforeUnmount(() => {
 }
 
 /* ---------------- 房间主舞台 ---------------- */
+/*
+ * 默认值同时是老内核（WebView 66，不支持 aspect-ratio / @supports / min()）
+ * 的兜底：按 78vh 高度反推 16:9 宽度并居中。之前写 width:100% + 68vh，
+ * 老内核又整段忽略下面的 @supports，1280×720 上被拉成 2.54:1 的扁条。
+ * 现代内核随后由 @supports 覆盖为 width:100% + aspect-ratio:16/9。
+ */
 .ktv-stage:not(.is-setup):not(.is-fullscreen) {
-  /* 宽高按比例：16:9 舞台而不是固定 px 高，宽度受可用视口高度约束 */
-  width: 100%;
-  height: 68vh;
-  min-height: 420px;
+  /* 78vh × 16 / 9 = 138.67vh；直接写 vh，不依赖 calc 乘法或 @supports */
+  width: 138.67vh;
+  height: 78vh;
+  min-height: 0;
   max-width: 100%;
+  margin-left: auto;
+  margin-right: auto;
   border-radius: 1.5rem;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.09);
@@ -2703,6 +2711,7 @@ onBeforeUnmount(() => {
 }
 @supports (aspect-ratio: 16 / 9) {
   .ktv-stage:not(.is-setup):not(.is-fullscreen) {
+    width: 100%;
     height: auto;
     min-height: 0;
     aspect-ratio: 16 / 9;
@@ -4191,11 +4200,13 @@ onBeforeUnmount(() => {
 
 @media (max-width: 720px) {
   .ktv-stage:not(.is-setup):not(.is-fullscreen) {
+    width: 100%;
     height: 64vh;
     min-height: 400px;
     max-width: 100%;
     aspect-ratio: auto;
-    margin-inline: 0;
+    margin-left: 0;
+    margin-right: 0;
     border-radius: 1rem;
   }
   .ktv-picker {
@@ -4309,11 +4320,13 @@ onBeforeUnmount(() => {
   .ktv-stage:not(.is-setup):not(.is-fullscreen) {
     display: flex;
     flex-direction: column;
+    width: 100%;
     height: auto;
     min-height: 0;
     max-width: 100%;
     aspect-ratio: auto;
-    margin-inline: 0;
+    margin-left: 0;
+    margin-right: 0;
     border-radius: 1rem;
   }
   .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-topbar {

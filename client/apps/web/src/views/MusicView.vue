@@ -111,6 +111,7 @@ import { copyText } from '@/utils/biliInteract'
 import { findActiveLineIndex, findActiveWordIndex, formatTime, parseLyrics } from '@/utils/lyrics'
 import { qrSvg as makeQrSvg } from '@/utils/qr'
 import KtvStage from '@/components/music/KtvStage.vue'
+import ShellStatusBar from '@/components/layout/ShellStatusBar.vue'
 import PillSelect from '@/components/common/PillSelect.vue'
 import LibraryAddDialog from '@/components/library/LibraryAddDialog.vue'
 import PanLibraryDialog from '@/components/library/PanLibraryDialog.vue'
@@ -1018,6 +1019,7 @@ const accountQrStatus = ref('')
 const accountQrMsg = ref('')
 const resyncBusy = ref(false)
 let accountQrTimer: number | undefined
+let accountQrSeq = 0
 
 function accountLabel(platform: string): string {
   return platform === 'wy' ? '网易云音乐' : platform === 'tx' ? 'QQ 音乐' : platform
@@ -1046,6 +1048,7 @@ function stopAccountQrTimer() {
 }
 
 function resetAccountQr() {
+  accountQrSeq += 1
   stopAccountQrTimer()
   accountQrSvg.value = ''
   accountQrImage.value = ''
@@ -1064,7 +1067,9 @@ function openAccountSync(platform: 'wy' | 'tx' = 'wy') {
   resetAccountQr()
   accountModalOpen.value = true
   void refreshMusicAccounts(false).then(() => {
+    if (!accountModalOpen.value) return
     if (accounts[accountPlatform.value].connected) void loadAccountPlaylists()
+    else void startAccountQr()
   })
 }
 
@@ -1082,6 +1087,7 @@ function switchAccountPlatform(platform: 'wy' | 'tx') {
   accountPlaylists.value = []
   resetAccountQr()
   if (accounts[platform].connected) void loadAccountPlaylists()
+  else void startAccountQr()
 }
 
 async function pollAccountQr() {
@@ -1092,6 +1098,7 @@ async function pollAccountQr() {
   const platform = accountPlatform.value
   try {
     const r = await musicAccountAction({ action: 'qrPoll', platform, key: accountQrKey.value })
+    if (platform !== accountPlatform.value || !accountModalOpen.value) return
     if (!r.ok) {
       stopAccountQrTimer()
       accountQrStatus.value = 'error'
@@ -1117,13 +1124,15 @@ async function pollAccountQr() {
 }
 
 async function startAccountQr() {
-  if (accountBusy.value) return
+  if (accountBusy.value || !accountModalOpen.value) return
   accountError.value = ''
   resetAccountQr()
+  const seq = accountQrSeq
   accountBusy.value = true
   try {
     const platform = accountPlatform.value
     const r = await musicAccountAction({ action: 'qrStart', platform })
+    if (seq !== accountQrSeq || !accountModalOpen.value) return
     if (!r.ok || !r.key || (!r.loginUrl && !r.imageDataUrl)) {
       throw new Error(r.msg || `获取${accountLabel(platform)}二维码失败`)
     }
@@ -1139,9 +1148,13 @@ async function startAccountQr() {
       void pollAccountQr()
     }, 2000)
   } catch (e) {
-    accountError.value = e instanceof Error ? e.message : '获取二维码失败'
+    if (seq === accountQrSeq) accountError.value = e instanceof Error ? e.message : '获取二维码失败'
   } finally {
     accountBusy.value = false
+    // 切平台时旧的出码请求被 reset 作废：等它结束后给新平台自动补一张
+    if (seq !== accountQrSeq && accountModalOpen.value && !accounts[accountPlatform.value].connected && !accountQrKey.value) {
+      void startAccountQr()
+    }
   }
 }
 
@@ -1181,6 +1194,10 @@ async function logoutAccount(platform: 'wy' | 'tx') {
     accountError.value = e instanceof Error ? e.message : '退出失败'
   } finally {
     accountBusy.value = false
+    // 退出后当前平台变为未连接，自动出码方便重新登录
+    if (accountModalOpen.value && !accounts[accountPlatform.value].connected && !accountQrKey.value) {
+      void startAccountQr()
+    }
   }
 }
 
@@ -2536,6 +2553,8 @@ onBeforeUnmount(() => {
 <template>
   <div class="music-page">
     <div class="music-head">
+      <!-- 音乐页不渲染全局 AppHeader，顶栏自带状态栏，竖屏壳下时间/电量仍落在安全区内 -->
+      <ShellStatusBar />
       <div class="music-head-title">
         <span class="music-logo" aria-hidden="true">♪</span>
         <span>音乐</span>
@@ -3682,7 +3701,7 @@ onBeforeUnmount(() => {
                 <div class="music-account-qr-copy">
                   <div class="music-account-title">扫码登录 {{ accountPlatform === 'wy' ? '网易云音乐' : 'QQ 音乐' }}</div>
                   <p v-if="accountPlatform === 'wy'" class="music-note">打开网易云音乐 App → 右上角扫码 → 在手机上确认登录；二维码过期后点「刷新二维码」。</p>
-                  <p v-else class="music-note">打开手机 QQ → 扫一扫 → 在手机上确认授权登录 QQ 音乐（走 QQ 互联授权）；二维码过期后点「刷新二维码」。</p>
+                  <p v-else class="music-note">此二维码仅支持用<b>手机 QQ</b> 扫一扫并确认授权（QQ 音乐 App 无法扫此码）；打开手机 QQ → 扫一扫 → 在手机上确认授权登录 QQ 音乐，二维码过期后点「刷新二维码」。</p>
                   <p v-if="accountQrMsg" class="music-account-qr-status" :class="accountQrStatus">{{ accountQrMsg }}</p>
                   <button type="button" class="music-btn accent" :disabled="accountBusy" @click="startAccountQr()">
                     {{ accountBusy ? '获取中…' : (accountQrSvg || accountQrImage) ? '刷新二维码' : (accountPlatform === 'wy' ? '获取登录二维码' : '获取 QQ 登录二维码') }}
@@ -3784,7 +3803,7 @@ onBeforeUnmount(() => {
             @keydown.enter="submitImportPlaylist()"
           />
           <div class="music-import-examples">
-            <span class="music-note">分享文案里带链接也可以直接粘贴，会自动提取链接；超长歌单截取前 300 首。</span>
+            <span class="music-note">分享文案里带链接也可以直接粘贴，会自动提取链接；超长歌单截取前 1000 首。</span>
           </div>
           <div v-if="importError" class="music-err">{{ importError }}</div>
           <div class="music-section-actions music-import-actions">
@@ -4183,6 +4202,8 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   margin: 0 -1rem 0.75rem;
   padding: 0.7rem 1rem 0.55rem;
+  /* 独立写在简写之后：老内核不认 env() 时保留上面的兜底 padding */
+  padding-top: calc(0.7rem + env(safe-area-inset-top));
   background: var(--color-base);
   border-bottom: 1px solid var(--color-line);
   box-shadow: 0 14px 24px -24px rgba(0, 0, 0, 0.95);
@@ -5312,7 +5333,11 @@ onBeforeUnmount(() => {
 /* 用当前曲目封面给「正在播放」铺一层模糊海报氛围，缺封面时不渲染 */
 .now-backdrop {
   position: absolute;
-  inset: 0;
+  /* 不用 inset 简写：Chrome 66 不认，氛围层会整块消失 */
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 0;
   background-size: cover;
   background-position: center;
@@ -5324,7 +5349,10 @@ onBeforeUnmount(() => {
 .now-backdrop::after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   background: linear-gradient(180deg, rgba(8, 10, 14, 0.42), rgba(8, 10, 14, 0.78) 55%, rgba(8, 10, 14, 0.93));
 }
 .now-panel > *:not(.now-backdrop) {
@@ -5659,6 +5687,32 @@ onBeforeUnmount(() => {
   height: 100%;
   opacity: 0;
   cursor: pointer;
+}
+/*
+ * TV：进度条必须能被方向键聚焦到（2027-01-01 投影仪基线审计唯一漏网项：
+ * opacity:0 被 tv-nav 的 visible() 判成不可见）。保持 input 透明，但恢复
+ * 可见性并去掉原生滑块外观，让 .meow-tv-focus 的焦点环画在进度条上。
+ * 不能改回很小的 opacity，那样焦点环也会一起变淡。
+ */
+html[data-tv='1'] .now-progress > input {
+  opacity: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+html[data-tv='1'] .now-progress > input::-webkit-slider-runnable-track {
+  height: 100%;
+  background: transparent;
+}
+html[data-tv='1'] .now-progress > input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 1px;
+  height: 1px;
+  background: transparent;
 }
 .now-controls {
   display: grid;
@@ -6156,7 +6210,10 @@ onBeforeUnmount(() => {
 }
 .music-hero-ico.has-cover img {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 1;
   width: 100%;
   height: 100%;
@@ -6692,6 +6749,7 @@ onBeforeUnmount(() => {
     z-index: 20;
     margin: 0 -0.75rem 0.6rem;
     padding: 0.45rem 0.75rem 0.55rem;
+    padding-top: calc(0.45rem + env(safe-area-inset-top));
     background: var(--color-base);
     border-bottom: 1px solid var(--color-line);
     box-shadow: none;
@@ -6937,6 +6995,12 @@ html[data-tv='1'] .music-head {
   margin-bottom: 0.5rem;
   padding: 0.55rem 1rem 0.42rem;
 }
+/* 竖屏 TV 壳：老 WebView 不认 env()，改用原生注入的挖孔高度，状态栏与头部内容都不进刘海 */
+@media (orientation: portrait) {
+  html[data-tv='1'] .music-head {
+    padding-top: calc(0.55rem + var(--meow-safe-top, 0px));
+  }
+}
 html[data-tv='1'] .music-logo {
   width: 2.35rem;
   height: 2.35rem;
@@ -7032,6 +7096,18 @@ html[data-tv='1'] .now-panel {
   height: 86vh;
   max-height: 90vh;
   padding: 0;
+}
+/* 半透明遮罩在电视上会透出底部迷你条和 AI 悬浮球，加深到接近纯色 */
+html[data-tv='1'] .now-mask {
+  background: rgba(4, 6, 10, 0.88);
+}
+html[data-tv='1'] .now-tab:not(.on),
+html[data-tv='1'] .now-lyrics-tools .music-btn:not(:disabled),
+html[data-tv='1'] .now-progress-row {
+  color: var(--color-ink-2);
+}
+html[data-tv='1'] .now-progress {
+  height: 1.9rem;
 }
 html[data-tv='1'] .now-head {
   padding: 0.9rem 1.5rem 0.15rem;

@@ -93,10 +93,6 @@ html[data-legacy-css='1'] .py-\[7px\] { padding-top: 7px; padding-bottom: 7px; }
 @media (min-width:1024px) { html[data-legacy-css='1'] .wide\:px-6 { padding-left: 1.5rem; padding-right: 1.5rem; } }
 @media (pointer:coarse) and (orientation:landscape) { html[data-legacy-css='1'] .wide\:px-6 { padding-left: 1.5rem; padding-right: 1.5rem; } }
 html[data-legacy-css='1'] .poster-badge--score { top: .375rem .375rem auto auto; right: .375rem .375rem auto auto; }
-@media (max-width: 720px) { html[data-legacy-css='1'] .ktv-stage[data-v-6e0f3eb5]:not(.is-setup):not(.is-fullscreen):not([class*="ml-"]) { margin-left: 0; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] .ktv-stage[data-v-6e0f3eb5]:not(.is-setup):not(.is-fullscreen):not([class*="mr-"]) { margin-right: 0; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] .ktv-stage[data-v-6e0f3eb5]:not(.is-setup):not(.is-fullscreen):not([class*="ml-"]) { margin-left: 0; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] .ktv-stage[data-v-6e0f3eb5]:not(.is-setup):not(.is-fullscreen):not([class*="mr-"]) { margin-right: 0; } }
 
 /* ── flex gap → 后代 margin ──
  * ★ 容器判定用属性选择器（[class*="flex"] 等），不能用 .flex 工具类：
@@ -113,21 +109,21 @@ html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).shell-status
 html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).mtb-item[data-v-f678a3ed] > * + * { margin-left: 3px; }
 html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).mtb-item[data-v-f678a3ed] > * + * { margin-top: 3px; }
 html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).mtb-item[data-v-f678a3ed] > * { margin-right: 3px; margin-bottom: 3px; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-mini[data-v-2649c081] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-mini[data-v-2649c081] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-mini[data-v-2649c081] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).mm-main[data-v-2649c081] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).mm-main[data-v-2649c081] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).mm-main[data-v-2649c081] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).mm-text[data-v-2649c081] > * + * { margin-left: 1px; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).mm-text[data-v-2649c081] > * + * { margin-top: 1px; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).mm-text[data-v-2649c081] > * { margin-right: 1px; margin-bottom: 1px; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).mm-actions[data-v-2649c081] > * + * { margin-left: .25rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).mm-actions[data-v-2649c081] > * + * { margin-top: .25rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).mm-actions[data-v-2649c081] > * { margin-right: .25rem; margin-bottom: .25rem; }
-@media (max-width: 639px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-mini[data-v-2649c081] > * + * { margin-left: .45rem; } }
-@media (max-width: 639px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-mini[data-v-2649c081] > * + * { margin-top: .45rem; } }
-@media (max-width: 639px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-mini[data-v-2649c081] > * { margin-right: .45rem; margin-bottom: .45rem; } }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-mini[data-v-6842593d] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-mini[data-v-6842593d] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-mini[data-v-6842593d] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).mm-main[data-v-6842593d] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).mm-main[data-v-6842593d] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).mm-main[data-v-6842593d] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).mm-text[data-v-6842593d] > * + * { margin-left: 1px; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).mm-text[data-v-6842593d] > * + * { margin-top: 1px; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).mm-text[data-v-6842593d] > * { margin-right: 1px; margin-bottom: 1px; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).mm-actions[data-v-6842593d] > * + * { margin-left: .25rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).mm-actions[data-v-6842593d] > * + * { margin-top: .25rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).mm-actions[data-v-6842593d] > * { margin-right: .25rem; margin-bottom: .25rem; }
+@media (max-width: 639px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-mini[data-v-6842593d] > * + * { margin-left: .45rem; } }
+@media (max-width: 639px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-mini[data-v-6842593d] > * + * { margin-top: .45rem; } }
+@media (max-width: 639px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-mini[data-v-6842593d] > * { margin-right: .45rem; margin-bottom: .45rem; } }
 html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).tile > * + * { margin-left: .75rem; }
 html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).tile > * + * { margin-top: .75rem; }
 html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).tile > * { margin-right: .75rem; margin-bottom: .75rem; }
@@ -245,462 +241,462 @@ html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).gap-px > * {
 html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).set-btn > * + * { margin-left: .375rem; }
 html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).set-btn > * + * { margin-top: .375rem; }
 html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).set-btn > * { margin-right: .375rem; margin-bottom: .375rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-head[data-v-072df307] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-head[data-v-072df307] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-head[data-v-072df307] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-brand[data-v-072df307] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-brand[data-v-072df307] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-brand[data-v-072df307] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-scan-row[data-v-072df307] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-scan-row[data-v-072df307] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-scan-row[data-v-072df307] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-card-title-row[data-v-072df307] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-card-title-row[data-v-072df307] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-card-title-row[data-v-072df307] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-room-list[data-v-072df307] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-room-list[data-v-072df307] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-room-list[data-v-072df307] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-room-item[data-v-072df307] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-room-item[data-v-072df307] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-room-item[data-v-072df307] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-manual-row[data-v-072df307] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-manual-row[data-v-072df307] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-manual-row[data-v-072df307] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-search-row[data-v-072df307] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-search-row[data-v-072df307] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-search-row[data-v-072df307] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-tabs[data-v-072df307] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-tabs[data-v-072df307] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-tabs[data-v-072df307] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-list[data-v-072df307] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-list[data-v-072df307] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-list[data-v-072df307] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-song[data-v-072df307] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-song[data-v-072df307] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-song[data-v-072df307] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-now-top[data-v-072df307] > * + * { margin-left: .65rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-now-top[data-v-072df307] > * + * { margin-top: .65rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-now-top[data-v-072df307] > * { margin-right: .65rem; margin-bottom: .65rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-control-grid[data-v-072df307] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-control-grid[data-v-072df307] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-control-grid[data-v-072df307] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-quick-row[data-v-072df307] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-quick-row[data-v-072df307] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-quick-row[data-v-072df307] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-vol-row[data-v-072df307] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-vol-row[data-v-072df307] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-vol-row[data-v-072df307] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-dm-preview[data-v-072df307] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-dm-preview[data-v-072df307] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-dm-preview[data-v-072df307] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-dm-row[data-v-072df307] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-dm-row[data-v-072df307] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-dm-row[data-v-072df307] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-queue-row[data-v-072df307] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-queue-row[data-v-072df307] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-queue-row[data-v-072df307] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-queue-actions[data-v-072df307] > * + * { margin-left: .25rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-queue-actions[data-v-072df307] > * + * { margin-top: .25rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-queue-actions[data-v-072df307] > * { margin-right: .25rem; margin-bottom: .25rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-nav[data-v-072df307] > * + * { margin-left: .25rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-nav[data-v-072df307] > * + * { margin-top: .25rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-nav[data-v-072df307] > * { margin-right: .25rem; margin-bottom: .25rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-nav-item[data-v-072df307] > * + * { margin-left: .1rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-nav-item[data-v-072df307] > * + * { margin-top: .1rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-nav-item[data-v-072df307] > * { margin-right: .1rem; margin-bottom: .1rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-qr-scan-box[data-v-072df307] > * + * { margin-left: .65rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-qr-scan-box[data-v-072df307] > * + * { margin-top: .65rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-qr-scan-box[data-v-072df307] > * { margin-right: .65rem; margin-bottom: .65rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-setup-remote[data-v-6e0f3eb5] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-setup-remote[data-v-6e0f3eb5] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-setup-remote[data-v-6e0f3eb5] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-setup-title-row[data-v-6e0f3eb5] > * + * { margin-left: .7rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-setup-title-row[data-v-6e0f3eb5] > * + * { margin-top: .7rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-setup-title-row[data-v-6e0f3eb5] > * { margin-right: .7rem; margin-bottom: .7rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-setup-row[data-v-6e0f3eb5] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-setup-row[data-v-6e0f3eb5] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-setup-row[data-v-6e0f3eb5] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-idle-room-row[data-v-6e0f3eb5] > * + * { margin-left: .75rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-idle-room-row[data-v-6e0f3eb5] > * + * { margin-top: .75rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-idle-room-row[data-v-6e0f3eb5] > * { margin-right: .75rem; margin-bottom: .75rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-dock-tools[data-v-6e0f3eb5] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-dock-tools[data-v-6e0f3eb5] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-dock-tools[data-v-6e0f3eb5] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-score-card[data-v-6e0f3eb5] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-score-card[data-v-6e0f3eb5] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-score-card[data-v-6e0f3eb5] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-drawer-now[data-v-6e0f3eb5] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-drawer-now[data-v-6e0f3eb5] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-drawer-now[data-v-6e0f3eb5] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-queue-empty[data-v-6e0f3eb5] > * + * { margin-left: .65rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-queue-empty[data-v-6e0f3eb5] > * + * { margin-top: .65rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-queue-empty[data-v-6e0f3eb5] > * { margin-right: .65rem; margin-bottom: .65rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-drawer-head-actions[data-v-6e0f3eb5] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-drawer-head-actions[data-v-6e0f3eb5] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-drawer-head-actions[data-v-6e0f3eb5] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-head[data-v-6e0f3eb5] > * + * { margin-left: .7rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-head[data-v-6e0f3eb5] > * + * { margin-top: .7rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-head[data-v-6e0f3eb5] > * { margin-right: .7rem; margin-bottom: .7rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-head-actions[data-v-6e0f3eb5] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-head-actions[data-v-6e0f3eb5] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-head-actions[data-v-6e0f3eb5] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-search[data-v-6e0f3eb5] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-search[data-v-6e0f3eb5] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-search[data-v-6e0f3eb5] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-tabs[data-v-6e0f3eb5] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-tabs[data-v-6e0f3eb5] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-tabs[data-v-6e0f3eb5] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-status[data-v-6e0f3eb5] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-status[data-v-6e0f3eb5] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-status[data-v-6e0f3eb5] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-search-btn[data-v-6e0f3eb5] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-search-btn[data-v-6e0f3eb5] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-search-btn[data-v-6e0f3eb5] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-skel-row[data-v-6e0f3eb5] > * + * { margin-left: .7rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-skel-row[data-v-6e0f3eb5] > * + * { margin-top: .7rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-skel-row[data-v-6e0f3eb5] > * { margin-right: .7rem; margin-bottom: .7rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-skel-main[data-v-6e0f3eb5] > * + * { margin-left: .42rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-skel-main[data-v-6e0f3eb5] > * + * { margin-top: .42rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-skel-main[data-v-6e0f3eb5] > * { margin-right: .42rem; margin-bottom: .42rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-row[data-v-6e0f3eb5] > * + * { margin-left: .7rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-row[data-v-6e0f3eb5] > * + * { margin-top: .7rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-row[data-v-6e0f3eb5] > * { margin-right: .7rem; margin-bottom: .7rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-filters[data-v-6e0f3eb5] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-filters[data-v-6e0f3eb5] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-filters[data-v-6e0f3eb5] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-head[data-v-6746f284] > * + * { margin-left: .8rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-head[data-v-6746f284] > * + * { margin-top: .8rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-head[data-v-6746f284] > * { margin-right: .8rem; margin-bottom: .8rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-head-title[data-v-6746f284] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-head-title[data-v-6746f284] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-head-title[data-v-6746f284] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-tabs[data-v-6746f284] > * + * { margin-left: .3rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-tabs[data-v-6746f284] > * + * { margin-top: .3rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-tabs[data-v-6746f284] > * { margin-right: .3rem; margin-bottom: .3rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-section[data-v-6746f284] > * + * { margin-left: .8rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-section[data-v-6746f284] > * + * { margin-top: .8rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-section[data-v-6746f284] > * { margin-right: .8rem; margin-bottom: .8rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-toolbar[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-toolbar[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-toolbar[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-btn[data-v-6746f284] > * + * { margin-left: .3rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-btn[data-v-6746f284] > * + * { margin-top: .3rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-btn[data-v-6746f284] > * { margin-right: .3rem; margin-bottom: .3rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-meta-row[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-meta-row[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-meta-row[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-row[data-v-6746f284] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-row[data-v-6746f284] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-row[data-v-6746f284] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-pager[data-v-6746f284] > * + * { margin-left: .8rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-pager[data-v-6746f284] > * + * { margin-top: .8rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-pager[data-v-6746f284] > * { margin-right: .8rem; margin-bottom: .8rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-section-head[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-section-head[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-section-head[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-title-row[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-title-row[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-title-row[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-settings-guide-row[data-v-6746f284] > * + * { margin-left: .65rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-settings-guide-row[data-v-6746f284] > * + * { margin-top: .65rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-settings-guide-row[data-v-6746f284] > * { margin-right: .65rem; margin-bottom: .65rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-section-actions[data-v-6746f284] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-section-actions[data-v-6746f284] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-section-actions[data-v-6746f284] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-two-col[data-v-6746f284] > * + * { margin-left: .75rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-two-col[data-v-6746f284] > * + * { margin-top: .75rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-two-col[data-v-6746f284] > * { margin-right: .75rem; margin-bottom: .75rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-settings-tabs[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-settings-tabs[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-settings-tabs[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-settings-overview[data-v-6746f284] > * + * { margin-left: .75rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-settings-overview[data-v-6746f284] > * + * { margin-top: .75rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-settings-overview[data-v-6746f284] > * { margin-right: .75rem; margin-bottom: .75rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-overview-card[data-v-6746f284] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-overview-card[data-v-6746f284] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-overview-card[data-v-6746f284] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-overview-top[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-overview-top[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-overview-top[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-overview-foot[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-overview-foot[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-overview-foot[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-muse-row[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-muse-row[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-muse-row[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-playlist-grid[data-v-6746f284] > * + * { margin-left: .75rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-playlist-grid[data-v-6746f284] > * + * { margin-top: .75rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-playlist-grid[data-v-6746f284] > * { margin-right: .75rem; margin-bottom: .75rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lib-rail[data-v-6746f284] > * + * { margin-left: .85rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lib-rail[data-v-6746f284] > * + * { margin-top: .85rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lib-rail[data-v-6746f284] > * { margin-right: .85rem; margin-bottom: .85rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-rail-nav[data-v-6746f284] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-rail-nav[data-v-6746f284] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-rail-nav[data-v-6746f284] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-rail-list[data-v-6746f284] > * + * { margin-left: .15rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-rail-list[data-v-6746f284] > * + * { margin-top: .15rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-rail-list[data-v-6746f284] > * { margin-right: .15rem; margin-bottom: .15rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-rail-create[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-rail-create[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-rail-create[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lib-main[data-v-6746f284] > * + * { margin-left: .85rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lib-main[data-v-6746f284] > * + * { margin-top: .85rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lib-main[data-v-6746f284] > * { margin-right: .85rem; margin-bottom: .85rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lib-hero[data-v-6746f284] > * + * { margin-left: .85rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lib-hero[data-v-6746f284] > * + * { margin-top: .85rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lib-hero[data-v-6746f284] > * { margin-right: .85rem; margin-bottom: .85rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-hero-actions[data-v-6746f284] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-hero-actions[data-v-6746f284] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-hero-actions[data-v-6746f284] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-online-providers[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-online-providers[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-online-providers[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-online-quick[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-online-quick[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-online-quick[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-online-hero-actions[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-online-hero-actions[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-online-hero-actions[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-pl-item[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-pl-item[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-pl-item[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-pl-create[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-pl-create[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-pl-create[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-source-list[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-source-list[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-source-list[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-source-item[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-source-item[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-source-item[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-head-title[data-v-6746f284] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-head-title[data-v-6746f284] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-head-title[data-v-6746f284] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-body[data-v-6746f284] > * + * { margin-left: 1.8rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-body[data-v-6746f284] > * + * { margin-top: 1.8rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-body[data-v-6746f284] > * { margin-right: 1.8rem; margin-bottom: 1.8rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-tabs[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-tabs[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-tabs[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-lyrics-tools[data-v-6746f284] > * + * { margin-left: .28rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-lyrics-tools[data-v-6746f284] > * + * { margin-top: .28rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-lyrics-tools[data-v-6746f284] > * { margin-right: .28rem; margin-bottom: .28rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-queue-head[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-queue-head[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-queue-head[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-lyric-editor[data-v-6746f284] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-lyric-editor[data-v-6746f284] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-lyric-editor[data-v-6746f284] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-dock[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-dock[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-dock[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-progress-row[data-v-6746f284] > * + * { margin-left: .65rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-progress-row[data-v-6746f284] > * + * { margin-top: .65rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-progress-row[data-v-6746f284] > * { margin-right: .65rem; margin-bottom: .65rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-controls[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-controls[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-controls[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-controls-side[data-v-6746f284] > * + * { margin-left: .25rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-controls-side[data-v-6746f284] > * + * { margin-top: .25rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-controls-side[data-v-6746f284] > * { margin-right: .25rem; margin-bottom: .25rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-transport[data-v-6746f284] > * + * { margin-left: .7rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-transport[data-v-6746f284] > * + * { margin-top: .7rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-transport[data-v-6746f284] > * { margin-right: .7rem; margin-bottom: .7rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-dock-bottom[data-v-6746f284] > * + * { margin-left: .6rem 1rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-dock-bottom[data-v-6746f284] > * + * { margin-top: .6rem 1rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-dock-bottom[data-v-6746f284] > * { margin-right: .6rem 1rem; margin-bottom: .6rem 1rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-output-status[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-output-status[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-output-status[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-volume[data-v-6746f284] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-volume[data-v-6746f284] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-volume[data-v-6746f284] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-modal-head[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-modal-head[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-modal-head[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-device-row[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-device-row[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-device-row[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-voice-log-head[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-voice-log-head[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-voice-log-head[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-voice-log-actions[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-voice-log-actions[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-voice-log-actions[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-voice-log-list[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-voice-log-list[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-voice-log-list[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-voice-log-row[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-voice-log-row[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-voice-log-row[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-audio-mode-row[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-audio-mode-row[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-audio-mode-row[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-qr-box[data-v-6746f284] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-qr-box[data-v-6746f284] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-qr-box[data-v-6746f284] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-online-bar[data-v-6746f284] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-online-bar[data-v-6746f284] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-online-bar[data-v-6746f284] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-stat-chip[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-stat-chip[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-stat-chip[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lx-import[data-v-6746f284] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lx-import[data-v-6746f284] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lx-import[data-v-6746f284] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-mode-tabs[data-v-6746f284] > * + * { margin-left: .2rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-mode-tabs[data-v-6746f284] > * + * { margin-top: .2rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-mode-tabs[data-v-6746f284] > * { margin-right: .2rem; margin-bottom: .2rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-file-pick[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-file-pick[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-file-pick[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lx-actions[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lx-actions[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lx-actions[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-diag-grid[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-diag-grid[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-diag-grid[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-diag-metrics[data-v-6746f284] > * + * { margin-left: .35rem .9rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-diag-metrics[data-v-6746f284] > * + * { margin-top: .35rem .9rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-diag-metrics[data-v-6746f284] > * { margin-right: .35rem .9rem; margin-bottom: .35rem .9rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-rail-import-btn[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-rail-import-btn[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-rail-import-btn[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-charts-page[data-v-6746f284] > * + * { margin-left: .7rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-charts-page[data-v-6746f284] > * + * { margin-top: .7rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-charts-page[data-v-6746f284] > * { margin-right: .7rem; margin-bottom: .7rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-chart-hero[data-v-6746f284] > * + * { margin-left: .8rem 1rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-chart-hero[data-v-6746f284] > * + * { margin-top: .8rem 1rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-chart-hero[data-v-6746f284] > * { margin-right: .8rem 1rem; margin-bottom: .8rem 1rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-chart-pills[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-chart-pills[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-chart-pills[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lib-empty-actions[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lib-empty-actions[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lib-empty-actions[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-tabs[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-tabs[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-tabs[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-login[data-v-6746f284] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-login[data-v-6746f284] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-login[data-v-6746f284] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-qr-row[data-v-6746f284] > * + * { margin-left: 1rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-qr-row[data-v-6746f284] > * + * { margin-top: 1rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-qr-row[data-v-6746f284] > * { margin-right: 1rem; margin-bottom: 1rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-qr-copy[data-v-6746f284] > * + * { margin-left: .45rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-qr-copy[data-v-6746f284] > * + * { margin-top: .45rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-qr-copy[data-v-6746f284] > * { margin-right: .45rem; margin-bottom: .45rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-divider[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-divider[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-divider[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-cookie[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-cookie[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-cookie[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-current[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-current[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-current[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-toolbar[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-toolbar[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-toolbar[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-playlists[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-playlists[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-playlists[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-pl[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-pl[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-pl[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-pl-main[data-v-6746f284] > * + * { margin-left: .12rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-pl-main[data-v-6746f284] > * + * { margin-top: .12rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-pl-main[data-v-6746f284] > * { margin-right: .12rem; margin-bottom: .12rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-footer[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-footer[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-footer[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-head[data-v-6746f284] > * + * { margin-left: .45rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-head[data-v-6746f284] > * + * { margin-top: .45rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-head[data-v-6746f284] > * { margin-right: .45rem; margin-bottom: .45rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-tabs[data-v-6746f284] > * + * { margin-left: .25rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-tabs[data-v-6746f284] > * + * { margin-top: .25rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-tabs[data-v-6746f284] > * { margin-right: .25rem; margin-bottom: .25rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-toolbar[data-v-6746f284] > * + * { margin-left: .45rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-toolbar[data-v-6746f284] > * + * { margin-top: .45rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-toolbar[data-v-6746f284] > * { margin-right: .45rem; margin-bottom: .45rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-row[data-v-6746f284] > * + * { margin-left: .4rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-row[data-v-6746f284] > * + * { margin-top: .4rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-row[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-body[data-v-6746f284] > * + * { margin-left: .55rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-body[data-v-6746f284] > * + * { margin-top: .55rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-body[data-v-6746f284] > * { margin-right: .55rem; margin-bottom: .55rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-left[data-v-6746f284] > * + * { margin-left: .75rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-left[data-v-6746f284] > * + * { margin-top: .75rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-left[data-v-6746f284] > * { margin-right: .75rem; margin-bottom: .75rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-tabs[data-v-6746f284] > * + * { margin-left: .2rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-tabs[data-v-6746f284] > * + * { margin-top: .2rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-tabs[data-v-6746f284] > * { margin-right: .2rem; margin-bottom: .2rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-controls[data-v-6746f284] > * + * { margin-left: .25rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-controls[data-v-6746f284] > * + * { margin-top: .25rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-controls[data-v-6746f284] > * { margin-right: .25rem; margin-bottom: .25rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-controls-side[data-v-6746f284] > * + * { margin-left: .1rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-controls-side[data-v-6746f284] > * + * { margin-top: .1rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-controls-side[data-v-6746f284] > * { margin-right: .1rem; margin-bottom: .1rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-transport[data-v-6746f284] > * + * { margin-left: .3rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-transport[data-v-6746f284] > * + * { margin-top: .3rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-transport[data-v-6746f284] > * { margin-right: .3rem; margin-bottom: .3rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-dock-bottom[data-v-6746f284] > * + * { margin-left: .35rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-dock-bottom[data-v-6746f284] > * + * { margin-top: .35rem; } }
-@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-dock-bottom[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; } }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-group-grid[data-v-6746f284] > * + * { margin-left: .75rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-group-grid[data-v-6746f284] > * + * { margin-top: .75rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-group-grid[data-v-6746f284] > * { margin-right: .75rem; margin-bottom: .75rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-group-card[data-v-6746f284] > * + * { margin-left: .25rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-group-card[data-v-6746f284] > * + * { margin-top: .25rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-group-card[data-v-6746f284] > * { margin-right: .25rem; margin-bottom: .25rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-batch-bar[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-batch-bar[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-batch-bar[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-batch-head[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-batch-head[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-batch-head[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-recommend-head[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-recommend-head[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-recommend-head[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-recommend-list[data-v-6746f284] > * + * { margin-left: .6rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-recommend-list[data-v-6746f284] > * + * { margin-top: .6rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-recommend-list[data-v-6746f284] > * { margin-right: .6rem; margin-bottom: .6rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-recommend-item[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-recommend-item[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-recommend-item[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-recommend-text[data-v-6746f284] > * + * { margin-left: .1rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-recommend-text[data-v-6746f284] > * + * { margin-top: .1rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-recommend-text[data-v-6746f284] > * { margin-right: .1rem; margin-bottom: .1rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-download-item[data-v-6746f284] > * + * { margin-left: .65rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-download-item[data-v-6746f284] > * + * { margin-top: .65rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-download-item[data-v-6746f284] > * { margin-right: .65rem; margin-bottom: .65rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-download-main[data-v-6746f284] > * + * { margin-left: .3rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-download-main[data-v-6746f284] > * + * { margin-top: .3rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-download-main[data-v-6746f284] > * { margin-right: .3rem; margin-bottom: .3rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-download-actions[data-v-6746f284] > * + * { margin-left: .4rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-download-actions[data-v-6746f284] > * + * { margin-top: .4rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-download-actions[data-v-6746f284] > * { margin-right: .4rem; margin-bottom: .4rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-resolver-health[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-resolver-health[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-resolver-health[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-resolver-health-row[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-resolver-health-row[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-resolver-health-row[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-source-crumbs[data-v-6746f284] > * + * { margin-left: .35rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-source-crumbs[data-v-6746f284] > * + * { margin-top: .35rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-source-crumbs[data-v-6746f284] > * { margin-right: .35rem; margin-bottom: .35rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-source-add-row[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-source-add-row[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-source-add-row[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-comments[data-v-6746f284] > * + * { margin-left: .55rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-comments[data-v-6746f284] > * + * { margin-top: .55rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-comments[data-v-6746f284] > * { margin-right: .55rem; margin-bottom: .55rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-comment-head[data-v-6746f284] > * + * { margin-left: .5rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-comment-head[data-v-6746f284] > * + * { margin-top: .5rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-comment-head[data-v-6746f284] > * { margin-right: .5rem; margin-bottom: .5rem; }
-html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).lyric-full-lines[data-v-6746f284] > * + * { margin-left: .25rem; }
-html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).lyric-full-lines[data-v-6746f284] > * + * { margin-top: .25rem; }
-html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).lyric-full-lines[data-v-6746f284] > * { margin-right: .25rem; margin-bottom: .25rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-head[data-v-fb0e2347] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-head[data-v-fb0e2347] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-head[data-v-fb0e2347] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-brand[data-v-fb0e2347] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-brand[data-v-fb0e2347] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-brand[data-v-fb0e2347] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-scan-row[data-v-fb0e2347] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-scan-row[data-v-fb0e2347] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-scan-row[data-v-fb0e2347] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-card-title-row[data-v-fb0e2347] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-card-title-row[data-v-fb0e2347] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-card-title-row[data-v-fb0e2347] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-room-list[data-v-fb0e2347] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-room-list[data-v-fb0e2347] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-room-list[data-v-fb0e2347] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-room-item[data-v-fb0e2347] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-room-item[data-v-fb0e2347] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-room-item[data-v-fb0e2347] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-manual-row[data-v-fb0e2347] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-manual-row[data-v-fb0e2347] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-manual-row[data-v-fb0e2347] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-search-row[data-v-fb0e2347] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-search-row[data-v-fb0e2347] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-search-row[data-v-fb0e2347] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-tabs[data-v-fb0e2347] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-tabs[data-v-fb0e2347] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-tabs[data-v-fb0e2347] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-list[data-v-fb0e2347] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-list[data-v-fb0e2347] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-list[data-v-fb0e2347] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-song[data-v-fb0e2347] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-song[data-v-fb0e2347] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-song[data-v-fb0e2347] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-now-top[data-v-fb0e2347] > * + * { margin-left: .65rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-now-top[data-v-fb0e2347] > * + * { margin-top: .65rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-now-top[data-v-fb0e2347] > * { margin-right: .65rem; margin-bottom: .65rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-control-grid[data-v-fb0e2347] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-control-grid[data-v-fb0e2347] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-control-grid[data-v-fb0e2347] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-quick-row[data-v-fb0e2347] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-quick-row[data-v-fb0e2347] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-quick-row[data-v-fb0e2347] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-vol-row[data-v-fb0e2347] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-vol-row[data-v-fb0e2347] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-vol-row[data-v-fb0e2347] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-dm-preview[data-v-fb0e2347] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-dm-preview[data-v-fb0e2347] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-dm-preview[data-v-fb0e2347] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-dm-row[data-v-fb0e2347] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-dm-row[data-v-fb0e2347] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-dm-row[data-v-fb0e2347] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-queue-row[data-v-fb0e2347] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-queue-row[data-v-fb0e2347] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-queue-row[data-v-fb0e2347] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-queue-actions[data-v-fb0e2347] > * + * { margin-left: .25rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-queue-actions[data-v-fb0e2347] > * + * { margin-top: .25rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-queue-actions[data-v-fb0e2347] > * { margin-right: .25rem; margin-bottom: .25rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-nav[data-v-fb0e2347] > * + * { margin-left: .25rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-nav[data-v-fb0e2347] > * + * { margin-top: .25rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-nav[data-v-fb0e2347] > * { margin-right: .25rem; margin-bottom: .25rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-nav-item[data-v-fb0e2347] > * + * { margin-left: .1rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-nav-item[data-v-fb0e2347] > * + * { margin-top: .1rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-nav-item[data-v-fb0e2347] > * { margin-right: .1rem; margin-bottom: .1rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).krr-qr-scan-box[data-v-fb0e2347] > * + * { margin-left: .65rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).krr-qr-scan-box[data-v-fb0e2347] > * + * { margin-top: .65rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).krr-qr-scan-box[data-v-fb0e2347] > * { margin-right: .65rem; margin-bottom: .65rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-setup-remote[data-v-323f0154] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-setup-remote[data-v-323f0154] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-setup-remote[data-v-323f0154] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-setup-title-row[data-v-323f0154] > * + * { margin-left: .7rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-setup-title-row[data-v-323f0154] > * + * { margin-top: .7rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-setup-title-row[data-v-323f0154] > * { margin-right: .7rem; margin-bottom: .7rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-setup-row[data-v-323f0154] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-setup-row[data-v-323f0154] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-setup-row[data-v-323f0154] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-idle-room-row[data-v-323f0154] > * + * { margin-left: .75rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-idle-room-row[data-v-323f0154] > * + * { margin-top: .75rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-idle-room-row[data-v-323f0154] > * { margin-right: .75rem; margin-bottom: .75rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-dock-tools[data-v-323f0154] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-dock-tools[data-v-323f0154] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-dock-tools[data-v-323f0154] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-score-card[data-v-323f0154] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-score-card[data-v-323f0154] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-score-card[data-v-323f0154] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-drawer-now[data-v-323f0154] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-drawer-now[data-v-323f0154] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-drawer-now[data-v-323f0154] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-queue-empty[data-v-323f0154] > * + * { margin-left: .65rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-queue-empty[data-v-323f0154] > * + * { margin-top: .65rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-queue-empty[data-v-323f0154] > * { margin-right: .65rem; margin-bottom: .65rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-drawer-head-actions[data-v-323f0154] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-drawer-head-actions[data-v-323f0154] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-drawer-head-actions[data-v-323f0154] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-head[data-v-323f0154] > * + * { margin-left: .7rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-head[data-v-323f0154] > * + * { margin-top: .7rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-head[data-v-323f0154] > * { margin-right: .7rem; margin-bottom: .7rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-head-actions[data-v-323f0154] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-head-actions[data-v-323f0154] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-head-actions[data-v-323f0154] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-search[data-v-323f0154] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-search[data-v-323f0154] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-search[data-v-323f0154] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-tabs[data-v-323f0154] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-tabs[data-v-323f0154] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-tabs[data-v-323f0154] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-status[data-v-323f0154] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-status[data-v-323f0154] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-status[data-v-323f0154] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-search-btn[data-v-323f0154] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-search-btn[data-v-323f0154] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-search-btn[data-v-323f0154] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-skel-row[data-v-323f0154] > * + * { margin-left: .7rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-skel-row[data-v-323f0154] > * + * { margin-top: .7rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-skel-row[data-v-323f0154] > * { margin-right: .7rem; margin-bottom: .7rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-skel-main[data-v-323f0154] > * + * { margin-left: .42rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-skel-main[data-v-323f0154] > * + * { margin-top: .42rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-skel-main[data-v-323f0154] > * { margin-right: .42rem; margin-bottom: .42rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-row[data-v-323f0154] > * + * { margin-left: .7rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-row[data-v-323f0154] > * + * { margin-top: .7rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-row[data-v-323f0154] > * { margin-right: .7rem; margin-bottom: .7rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).ktv-picker-filters[data-v-323f0154] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).ktv-picker-filters[data-v-323f0154] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).ktv-picker-filters[data-v-323f0154] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-head[data-v-cea4d925] > * + * { margin-left: .8rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-head[data-v-cea4d925] > * + * { margin-top: .8rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-head[data-v-cea4d925] > * { margin-right: .8rem; margin-bottom: .8rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-head-title[data-v-cea4d925] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-head-title[data-v-cea4d925] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-head-title[data-v-cea4d925] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-tabs[data-v-cea4d925] > * + * { margin-left: .3rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-tabs[data-v-cea4d925] > * + * { margin-top: .3rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-tabs[data-v-cea4d925] > * { margin-right: .3rem; margin-bottom: .3rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-section[data-v-cea4d925] > * + * { margin-left: .8rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-section[data-v-cea4d925] > * + * { margin-top: .8rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-section[data-v-cea4d925] > * { margin-right: .8rem; margin-bottom: .8rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-toolbar[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-toolbar[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-toolbar[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-btn[data-v-cea4d925] > * + * { margin-left: .3rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-btn[data-v-cea4d925] > * + * { margin-top: .3rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-btn[data-v-cea4d925] > * { margin-right: .3rem; margin-bottom: .3rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-meta-row[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-meta-row[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-meta-row[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-row[data-v-cea4d925] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-row[data-v-cea4d925] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-row[data-v-cea4d925] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-pager[data-v-cea4d925] > * + * { margin-left: .8rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-pager[data-v-cea4d925] > * + * { margin-top: .8rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-pager[data-v-cea4d925] > * { margin-right: .8rem; margin-bottom: .8rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-section-head[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-section-head[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-section-head[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-title-row[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-title-row[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-title-row[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-settings-guide-row[data-v-cea4d925] > * + * { margin-left: .65rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-settings-guide-row[data-v-cea4d925] > * + * { margin-top: .65rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-settings-guide-row[data-v-cea4d925] > * { margin-right: .65rem; margin-bottom: .65rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-section-actions[data-v-cea4d925] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-section-actions[data-v-cea4d925] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-section-actions[data-v-cea4d925] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-two-col[data-v-cea4d925] > * + * { margin-left: .75rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-two-col[data-v-cea4d925] > * + * { margin-top: .75rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-two-col[data-v-cea4d925] > * { margin-right: .75rem; margin-bottom: .75rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-settings-tabs[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-settings-tabs[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-settings-tabs[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-settings-overview[data-v-cea4d925] > * + * { margin-left: .75rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-settings-overview[data-v-cea4d925] > * + * { margin-top: .75rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-settings-overview[data-v-cea4d925] > * { margin-right: .75rem; margin-bottom: .75rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-overview-card[data-v-cea4d925] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-overview-card[data-v-cea4d925] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-overview-card[data-v-cea4d925] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-overview-top[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-overview-top[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-overview-top[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-overview-foot[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-overview-foot[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-overview-foot[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-muse-row[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-muse-row[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-muse-row[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-playlist-grid[data-v-cea4d925] > * + * { margin-left: .75rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-playlist-grid[data-v-cea4d925] > * + * { margin-top: .75rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-playlist-grid[data-v-cea4d925] > * { margin-right: .75rem; margin-bottom: .75rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lib-rail[data-v-cea4d925] > * + * { margin-left: .85rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lib-rail[data-v-cea4d925] > * + * { margin-top: .85rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lib-rail[data-v-cea4d925] > * { margin-right: .85rem; margin-bottom: .85rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-rail-nav[data-v-cea4d925] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-rail-nav[data-v-cea4d925] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-rail-nav[data-v-cea4d925] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-rail-list[data-v-cea4d925] > * + * { margin-left: .15rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-rail-list[data-v-cea4d925] > * + * { margin-top: .15rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-rail-list[data-v-cea4d925] > * { margin-right: .15rem; margin-bottom: .15rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-rail-create[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-rail-create[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-rail-create[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lib-main[data-v-cea4d925] > * + * { margin-left: .85rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lib-main[data-v-cea4d925] > * + * { margin-top: .85rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lib-main[data-v-cea4d925] > * { margin-right: .85rem; margin-bottom: .85rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lib-hero[data-v-cea4d925] > * + * { margin-left: .85rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lib-hero[data-v-cea4d925] > * + * { margin-top: .85rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lib-hero[data-v-cea4d925] > * { margin-right: .85rem; margin-bottom: .85rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-hero-actions[data-v-cea4d925] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-hero-actions[data-v-cea4d925] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-hero-actions[data-v-cea4d925] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-online-providers[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-online-providers[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-online-providers[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-online-quick[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-online-quick[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-online-quick[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-online-hero-actions[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-online-hero-actions[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-online-hero-actions[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-pl-item[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-pl-item[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-pl-item[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-pl-create[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-pl-create[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-pl-create[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-source-list[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-source-list[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-source-list[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-source-item[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-source-item[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-source-item[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-head-title[data-v-cea4d925] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-head-title[data-v-cea4d925] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-head-title[data-v-cea4d925] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-body[data-v-cea4d925] > * + * { margin-left: 1.8rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-body[data-v-cea4d925] > * + * { margin-top: 1.8rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-body[data-v-cea4d925] > * { margin-right: 1.8rem; margin-bottom: 1.8rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-tabs[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-tabs[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-tabs[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-lyrics-tools[data-v-cea4d925] > * + * { margin-left: .28rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-lyrics-tools[data-v-cea4d925] > * + * { margin-top: .28rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-lyrics-tools[data-v-cea4d925] > * { margin-right: .28rem; margin-bottom: .28rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-queue-head[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-queue-head[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-queue-head[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-lyric-editor[data-v-cea4d925] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-lyric-editor[data-v-cea4d925] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-lyric-editor[data-v-cea4d925] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-dock[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-dock[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-dock[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-progress-row[data-v-cea4d925] > * + * { margin-left: .65rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-progress-row[data-v-cea4d925] > * + * { margin-top: .65rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-progress-row[data-v-cea4d925] > * { margin-right: .65rem; margin-bottom: .65rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-controls[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-controls[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-controls[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-controls-side[data-v-cea4d925] > * + * { margin-left: .25rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-controls-side[data-v-cea4d925] > * + * { margin-top: .25rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-controls-side[data-v-cea4d925] > * { margin-right: .25rem; margin-bottom: .25rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-transport[data-v-cea4d925] > * + * { margin-left: .7rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-transport[data-v-cea4d925] > * + * { margin-top: .7rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-transport[data-v-cea4d925] > * { margin-right: .7rem; margin-bottom: .7rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-dock-bottom[data-v-cea4d925] > * + * { margin-left: .6rem 1rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-dock-bottom[data-v-cea4d925] > * + * { margin-top: .6rem 1rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-dock-bottom[data-v-cea4d925] > * { margin-right: .6rem 1rem; margin-bottom: .6rem 1rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-output-status[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-output-status[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-output-status[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-volume[data-v-cea4d925] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-volume[data-v-cea4d925] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-volume[data-v-cea4d925] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-modal-head[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-modal-head[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-modal-head[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-device-row[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-device-row[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-device-row[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-voice-log-head[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-voice-log-head[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-voice-log-head[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-voice-log-actions[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-voice-log-actions[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-voice-log-actions[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-voice-log-list[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-voice-log-list[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-voice-log-list[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-voice-log-row[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-voice-log-row[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-voice-log-row[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-audio-mode-row[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-audio-mode-row[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-audio-mode-row[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).speaker-qr-box[data-v-cea4d925] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).speaker-qr-box[data-v-cea4d925] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).speaker-qr-box[data-v-cea4d925] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-online-bar[data-v-cea4d925] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-online-bar[data-v-cea4d925] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-online-bar[data-v-cea4d925] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-stat-chip[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-stat-chip[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-stat-chip[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lx-import[data-v-cea4d925] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lx-import[data-v-cea4d925] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lx-import[data-v-cea4d925] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-mode-tabs[data-v-cea4d925] > * + * { margin-left: .2rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-mode-tabs[data-v-cea4d925] > * + * { margin-top: .2rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-mode-tabs[data-v-cea4d925] > * { margin-right: .2rem; margin-bottom: .2rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-file-pick[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-file-pick[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-file-pick[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lx-actions[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lx-actions[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lx-actions[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-diag-grid[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-diag-grid[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-diag-grid[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-diag-metrics[data-v-cea4d925] > * + * { margin-left: .35rem .9rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-diag-metrics[data-v-cea4d925] > * + * { margin-top: .35rem .9rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-diag-metrics[data-v-cea4d925] > * { margin-right: .35rem .9rem; margin-bottom: .35rem .9rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-rail-import-btn[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-rail-import-btn[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-rail-import-btn[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-charts-page[data-v-cea4d925] > * + * { margin-left: .7rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-charts-page[data-v-cea4d925] > * + * { margin-top: .7rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-charts-page[data-v-cea4d925] > * { margin-right: .7rem; margin-bottom: .7rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-chart-hero[data-v-cea4d925] > * + * { margin-left: .8rem 1rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-chart-hero[data-v-cea4d925] > * + * { margin-top: .8rem 1rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-chart-hero[data-v-cea4d925] > * { margin-right: .8rem 1rem; margin-bottom: .8rem 1rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-chart-pills[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-chart-pills[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-chart-pills[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-lib-empty-actions[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-lib-empty-actions[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-lib-empty-actions[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-tabs[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-tabs[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-tabs[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-login[data-v-cea4d925] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-login[data-v-cea4d925] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-login[data-v-cea4d925] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-qr-row[data-v-cea4d925] > * + * { margin-left: 1rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-qr-row[data-v-cea4d925] > * + * { margin-top: 1rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-qr-row[data-v-cea4d925] > * { margin-right: 1rem; margin-bottom: 1rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-qr-copy[data-v-cea4d925] > * + * { margin-left: .45rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-qr-copy[data-v-cea4d925] > * + * { margin-top: .45rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-qr-copy[data-v-cea4d925] > * { margin-right: .45rem; margin-bottom: .45rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-divider[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-divider[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-divider[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-cookie[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-cookie[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-cookie[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-current[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-current[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-current[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-toolbar[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-toolbar[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-toolbar[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-playlists[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-playlists[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-playlists[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-pl[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-pl[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-pl[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-pl-main[data-v-cea4d925] > * + * { margin-left: .12rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-pl-main[data-v-cea4d925] > * + * { margin-top: .12rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-pl-main[data-v-cea4d925] > * { margin-right: .12rem; margin-bottom: .12rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-account-footer[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-account-footer[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-account-footer[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-head[data-v-cea4d925] > * + * { margin-left: .45rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-head[data-v-cea4d925] > * + * { margin-top: .45rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-head[data-v-cea4d925] > * { margin-right: .45rem; margin-bottom: .45rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-tabs[data-v-cea4d925] > * + * { margin-left: .25rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-tabs[data-v-cea4d925] > * + * { margin-top: .25rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-tabs[data-v-cea4d925] > * { margin-right: .25rem; margin-bottom: .25rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-toolbar[data-v-cea4d925] > * + * { margin-left: .45rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-toolbar[data-v-cea4d925] > * + * { margin-top: .45rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-toolbar[data-v-cea4d925] > * { margin-right: .45rem; margin-bottom: .45rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-row[data-v-cea4d925] > * + * { margin-left: .4rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-row[data-v-cea4d925] > * + * { margin-top: .4rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-row[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-body[data-v-cea4d925] > * + * { margin-left: .55rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-body[data-v-cea4d925] > * + * { margin-top: .55rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-body[data-v-cea4d925] > * { margin-right: .55rem; margin-bottom: .55rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-left[data-v-cea4d925] > * + * { margin-left: .75rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-left[data-v-cea4d925] > * + * { margin-top: .75rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-left[data-v-cea4d925] > * { margin-right: .75rem; margin-bottom: .75rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-tabs[data-v-cea4d925] > * + * { margin-left: .2rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-tabs[data-v-cea4d925] > * + * { margin-top: .2rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-tabs[data-v-cea4d925] > * { margin-right: .2rem; margin-bottom: .2rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-controls[data-v-cea4d925] > * + * { margin-left: .25rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-controls[data-v-cea4d925] > * + * { margin-top: .25rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-controls[data-v-cea4d925] > * { margin-right: .25rem; margin-bottom: .25rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-controls-side[data-v-cea4d925] > * + * { margin-left: .1rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-controls-side[data-v-cea4d925] > * + * { margin-top: .1rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-controls-side[data-v-cea4d925] > * { margin-right: .1rem; margin-bottom: .1rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-transport[data-v-cea4d925] > * + * { margin-left: .3rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-transport[data-v-cea4d925] > * + * { margin-top: .3rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-transport[data-v-cea4d925] > * { margin-right: .3rem; margin-bottom: .3rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-dock-bottom[data-v-cea4d925] > * + * { margin-left: .35rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-dock-bottom[data-v-cea4d925] > * + * { margin-top: .35rem; } }
+@media (max-width: 720px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-dock-bottom[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; } }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-group-grid[data-v-cea4d925] > * + * { margin-left: .75rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-group-grid[data-v-cea4d925] > * + * { margin-top: .75rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-group-grid[data-v-cea4d925] > * { margin-right: .75rem; margin-bottom: .75rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-group-card[data-v-cea4d925] > * + * { margin-left: .25rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-group-card[data-v-cea4d925] > * + * { margin-top: .25rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-group-card[data-v-cea4d925] > * { margin-right: .25rem; margin-bottom: .25rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-batch-bar[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-batch-bar[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-batch-bar[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-batch-head[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-batch-head[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-batch-head[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-recommend-head[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-recommend-head[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-recommend-head[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-recommend-list[data-v-cea4d925] > * + * { margin-left: .6rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-recommend-list[data-v-cea4d925] > * + * { margin-top: .6rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-recommend-list[data-v-cea4d925] > * { margin-right: .6rem; margin-bottom: .6rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-recommend-item[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-recommend-item[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-recommend-item[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-recommend-text[data-v-cea4d925] > * + * { margin-left: .1rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-recommend-text[data-v-cea4d925] > * + * { margin-top: .1rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-recommend-text[data-v-cea4d925] > * { margin-right: .1rem; margin-bottom: .1rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-download-item[data-v-cea4d925] > * + * { margin-left: .65rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-download-item[data-v-cea4d925] > * + * { margin-top: .65rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-download-item[data-v-cea4d925] > * { margin-right: .65rem; margin-bottom: .65rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-download-main[data-v-cea4d925] > * + * { margin-left: .3rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-download-main[data-v-cea4d925] > * + * { margin-top: .3rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-download-main[data-v-cea4d925] > * { margin-right: .3rem; margin-bottom: .3rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-download-actions[data-v-cea4d925] > * + * { margin-left: .4rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-download-actions[data-v-cea4d925] > * + * { margin-top: .4rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-download-actions[data-v-cea4d925] > * { margin-right: .4rem; margin-bottom: .4rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-resolver-health[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-resolver-health[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-resolver-health[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-resolver-health-row[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-resolver-health-row[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-resolver-health-row[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-source-crumbs[data-v-cea4d925] > * + * { margin-left: .35rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-source-crumbs[data-v-cea4d925] > * + * { margin-top: .35rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-source-crumbs[data-v-cea4d925] > * { margin-right: .35rem; margin-bottom: .35rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).music-source-add-row[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).music-source-add-row[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).music-source-add-row[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-comments[data-v-cea4d925] > * + * { margin-left: .55rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-comments[data-v-cea4d925] > * + * { margin-top: .55rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-comments[data-v-cea4d925] > * { margin-right: .55rem; margin-bottom: .55rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).now-comment-head[data-v-cea4d925] > * + * { margin-left: .5rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).now-comment-head[data-v-cea4d925] > * + * { margin-top: .5rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).now-comment-head[data-v-cea4d925] > * { margin-right: .5rem; margin-bottom: .5rem; }
+html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).lyric-full-lines[data-v-cea4d925] > * + * { margin-left: .25rem; }
+html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).lyric-full-lines[data-v-cea4d925] > * + * { margin-top: .25rem; }
+html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).lyric-full-lines[data-v-cea4d925] > * { margin-right: .25rem; margin-bottom: .25rem; }
 @media (max-width: 639px) { html[data-legacy-css='1'] [class*="flex"]:not([class*="flex-col"]):not([class*="flex-wrap"]):not([class*="grid"]).git-proxy-row[data-v-41254c90] > * + * { margin-left: .5rem; } }
 @media (max-width: 639px) { html[data-legacy-css='1'] [class*="flex-col"]:not([class*="grid"]).git-proxy-row[data-v-41254c90] > * + * { margin-top: .5rem; } }
 @media (max-width: 639px) { html[data-legacy-css='1'] [class*="flex-wrap"]:not([class*="grid"]).git-proxy-row[data-v-41254c90] > * { margin-right: .5rem; margin-bottom: .5rem; } }
@@ -928,10 +924,10 @@ html[data-legacy-css='1'] .aspect-square:not([class*="h-["]) { position: relativ
 html[data-legacy-css='1'] .aspect-square:not([class*="h-["]) > :not(.absolute):not(.fixed):not(.poster-badge) { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
 html[data-legacy-css='1'] .aspect-video:not([class*="h-["]) { position: relative; height: 0; padding-top: 56.25%; }
 html[data-legacy-css='1'] .aspect-video:not([class*="h-["]) > :not(.absolute):not(.fixed):not(.poster-badge) { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
-html[data-legacy-css='1'] .krr-qr-scan-video[data-v-072df307]:not([class*="h-["]) { position: relative; height: 0; padding-top: 100%; }
-html[data-legacy-css='1'] .krr-qr-scan-video[data-v-072df307]:not([class*="h-["]) > :not(.absolute):not(.fixed):not(.poster-badge) { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
-html[data-legacy-css='1'] .music-group-cover[data-v-6746f284]:not([class*="h-["]) { position: relative; height: 0; padding-top: 100%; }
-html[data-legacy-css='1'] .music-group-cover[data-v-6746f284]:not([class*="h-["]) > :not(.absolute):not(.fixed):not(.poster-badge) { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+html[data-legacy-css='1'] .krr-qr-scan-video[data-v-fb0e2347]:not([class*="h-["]) { position: relative; height: 0; padding-top: 100%; }
+html[data-legacy-css='1'] .krr-qr-scan-video[data-v-fb0e2347]:not([class*="h-["]) > :not(.absolute):not(.fixed):not(.poster-badge) { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+html[data-legacy-css='1'] .music-group-cover[data-v-cea4d925]:not([class*="h-["]) { position: relative; height: 0; padding-top: 100%; }
+html[data-legacy-css='1'] .music-group-cover[data-v-cea4d925]:not([class*="h-["]) > :not(.absolute):not(.fixed):not(.poster-badge) { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
 
 /* ── rotate 独立属性 → transform（Chrome 104 才有 rotate）──
  * ★ 用 transform 而不是重写 rotate：老内核只认 transform。

@@ -79,6 +79,28 @@ describe('竖屏移动端顶部时间与电量', () => {
   })
 })
 
+describe('竖屏音乐页顶部安全区', () => {
+  const music = read('client', 'apps', 'web', 'src', 'views', 'MusicView.vue')
+
+  it('音乐页不渲染全局 AppHeader，头部自带 ShellStatusBar', () => {
+    expect(music).toContain("import ShellStatusBar from '@/components/layout/ShellStatusBar.vue'")
+    const head = music.slice(music.indexOf('<div class="music-head">'), music.indexOf('class="music-head-title"'))
+    expect(head).toContain('<ShellStatusBar />')
+  })
+
+  it('头部让出安全区：移动端用 env()，竖屏 TV 用原生注入的 --meow-safe-top', () => {
+    // 基础/移动端：写在 padding 简写之后，老内核不认 env() 时保留兜底 padding
+    expect(music).toContain('padding-top: calc(0.7rem + env(safe-area-inset-top))')
+    expect(music).toContain('padding-top: calc(0.45rem + env(safe-area-inset-top))')
+    // TV 壳竖屏：必须排在通用 TV 头部规则之后，才能覆盖它的 padding 简写
+    const tvHead = music.indexOf("html[data-tv='1'] .music-head {")
+    const tvSafe = music.indexOf('padding-top: calc(0.55rem + var(--meow-safe-top, 0px))')
+    expect(tvHead).toBeGreaterThan(-1)
+    expect(tvSafe).toBeGreaterThan(tvHead)
+    expect(music).toContain('@media (orientation: portrait)')
+  })
+})
+
 describe('ShellStatusBar 组件行为', () => {
   let wrapper: VueWrapper | undefined
   afterEach(() => {

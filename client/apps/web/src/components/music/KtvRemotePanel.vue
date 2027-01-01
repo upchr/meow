@@ -213,7 +213,7 @@ async function scan() {
   try {
     rooms.value = await discoverKtvRooms(3000)
     if (!rooms.value.length) {
-      scanError.value = '没有发现局域网 KTV 房间。请确认电视/电脑已开启 KTV 房间，并且手机与它在同一个 Wi-Fi。'
+      scanError.value = '没有发现局域网 KTV 房间。请确认电视/电脑已开启 KTV 房间，并且手机与它在同一个 Wi-Fi；如果仍搜不到（iPhone 或路由器开了 AP 隔离较常见），请点「扫码连接」扫电视二维码，或粘贴电视端遥控链接 / 设备地址。'
     }
   } finally {
     scanning.value = false
@@ -649,7 +649,7 @@ void disposed
               <div class="krr-scan-row">
                 <div class="krr-grow">
                   <div class="krr-card-title">附近 KTV 房间</div>
-                  <div class="krr-hint">手机与电视/电脑连接同一个 Wi-Fi，电视端打开 KTV 房间后即可发现。</div>
+                  <div class="krr-hint">手机与电视/电脑连接同一个 Wi-Fi，电视端打开 KTV 房间后即可发现；iPhone 或搜不到时可直接点「扫码连接」或下方手动连接。</div>
                 </div>
                 <button type="button" class="krr-btn" :disabled="scanning" @click="openQrScanner()">
                   扫码连接
@@ -682,7 +682,7 @@ void disposed
 
             <div class="krr-scan-card">
               <div class="krr-card-title">手动连接</div>
-              <div class="krr-hint">可输入 6 位房间码、粘贴电视端遥控链接，或填写设备地址（如 http://192.168.1.77:19880）。</div>
+              <div class="krr-hint">可输入 6 位房间码、粘贴电视端遥控链接，或填写设备地址（如 http://192.168.1.77:19880）。搜不到附近房间时优先用这一栏。</div>
               <div class="krr-manual-row">
                 <input
                   v-model="manualLink"
@@ -1071,7 +1071,8 @@ void disposed
   box-shadow: 0 14px 34px -18px #000;
 }
 .krr-qr-scan {
-  position: absolute; inset: 0; z-index: 8; display: grid; place-items: center;
+  /* Chrome 66 不认 inset 简写，四边显式写全 */
+  position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 8; display: grid; place-items: center;
   background: rgba(3, 6, 12, 0.82); padding: 1rem;
 }
 .krr-qr-scan-box {
@@ -1080,6 +1081,16 @@ void disposed
 }
 .krr-qr-scan-title { font-size: 0.9rem; font-weight: 750; color: #fff; }
 .krr-qr-scan-video { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; border-radius: 0.8rem; background: #000; }
+/*
+ * 老内核没有 aspect-ratio：legacy-generated.css 会给它生成 padding-top 占位，
+ * 但 <video> 没有子元素替换，height:0 会让扫码预览整个不可见。这里用
+ * !important 把生成层的高特异性占位改回固定高度。
+ */
+html[data-legacy-css='1'] .krr-qr-scan-video {
+  position: static !important;
+  height: 15rem !important;
+  padding-top: 0 !important;
+}
 .krr-qr-scan-hint { font-size: 0.7rem; line-height: 1.6; color: rgba(255, 255, 255, 0.6); text-align: center; }
 .krr-open-app-card .krr-hint { margin: 0; }
 </style>

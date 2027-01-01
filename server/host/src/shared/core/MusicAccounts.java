@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,8 +23,9 @@ import java.util.regex.Pattern;
  * <p>凭据（Cookie）只保存在本机数据目录 {@code music-accounts.json}（仅属主可读写），
  * 不写日志、不回传前端；前端只拿到脱敏后的昵称/UID/连接状态。
  *
- * <p>网易云支持旧版公开扫码登录接口（unikey + client/login 轮询，无需 weapi 加密）
- * 或直接粘贴 Cookie；QQ 音乐使用网页版 Cookie（至少含 uin 与登录 key）。
+ * <p>网易云支持公开扫码登录接口（type=3：unikey + client/login 轮询，无需 weapi 加密）
+ * 或直接粘贴 Cookie；QQ 音乐支持手机 QQ 扫码（ptlogin → check_sig → login_jump → authorize → QQLogin）
+ * 或直接粘贴 Cookie。
  * 用户歌单读取后再复用 {@link MusicPlaylistImport#fetchUser} 拉取曲目并写入本地歌单。
  */
 public final class MusicAccounts {
@@ -137,17 +139,22 @@ public final class MusicAccounts {
     private static JSONObject qrStart(String platform) throws Exception {
         if ("tx".equals(platform)) return qrStartTx();
         if (!"wy".equals(platform)) return MusicLibrary.err("unsupported_qr", "目前只有网易云音乐和 QQ 音乐支持扫码登录");
-        Resp r = http("GET", "https://music.163.com/api/login/qrcode/unikey?type=1", "https://music.163.com/", "", "", 8000);
+        long ts = System.currentTimeMillis();
+        Resp r = http("GET", "https://music.163.com/api/login/qrcode/unikey?type=3&timestamp=" + ts, "https://music.163.com/", "", "", 8000);
         JSONObject j = new JSONObject(r.body);
         String key = j.optString("unikey", "");
         if (j.optInt("code", -1) != 200 || key.isEmpty()) {
             return MusicLibrary.err("qr_failed", "获取网易云登录二维码失败，请稍后重试或改用粘贴 Cookie");
         }
+        // 新版扫码要求 type=3，并在 web 平台二维码里带 chainId（格式与维护中的开源实现一致）。
+        String chainId = "v1_unknown-" + (int) (Math.random() * 1000000) + "_web_login_" + ts;
         JSONObject out = new JSONObject();
         out.put("ok", true);
         out.put("platform", "wy");
         out.put("key", key);
-        out.put("loginUrl", "https://music.163.com/login?codekey=" + key);
+        out.put("loginUrl", "https://music.163.com/login?codekey=" + URLEncoder.encode(key, "UTF-8")
+                + "&chainId=" + URLEncoder.encode(chainId, "UTF-8"));
+        out.put("expiresIn", 180);
         out.put("msg", "请使用网易云音乐 App 扫码登录");
         return out;
     }
@@ -157,7 +164,8 @@ public final class MusicAccounts {
         if (!"wy".equals(platform)) return MusicLibrary.err("unsupported_qr", "目前只有网易云音乐和 QQ 音乐支持扫码登录");
         key = key == null ? "" : key.trim();
         if (key.isEmpty()) return MusicLibrary.err("qr_key_missing", "缺少二维码 key，请重新获取二维码");
-        String url = "https://music.163.com/api/login/qrcode/client/login?key=" + URLEncoder.encode(key, "UTF-8") + "&type=1";
+        String url = "https://music.163.com/api/login/qrcode/client/login?key=" + URLEncoder.encode(key, "UTF-8")
+                + "&type=3&timestamp=" + System.currentTimeMillis();
         Resp r = http("GET", url, "https://music.163.com/", "", "", 7000);
         JSONObject j = new JSONObject(r.body);
         int code = j.optInt("code", 0);
@@ -180,7 +188,21 @@ public final class MusicAccounts {
             return out;
         }
         if (code == 803) {
-            String cookie = cleanCookie(j.optString("cookie", ""));
+            String cookie = "";
+            Object rawCookie = j.opt("cookie");
+            if (rawCookie instanceof JSONArray) {
+                JSONArray arr = (JSONArray) rawCookie;
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < arr.length(); i++) {
+                    String part = arr.optString(i, "");
+                    if (part.isEmpty()) continue;
+                    if (sb.length() > 0) sb.append("; ");
+                    sb.append(part);
+                }
+                cookie = cleanCookie(sb.toString());
+            } else {
+                cookie = cleanCookie(j.optString("cookie", ""));
+            }
             if (cookie.isEmpty() || !cookie.contains("MUSIC_U=")) cookie = mergeCookies(cookie, r.setCookies);
             if (cookie.isEmpty() || !cookie.contains("MUSIC_U=")) {
                 return MusicLibrary.err("qr_cookie_failed", "扫码成功但没拿到登录凭据，请改用粘贴 Cookie");
@@ -222,7 +244,8 @@ public final class MusicAccounts {
 
     private static JSONObject qrStartTx() throws Exception {
         String url = "https://ssl.ptlogin2.qq.com/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&t="
-                + Math.random() + "&daid=383&pt_3rd_aid=100497308";
+                + Math.random() + "&daid=383&pt_3rd_aid=100497308&u1="
+                + URLEncoder.encode("https://graph.qq.com/oauth2.0/login_jump", "UTF-8");
         BinResp r;
         try {
             r = httpBinary(url, QQ_REF, "", 9000);
@@ -240,7 +263,8 @@ public final class MusicAccounts {
         out.put("platform", "tx");
         out.put("key", qrsig);
         out.put("imageDataUrl", "data:" + mime + ";base64," + java.util.Base64.getEncoder().encodeToString(r.bytes));
-        out.put("msg", "请使用手机 QQ 扫码，并在手机上确认授权登录 QQ 音乐");
+        out.put("expiresIn", 120);
+        out.put("msg", "请使用手机 QQ 扫码（QQ 音乐 App 无法扫此码），并在手机上确认授权登录 QQ 音乐");
         return out;
     }
 
@@ -249,13 +273,10 @@ public final class MusicAccounts {
         if (key.isEmpty()) return MusicLibrary.err("qr_key_missing", "缺少二维码 key，请重新获取二维码");
         String url = "https://ssl.ptlogin2.qq.com/ptqrlogin?u1="
                 + URLEncoder.encode("https://graph.qq.com/oauth2.0/login_jump", "UTF-8")
-                + "&ptqrtoken=" + hash33(key, 0)
-                + "&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-"
-                + System.currentTimeMillis()
-                + "&js_ver=20102616&js_type=1&pt_uistyle=40&aid=716027609&daid=383&pt_3rd_aid=100497308&has_onekey=1";
+                + "&from_ui=1&aid=716027609&daid=383&pt_3rd_aid=100497308&ptqrtoken=" + hash33(key, 0);
         Resp r;
         try {
-            r = httpReq("GET", url, QQ_REF, "qrsig=" + key, "", null, true, 8000);
+            r = httpReq("GET", url, QQ_REF, "qrsig=" + key, "", null, false, 8000);
         } catch (Exception e) {
             return MusicLibrary.err("qr_poll_failed", "检查 QQ 扫码状态失败：" + e.getMessage());
         }
@@ -296,12 +317,18 @@ public final class MusicAccounts {
         }
         if (args.size() < 3) return MusicLibrary.err("qr_cookie_failed", "QQ 扫码成功但缺少授权参数，请改用粘贴 Cookie");
         String jump = args.get(2);
-        Matcher um = Pattern.compile("[?&]uin=([^&]+)").matcher(jump);
-        Matcher sm = Pattern.compile("[?&]ptsigx=([^&]+)").matcher(jump);
-        if (!um.find() || !sm.find()) return MusicLibrary.err("qr_cookie_failed", "QQ 扫码成功但无法解析授权参数，请改用粘贴 Cookie");
-        String uin = java.net.URLDecoder.decode(um.group(1), "UTF-8");
-        String sigx = java.net.URLDecoder.decode(sm.group(1), "UTF-8");
-        JSONObject cred = authorizeQqQr(uin, sigx);
+        try {
+            URL u = new URL(jump);
+            if (!"https".equalsIgnoreCase(u.getProtocol())
+                    || !"ssl.ptlogin2.graph.qq.com".equalsIgnoreCase(u.getHost())
+                    || u.getPort() != -1 || u.getUserInfo() != null || u.getRef() != null
+                    || !"/check_sig".equals(u.getPath())) {
+                return MusicLibrary.err("qr_cookie_failed", "QQ 扫码返回的授权地址不受信任，请改用粘贴 Cookie");
+            }
+        } catch (Exception e) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 扫码成功但授权地址无效，请改用粘贴 Cookie");
+        }
+        JSONObject cred = authorizeQqQr(jump);
         if (!cred.optBoolean("ok", false)) return cred;
         String cookie = cred.optString("cookie", "");
         String uid = cred.optString("uid", "");
@@ -334,26 +361,56 @@ public final class MusicAccounts {
         return out;
     }
 
-    private static JSONObject authorizeQqQr(String uin, String sigx) throws Exception {
-        // 1) check_sig 拿到 p_skey（不跟随跳转）
-        String checkUrl = "https://ssl.ptlogin2.graph.qq.com/check_sig?uin=" + URLEncoder.encode(uin, "UTF-8")
-                + "&pttype=1&service=ptqrlogin&nodirect=0&ptsigx=" + URLEncoder.encode(sigx, "UTF-8")
-                + "&s_url=" + URLEncoder.encode("https://graph.qq.com/oauth2.0/login_jump", "UTF-8")
-                + "&ptlang=2052&ptredirect=100&aid=716027609&daid=383&j_later=0&low_login_hour=0&regmaster=0"
-                + "&pt_login_type=3&pt_aid=0&pt_aaid=16&pt_light=0&pt_3rd_aid=100497308";
-        Resp ck = httpReq("GET", checkUrl, QQ_REF, "", "", null, false, 9000);
-        String pSkey = cookieValue(ck.setCookies, "p_skey");
-        String ckCookie = mergeCookies("", ck.setCookies);
-        if (pSkey.isEmpty()) return MusicLibrary.err("qr_cookie_failed", "QQ 授权失败（未拿到 p_skey），请改用粘贴 Cookie");
+    private static JSONObject authorizeQqQr(String checkSigUrl) throws Exception {
+        // 1) 直接访问 ptuiCB 返回的 check_sig（不跟随跳转），从 graph.qq.com 域的 Cookie 取授权票据
+        Resp ck;
+        try {
+            ck = httpReq("GET", checkSigUrl, QQ_REF, "", "", null, false, 9000);
+        } catch (Exception e) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 授权校验失败：" + e.getMessage() + "，请改用粘贴 Cookie");
+        }
+        if (ck.code != 302) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 授权校验未返回跳转（HTTP " + ck.code + "），请改用粘贴 Cookie");
+        }
+        String jumpUrl = ck.location == null ? "" : ck.location.trim();
+        try {
+            URL ju = new URL(jumpUrl);
+            if (!"https".equalsIgnoreCase(ju.getProtocol())
+                    || !"graph.qq.com".equalsIgnoreCase(ju.getHost())
+                    || ju.getPort() != -1 || ju.getUserInfo() != null || ju.getRef() != null
+                    || !"/oauth2.0/login_jump".equals(ju.getPath())) {
+                return MusicLibrary.err("qr_cookie_failed", "QQ 授权跳转地址异常，请改用粘贴 Cookie");
+            }
+        } catch (Exception e) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 授权跳转地址无效，请改用粘贴 Cookie");
+        }
+        String pUin = cookieValueForDomain(ck.setCookies, "p_uin", "graph.qq.com");
+        String pSkey = cookieValueForDomain(ck.setCookies, "p_skey", "graph.qq.com");
+        String pToken = cookieValueForDomain(ck.setCookies, "pt_oauth_token", "graph.qq.com");
+        if (pUin.isEmpty() || pSkey.isEmpty() || pToken.isEmpty()) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 授权失败（未拿到 graph.qq.com Cookie），请改用粘贴 Cookie");
+        }
+        String graphCookie = "p_uin=" + pUin + "; p_skey=" + pSkey + "; pt_oauth_token=" + pToken;
 
-        // 2) 换取 QQ 互联 code
-        String redirect = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/";
+        // 2) 先走一遍 login_jump，再用随机 state 换取 QQ 互联 code（只带 graph.qq.com 的临时 Cookie）
+        Resp jumped;
+        try {
+            jumped = httpReq("GET", jumpUrl, "https://graph.qq.com/", "", "", null, false, 9000);
+        } catch (Exception e) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 登录跳转失败：" + e.getMessage() + "，请改用粘贴 Cookie");
+        }
+        if (jumped.code != 200) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 登录跳转失败（HTTP " + jumped.code + "），请改用粘贴 Cookie");
+        }
+        String state = java.util.UUID.randomUUID().toString().replace("-", "");
+        String redirect = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl="
+                + URLEncoder.encode("https://y.qq.com/", "UTF-8");
         StringBuilder form = new StringBuilder();
         appendForm(form, "response_type", "code");
         appendForm(form, "client_id", "100497308");
         appendForm(form, "redirect_uri", redirect);
         appendForm(form, "scope", "get_user_info,get_app_friends");
-        appendForm(form, "state", "state");
+        appendForm(form, "state", state);
         appendForm(form, "switch", "");
         appendForm(form, "from_ptlogin", "1");
         appendForm(form, "src", "1");
@@ -362,40 +419,57 @@ public final class MusicAccounts {
         appendForm(form, "g_tk", String.valueOf(hash33(pSkey, 5381)));
         appendForm(form, "auth_time", String.valueOf(System.currentTimeMillis()));
         appendForm(form, "ui", java.util.UUID.randomUUID().toString());
-        Resp au = httpReq("POST", "https://graph.qq.com/oauth2.0/authorize", QQ_REF, ckCookie,
-                form.toString(), "application/x-www-form-urlencoded", false, 9000);
-        String loc = au.location == null ? "" : au.location;
-        Matcher cm = Pattern.compile("[?&]code=([^&]+)").matcher(loc);
-        if (!cm.find()) {
-            String hint = loc.isEmpty() && au.body != null ? "（" + au.body.substring(0, Math.min(80, au.body.length())) + "）" : "";
-            return MusicLibrary.err("qr_cookie_failed", "QQ 授权未返回 code" + hint + "，请改用粘贴 Cookie");
+        Resp au;
+        try {
+            au = httpReq("POST", "https://graph.qq.com/oauth2.0/authorize", "https://graph.qq.com/", graphCookie,
+                    form.toString(), "application/x-www-form-urlencoded", false, 9000);
+        } catch (Exception e) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 授权请求失败：" + e.getMessage() + "，请改用粘贴 Cookie");
         }
-        String code = java.net.URLDecoder.decode(cm.group(1), "UTF-8");
+        if (au.code != 302) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 授权未返回跳转（HTTP " + au.code + "），请改用粘贴 Cookie");
+        }
+        String loc = au.location == null ? "" : au.location.trim();
+        try {
+            URL bu = new URL(loc);
+            if (!"https".equalsIgnoreCase(bu.getProtocol())
+                    || !"y.qq.com".equalsIgnoreCase(bu.getHost())
+                    || bu.getPort() != -1 || bu.getUserInfo() != null || bu.getRef() != null
+                    || !"/portal/wx_redirect.html".equals(bu.getPath())) {
+                return MusicLibrary.err("qr_cookie_failed", "QQ 授权回跳地址异常，请改用粘贴 Cookie");
+            }
+        } catch (Exception e) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 授权回跳地址无效，请改用粘贴 Cookie");
+        }
+        List<String> codes = queryValues(loc, "code");
+        List<String> states = queryValues(loc, "state");
+        if (codes.size() != 1 || !codes.get(0).matches("^[A-Fa-f0-9]{32}$")) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 授权未返回有效 code，请改用粘贴 Cookie");
+        }
+        if (states.size() != 1 || !state.equals(states.get(0))) {
+            return MusicLibrary.err("qr_cookie_failed", "QQ 授权 state 校验失败，请重试或改用粘贴 Cookie");
+        }
+        String code = codes.get(0);
 
-        // 3) QQLogin 换取音乐凭证（与 qqmusic-api-python 的 QQConnectLogin.LoginServer/QQLogin 一致）
+        // 3) QQLogin 换取音乐凭证（当前网页授权使用的表单 POST + req 结构）
         JSONObject comm = new JSONObject();
+        comm.put("g_tk", 5381);
+        comm.put("platform", "yqq");
         comm.put("ct", 24);
-        comm.put("cv", 4747474);
-        comm.put("platform", "yqq.json");
-        comm.put("chid", "0");
-        comm.put("format", "json");
-        comm.put("inCharset", "utf-8");
-        comm.put("outCharset", "utf-8");
-        comm.put("notice", 0);
-        comm.put("need_new_code", 1);
-        comm.put("tmeLoginType", 2);
+        comm.put("cv", 0);
         JSONObject param = new JSONObject();
         param.put("code", code);
-        JSONObject req1 = new JSONObject();
-        req1.put("module", "QQConnectLogin.LoginServer");
-        req1.put("method", "QQLogin");
-        req1.put("param", param);
+        JSONObject req = new JSONObject();
+        req.put("module", "QQConnectLogin.LoginServer");
+        req.put("method", "QQLogin");
+        req.put("param", param);
         JSONObject payload = new JSONObject();
         payload.put("comm", comm);
-        payload.put("req_1", req1);
+        payload.put("req", req);
         Resp lg;
         try {
-            lg = http("POST", "https://u.y.qq.com/cgi-bin/musicu.fcg", "https://y.qq.com/", "", payload.toString(), 9000);
+            lg = httpReq("POST", "https://u.y.qq.com/cgi-bin/musicu.fcg", "https://y.qq.com/", "",
+                    payload.toString(), "application/x-www-form-urlencoded", true, 9000);
         } catch (Exception e) {
             return MusicLibrary.err("qr_login_failed", "QQ 音乐登录请求失败：" + e.getMessage());
         }
@@ -405,12 +479,17 @@ public final class MusicAccounts {
         } catch (Exception e) {
             return MusicLibrary.err("qr_login_failed", "QQ 音乐登录响应解析失败，请改用粘贴 Cookie");
         }
-        JSONObject r1 = root.optJSONObject("req_1");
-        int r1code = r1 == null ? -1 : r1.optInt("code", -1);
-        JSONObject data = r1 == null ? null : r1.optJSONObject("data");
-        if (r1code != 0 || data == null) {
-            String msg = r1 == null ? "" : r1.optString("message", "");
-            return MusicLibrary.err("qr_login_failed", "QQ 音乐登录失败（code=" + r1code + (msg.isEmpty() ? "" : "，" + msg) + "），请改用粘贴 Cookie");
+        JSONObject r = root.optJSONObject("req");
+        int globalCode = root.optInt("code", -1);
+        int rcode = r == null ? -1 : r.optInt("code", -1);
+        JSONObject data = r == null ? null : r.optJSONObject("data");
+        if (globalCode != 0 || rcode != 0 || data == null) {
+            String msg = r == null ? "" : r.optString("message", "");
+            return MusicLibrary.err("qr_login_failed", "QQ 音乐登录失败（code=" + (rcode != 0 ? rcode : globalCode)
+                    + (msg.isEmpty() ? "" : "，" + msg) + "），请改用粘贴 Cookie");
+        }
+        if (data.has("loginType") && data.optInt("loginType", 2) != 2) {
+            return MusicLibrary.err("qr_login_failed", "QQ 音乐登录返回的凭证类型异常，请改用粘贴 Cookie");
         }
         String musicid = data.optString("musicid", data.optString("str_musicid", "")).replaceAll("[^0-9]", "");
         String musickey = data.optString("musickey", "");
@@ -427,6 +506,28 @@ public final class MusicAccounts {
         result.put("nickname", nickname);
         result.put("avatarUrl", avatar);
         return result;
+    }
+
+    private static List<String> queryValues(String url, String name) {
+        List<String> out = new ArrayList<String>();
+        if (url == null) return out;
+        int q = url.indexOf('?');
+        if (q < 0) return out;
+        String query = url.substring(q + 1);
+        int hash = query.indexOf('#');
+        if (hash >= 0) query = query.substring(0, hash);
+        if (query.isEmpty()) return out;
+        for (String pair : query.split("&")) {
+            if (pair.isEmpty()) continue;
+            int eq = pair.indexOf('=');
+            try {
+                String k = java.net.URLDecoder.decode(eq >= 0 ? pair.substring(0, eq) : pair, "UTF-8");
+                if (!name.equals(k)) continue;
+                out.add(eq >= 0 ? java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") : "");
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
     }
 
     private static void appendForm(StringBuilder sb, String k, String v) throws Exception {
@@ -822,6 +923,35 @@ public final class MusicAccounts {
             if (idx > 0 && name.equals(nv.substring(0, idx).trim())) return nv.substring(idx + 1).trim();
         }
         return "";
+    }
+
+    /** 只取指定网域上的 Cookie；同名且 Max-Age=0 的清除项会覆盖前面的值。 */
+    private static String cookieValueForDomain(List<String> setCookies, String name, String domain) {
+        if (setCookies == null) return "";
+        String found = "";
+        String want = domain == null ? "" : domain.trim().toLowerCase(Locale.ROOT);
+        for (String h : setCookies) {
+            if (h == null) continue;
+            String[] parts = h.split(";");
+            if (parts.length == 0) continue;
+            String nv = parts[0].trim();
+            int idx = nv.indexOf('=');
+            if (idx <= 0 || !name.equals(nv.substring(0, idx).trim())) continue;
+            String declared = "";
+            boolean cleared = false;
+            for (int i = 1; i < parts.length; i++) {
+                String a = parts[i].trim();
+                if (a.regionMatches(true, 0, "domain=", 0, 7)) {
+                    declared = a.substring(7).trim().toLowerCase(Locale.ROOT);
+                } else if (a.equalsIgnoreCase("max-age=0")) {
+                    cleared = true;
+                }
+            }
+            if (declared.startsWith(".")) declared = declared.substring(1);
+            if (!declared.equals(want)) continue;
+            found = cleared ? "" : nv.substring(idx + 1).trim();
+        }
+        return found;
     }
 
     private static String mergeCookies(String existing, List<String> setCookies) {

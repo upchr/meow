@@ -801,6 +801,13 @@ function pickSite(key: string) {
             刷新首页
           </button>
           <RouterLink
+            to="/music"
+            class="block rounded-md px-3 py-2 text-sm text-ink-2 transition max-sm:py-3 max-sm:text-[15px] hover:bg-card-hover hover:text-ink"
+            @click="showMore = false"
+          >
+            音乐
+          </RouterLink>
+          <RouterLink
             to="/library"
             class="block rounded-md px-3 py-2 text-sm text-ink-2 transition max-sm:py-3 max-sm:text-[15px] hover:bg-card-hover hover:text-ink"
             @click="showMore = false"

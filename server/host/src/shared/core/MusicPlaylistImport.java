@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  */
 public final class MusicPlaylistImport {
 
-    private static final int MAX_TRACKS_PUBLIC = 300;
+    private static final int MAX_TRACKS_PUBLIC = 1000;
     private static final int MAX_TRACKS_USER = 1000;
     private static final Pattern URL_RE = Pattern.compile("https?://[^\\s<>\"']+");
     private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0";

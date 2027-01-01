@@ -34,7 +34,7 @@ function openNow() {
 </script>
 
 <template>
-  <div v-if="show" class="music-mini" :class="{ 'is-on-music': route.name === 'music' }" role="region" aria-label="音乐播放控制">
+  <div v-if="show" class="music-mini" data-tv-dock="bottom" :class="{ 'is-on-music': route.name === 'music' }" role="region" aria-label="音乐播放控制">
     <button type="button" class="mm-main" title="打开正在播放" @click="openNow">
       <span class="mm-cover">
         <img v-if="musicPlayer.current?.coverUrl" :src="musicPlayer.current.coverUrl" alt="" />
@@ -180,11 +180,17 @@ function openNow() {
 /* 焦点框统一交给 tv-nav 的 .meow-tv-focus，避免 outline 与 box-shadow 环叠加 */
 html[data-tv='1'] .music-mini {
   left: 1rem;
-  right: 1rem;
+  /* 2027-01-01：右下角 AI 悬浮球会压住「下一首」，右侧给悬浮球留出空位 */
+  right: 5.6rem;
   bottom: 0.9rem;
   min-height: 3.9rem;
   padding: 0.55rem 0.85rem;
   border-radius: 1.15rem;
+}
+html[data-tv='1'] .mm-sub,
+html[data-tv='1'] .mm-time {
+  /* TV 观看距离更远，次要文字从 ink-3 提到 ink-2 保证可读 */
+  color: var(--color-ink-2);
 }
 html[data-tv='1'] .mm-cover {
   width: 2.9rem;

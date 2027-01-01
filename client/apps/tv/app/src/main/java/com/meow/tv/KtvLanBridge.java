@@ -43,6 +43,7 @@ public final class KtvLanBridge {
     private static volatile Thread acceptThread;
     private static volatile Context appContext;
     private static volatile WifiManager.MulticastLock multicastLock;
+    private static volatile WifiManager.MulticastLock discoveryLock;
     private static volatile Ssdp.Responder ssdpResponder;
 
     private KtvLanBridge() {
@@ -50,6 +51,45 @@ public final class KtvLanBridge {
 
     static void attach(Context ctx) {
         if (ctx != null) appContext = ctx.getApplicationContext();
+    }
+
+    /**
+     * 手机端「连接附近 KTV」走本机宿主 /api/ktv/discover 发 SSDP M-SEARCH；
+     * Android Wi-Fi 默认过滤多播，必须注入一个与 TV 房间桥独立的 MulticastLock，
+     * 在发现期间临时持有，否则普通手机永远搜不到房间。
+     *
+     * <p>必须在网关所在进程（{@link GatewayServer#startInProcess}，隔离模式是
+     * {@code :spider}）调用：静态注入只对本进程有效，放主进程里 /api/ktv/discover 看不到。
+     */
+    static synchronized void installDiscoveryLock(Context ctx) {
+        if (discoveryLock != null || ctx == null) return;
+        try {
+            WifiManager wm = (WifiManager) ctx.getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return;
+            final WifiManager.MulticastLock lock = wm.createMulticastLock("meow-ktv-discover");
+            lock.setReferenceCounted(false);
+            discoveryLock = lock;
+            core.KtvDiscoveryLan.setMulticastLock(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (!lock.isHeld()) lock.acquire();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (lock.isHeld()) lock.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "discovery multicast lock failed", t);
+        }
     }
 
     private static void acquireMulticast() {
