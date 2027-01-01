@@ -2221,12 +2221,15 @@ public final class PanLibrary {
              * medias[].link.url 不限速；取不到媒体链再回退下载直链。
              */
             String u = "";
+            long mediaSize = 0L;
             JSONArray medias = j.optJSONArray("medias");
             if (medias != null) for (int i = 0; i < medias.length(); i++) {
                 JSONObject m = medias.optJSONObject(i);
                 JSONObject lk = m == null ? null : m.optJSONObject("link");
                 if (lk != null && !lk.optString("url", "").isEmpty()) {
                     u = lk.optString("url");
+                    long ms = parseLong(m.optString("file_size", "0"));
+                    if (ms > 0) mediaSize = ms;
                     break;
                 }
             }
@@ -2234,7 +2237,10 @@ public final class PanLibrary {
             if (u.isEmpty()) throw new IOException("迅雷云盘未返回下载地址");
             Link l = new Link();
             l.url = u;
-            l.size = Math.max(0L, file.size);
+            // medias 里可能是清晰度降低后的转码文件（如免会员只拿到 720P），
+            // 它的实际长度小于列表里的原始文件大小；必须用该媒体项的 file_size，
+            // 否则 Content-Length / Range 会按原始大小返回，越过转码文件末尾就 416。
+            l.size = mediaSize > 0 ? mediaSize : Math.max(0L, file.size);
             l.headers.put("User-Agent", "Dalvik/2.1.0 (Linux; U; Android 12; M2004J7AC Build/SP1A.210812.016)");
             return l;
         }

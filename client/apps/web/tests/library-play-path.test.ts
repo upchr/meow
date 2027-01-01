@@ -56,6 +56,21 @@ describe('片库播放：先直连，失败才转码', () => {
     expect(body).not.toContain('needsTranscode')
   })
 
+  it('片库 ISO 不再预判拦截：直连失败后有 ffmpeg 尝试转码，无 ffmpeg 给专用提示', () => {
+    const code = codeOnly(PLAY)
+    expect(code).toContain('function isIsoFile')
+    expect(code).not.toContain('ISO 光盘镜像暂不支持在线播放')
+    const err = code.indexOf('async function onPlayerError')
+    const iso = code.indexOf('isIsoFile(libraryFile.value)', err)
+    expect(iso).toBeGreaterThan(err)
+    const body = code.slice(iso, iso + 4000)
+    expect(body).toContain('ensureTranscodeProbe()')
+    expect(body).toContain('tryLibraryTranscode(lib, file)')
+    expect(body).toContain('PLAY_LIBRARY_ISO_UNSUPPORTED')
+    expect(body).toContain('没有可用的 ffmpeg 转码')
+    expect(code).toContain('ISO 光盘镜像转码失败')
+  })
+
   it('不该再存在"mkv 一律转码"的硬门禁函数', () => {
     const code = codeOnly(LIB)
     expect(code).not.toContain('function needsTranscode')

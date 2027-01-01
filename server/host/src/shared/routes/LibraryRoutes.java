@@ -85,12 +85,23 @@ public final class LibraryRoutes {
      * 但限速是按连接算的：本机实测 4 条 Range 并发合计约 1.1MB/s。片库代理对迅雷大文件
      * 按片并发拉取、按序下发给播放器，把单连接上限抬到能覆盖高码率；小文件仍走原代理。
      */
-    private static final long THUNDER_PARALLEL_MIN_BYTES = 16L * 1024 * 1024;
+    private static final long THUNDER_PARALLEL_MIN_BYTES = 8L * 1024 * 1024;
     private static final int THUNDER_PARALLEL_FIRST_BYTES = 256 * 1024;
     private static final int THUNDER_PARALLEL_CHUNK_BYTES = 1024 * 1024;
-    private static final int THUNDER_PARALLEL_WORKERS = 5;
+    private static final int THUNDER_PARALLEL_WORKERS = 10;
+    /*
+     * OkHttp 默认 Dispatcher 只有 maxRequestsPerHost=5 —— 迅雷并发代理即使开 10 个
+     * 线程，同一 CDN host 的第 6 条 Range 也会被 OkHttp 排队，吞吐仍卡在 5 条连接。
+     * 片库流单独用一个放宽到 16 条/主机的 Dispatcher，才能把限速按连接叠加起来。
+     */
+    private static final okhttp3.Dispatcher LIBRARY_STREAM_DISPATCHER = new okhttp3.Dispatcher();
+    static {
+        LIBRARY_STREAM_DISPATCHER.setMaxRequests(64);
+        LIBRARY_STREAM_DISPATCHER.setMaxRequestsPerHost(16);
+    }
     private static final okhttp3.OkHttpClient LIBRARY_STREAM_CLIENT =
             LIBRARY_CLIENT.newBuilder()
+                    .dispatcher(LIBRARY_STREAM_DISPATCHER)
                     .protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
                     .readTimeout(STREAM_READ_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
                     .build();

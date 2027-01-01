@@ -404,7 +404,7 @@ export interface ParsedName {
  * `strm`（#6）：一行一个 http(s) 直链的文本，Emby/Jellyfin/Kodi 同款；
  * 后端 `action=strm` 读出地址后按在线播放处理。
  */
-const VIDEO_EXT = /\.(mp4|mkv|avi|ts|m2ts|mov|wmv|flv|webm|rmvb|iso|strm)$/i
+const VIDEO_EXT = /\.(mp4|m4v|mkv|avi|ts|m2ts|mts|mov|wmv|flv|webm|rmvb|rm|mpg|mpeg|vob|3gp|iso|strm)$/i
 
 export function isVideoFile(name: string): boolean {
   return VIDEO_EXT.test(name)

@@ -35,7 +35,15 @@ describe('播放引擎选择', () => {
       'https://cdn.example/v/a.mp4',
       'https://cdn.example/v/a.mkv?token=2',
       'https://cdn.example/v/a.flv',
+      'https://cdn.example/v/a.iso',
+      'https://cdn.example/v/a.rmvb',
+      'https://cdn.example/v/a.m2ts',
+      'https://cdn.example/v/a.mts',
+      'https://cdn.example/v/a.mpg',
       'http://127.0.0.1:9979/api/proxy/stream?url=https%3A%2F%2Fcdn%2Fa.mp4',
+      'http://127.0.0.1:9979/api/library/stream?lib=pan&path=a%2Fmovie.iso',
+      'http://127.0.0.1:9979/api/library/stream?lib=pan&path=a%2Fmovie.rmvb',
+      'http://127.0.0.1:9979/api/library/stream?lib=pan&path=a%2Fmovie.m2ts',
     ]) {
       expect(looksLikeHls(u, false), u).toBe(false)
     }

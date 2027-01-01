@@ -198,13 +198,14 @@ describe('F5 容器预判（不能播的内核直接转码，不白等 watchdog�
   })
 
   it('容器清单覆盖 mkv/avi/webm 等', () => {
-    expect(src).toContain('mkv|avi|webm|flv|rmvb|rm|wmv|m2ts|ts|vob')
+    expect(src).toContain('mkv|avi|webm|flv|rmvb|rm|wmv|m2ts|mts|ts|vob|mpg|mpeg')
   })
 
   it('预判失败/异常能让错误页显示出来（loading 必须收尾）', () => {
     const i = src.indexOf('async function tryLibraryTranscode')
-    // 2400：函数里还要算编码信息与提示文案（2026-11-23），窗口给足但仍只覆盖这一个函数
-    const body = src.slice(i, i + 5600)
+    // 7000：函数里还要算编码信息、ISO 专用失败提示与文案（2027-01-01），
+    // 窗口给足但仍只覆盖这一个函数。
+    const body = src.slice(i, i + 7000)
     expect((body.match(/loading\.value = false/g) || []).length).toBeGreaterThanOrEqual(2)
   })
 })

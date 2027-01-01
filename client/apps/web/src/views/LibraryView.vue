@@ -864,7 +864,7 @@ async function probeDir(
 }
 
 function isVideoName(name: string): boolean {
-  return /\.(mp4|mkv|avi|ts|m2ts|mov|wmv|flv|webm|rmvb|iso)$/i.test(name)
+  return /\.(mp4|m4v|mkv|avi|ts|m2ts|mts|mov|wmv|flv|webm|rmvb|rm|mpg|mpeg|vob|3gp|iso)$/i.test(name)
 }
 
 /** 目录封面的 key（带库 id：两个库都有 `电影/教父` 时不能互相覆盖） */

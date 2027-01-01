@@ -13,7 +13,7 @@
 import { isAndroid } from '@/compat/ua'
 
 /** 明确是"单个媒体文件"的扩展名（不是播放清单） */
-const DIRECT_MEDIA_EXT = /\.(mp4|mkv|flv|ts|m4s|mov|webm|avi|wmv|mp3|m4a|aac)(\?|#|$)/i
+const DIRECT_MEDIA_EXT = /\.(mp4|m4v|mkv|flv|ts|m4s|m2ts|mts|mov|webm|avi|wmv|rmvb|rm|iso|mpg|mpeg|vob|3gp|mp3|m4a|aac)(\?|#|$)/i
 
 /** 地址里已经写明是 HLS 清单 */
 const HLS_HINT = /\.m3u8|mpegurl|[?&]type=m3u8(?:&|$)/i

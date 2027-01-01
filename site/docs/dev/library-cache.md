@@ -254,16 +254,34 @@ WebDAV 靠"只接受相对路径"防穿越；本地目录天生是绝对路径�
   越界回 416，`LibraryRoutes.java:386-418`）；SMB 用 `File.read(buffer, offset)` 随机读
   （`LibraryRoutes.java:470-515`）。
 - **迅雷大文件并发代理**：迅雷媒体直链按单连接限速（免费账号实测约 0.28–0.30MB/s），
-  `sendPanLibraryFile()` 对 `provider=thunder` 且 `Link.size ≥ 16MB` 的文件改走
-  `pipeThunderParallel()`：首片 256KB、后续 1MB，最多 5 路 HTTP/1.1 Range 并发拉取，
+  `sendPanLibraryFile()` 对 `provider=thunder` 且 `Link.size ≥ 8MB` 的文件改走
+  `pipeThunderParallel()`：首片 256KB、后续 1MB，最多 10 路 HTTP/1.1 Range 并发拉取
+  （`LIBRARY_STREAM_CLIENT` 使用独立 `Dispatcher`，`maxRequests=64`、
+  `maxRequestsPerHost=16`，避免 OkHttp 默认单 Host 5 并发成为瓶颈），
   再按 `bytes=a-b` 顺序写给播放器；首片 401/403/404/410 时丢弃缓存链接换链重试，
   5xx/429 分片最多重试 4 次（指数退避），客户端拖动/关页时取消全部上游 `Call` 和线程池。
-  普通代理保留给 <16MB 文件与其他网盘。
+  普通代理保留给 <8MB 文件与其他网盘。
+  - 免会员账号的 `medias[]` 可能只返回转码后的 720P/480P 媒体链（`need_more_quota=true`
+    的原始 1080P 项 `link` 为空），其实际长度小于列表里的原文件大小；`PanLibrary` 取媒体直链时
+    必须同时用该媒体项的 `file_size` 作为 `Link.size`，否则流响应会按原文件大小返回
+    `Content-Length`/`Content-Range`，越过转码文件末尾后上游返回 416、播放卡住。
+  - 真实账号实测：`rbd00960.mp4` 的 720P 媒体链为 1,250,127,244 字节，单连接约 0.3MB/s；
+    10 路并发取 15–16MB Range 约 2.2–2.3MB/s，中段 seek 与末尾 244 字节 tail 均返回正确 206。
+- **片库单文件不能误判成 HLS**：`looksLikeHls()` 用扩展名区分单文件与清单，`mediaKind.ts`
+  的 `DIRECT_MEDIA_EXT` 必须覆盖片库识别的 `iso/rmvb/m2ts/mpg/mpeg` 等后缀；否则
+  `/api/library/stream?...path=xx.iso` 在 PC 端会先走 hls.js 等分片并报 `PLAY_HLS_NO_FRAGMENT`。
+  `.iso` 不再在 `load()` 里提前硬拦截：先直连尝试（兼容网盘把 MP4 改名 `.iso`）；TV 壳解码失败时
+  给「可先试原生播放」提示且不自动恢复；非 TV 端解码失败后，有 ffmpeg 则调用
+  `tryLibraryTranscode()`，无 ffmpeg 或转码失败则给 `PLAY_LIBRARY_ISO_UNSUPPORTED` 的
+  「请先转成 MP4/MKV」专用提示；iOS 端内 VLCKit 分支仍在最前放行。
 - **WebDAV 分支在拼 URL 前必须挡 `..`**：OkHttp 的 `HttpUrl` 会做 dot-segment 归一化，
   `path=../../secret.mp4` 会被拼成库根之外的地址（`LibraryRoutes.java:248-264`，
   安全审计 H13 的实测结论）。本地/SMB 各自有前缀校验，Alist 由 `alistFullPath()` 显式拒绝 `..` 段。
 - 本地/SMB 的流都带 `Accept-Ranges: bytes`；`Content-Type` 按扩展名映射，
-  mkv 是 `video/x-matroska`、ts 是 `video/mp2t`（`Library.java:351-364`）。
+  mkv 是 `video/x-matroska`、ts/m2ts/mts 是 `video/mp2t`、rmvb/rm 是
+  `application/vnd.rn-realmedia-vbr`、wmv 是 `video/x-ms-wmv`、mpg/mpeg/vob 是
+  `video/mpeg`、3gp 是 `video/3gpp`；`.iso` 按 `video/mp4` 返回，给把 MP4 改名 `.iso`
+  的文件一次浏览器嗅探/直连机会（真 ISO 会快速失败再转码或给专用提示）。
 - **`.strm`（#6）**：文件内容是一行 http(s) 直链，不是媒体字节。`action=strm`
   读出首个地址；前端把它当**在线播放**（`playableSrc` 包 `/api/proxy/stream`，
   转码走 `tryTranscode` 而非片库 `tryLibraryTranscode`，`fetchProbeRoute` 跳过 ——

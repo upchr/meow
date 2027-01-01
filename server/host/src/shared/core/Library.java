@@ -708,11 +708,21 @@ public final class Library {
         String n = name.toLowerCase();
         if (n.endsWith(".mkv")) return "video/x-matroska";
         if (n.endsWith(".mp4") || n.endsWith(".m4v")) return "video/mp4";
-        if (n.endsWith(".ts")) return "video/mp2t";
+        if (n.endsWith(".ts") || n.endsWith(".m2ts") || n.endsWith(".mts")) return "video/mp2t";
         if (n.endsWith(".avi")) return "video/x-msvideo";
         if (n.endsWith(".mov")) return "video/quicktime";
         if (n.endsWith(".flv")) return "video/x-flv";
         if (n.endsWith(".webm")) return "video/webm";
+        if (n.endsWith(".rmvb") || n.endsWith(".rm")) return "application/vnd.rn-realmedia-vbr";
+        if (n.endsWith(".wmv")) return "video/x-ms-wmv";
+        if (n.endsWith(".mpg") || n.endsWith(".mpeg") || n.endsWith(".vob")) return "video/mpeg";
+        if (n.endsWith(".3gp")) return "video/3gpp";
+        /*
+         * 有些网盘会把 MP4/TS 改名成 .iso。按 video/mp4 下发，
+         * 让浏览器按字节嗅探：真是 MP4 就能直接播；真 ISO 会快速解码失败，
+         * 前端再走 ffmpeg 转码或 ISO 专用提示，不会卡在 HLS 分片超时。
+         */
+        if (n.endsWith(".iso")) return "video/mp4";
         if (n.endsWith(".srt")) return "application/x-subrip";
         if (n.endsWith(".ass") || n.endsWith(".ssa")) return "text/x-ssa";
         if (n.endsWith(".nfo")) return "text/plain";

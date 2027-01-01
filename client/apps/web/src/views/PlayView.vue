@@ -1445,6 +1445,12 @@ async function load() {
       return
     }
     /*
+     * ISO 光盘镜像以前被 looksLikeHls 误判成 HLS 清单，最终报 PLAY_HLS_NO_FRAGMENT。
+     * 现在 mediaKind 把它认成单文件直连，先给 <video>/端内核一次机会（有些网盘
+     * 把 MP4 改名成 .iso，直连反而能直接播）；真解码失败时再走 onPlayerError
+     * 的转码/原生兜底，有 ffmpeg 就试，没有则给 ISO 专用提示。
+     */
+    /*
      * F5（2026-11-17）：不吃 MKV/AVI 等容器的内核（Safari 全平台、桌面
      * Chrome/Edge）直连必然失败，却要先白等播放器 25 秒 watchdog 才进转码兜底。
      * 带 lib+file 坐标的片库播放直接走转码；不带（外部拼的直链）只能试直连。
@@ -4436,7 +4442,13 @@ function cantPlayContainerDirectly(): boolean {
  */
 function unsupportedContainer(url: string): boolean {
   const p = (url.split('?')[0].split('#')[0] || '').toLowerCase()
-  return /\.(?:mkv|avi|webm|flv|rmvb|rm|wmv|m2ts|ts|vob)$/.test(p)
+  return /\.(?:mkv|avi|webm|flv|rmvb|rm|wmv|m2ts|mts|ts|vob|mpg|mpeg)$/.test(p)
+}
+
+/** 片库里的 ISO 光盘镜像（扩展名判定，忽略 URL query/锚点）。 */
+function isIsoFile(path: string): boolean {
+  const p = (path || '').split('?')[0].split('#')[0].toLowerCase()
+  return p.endsWith('.iso')
 }
 
 /**
@@ -4537,9 +4549,18 @@ async function tryLibraryTranscode(lib: string, file: string, copy = false, repa
       busyRetrying.value = false
       clearTimeout(busyTimer)
       // 按后端 code 说人话（slow_4k / no_ffmpeg / source_timeout…）
-      const tf = transcodeFailure(r)
+      let tf = transcodeFailure(r)
+      if (isIsoFile(file)) {
+        tf = {
+          ...tf,
+          code: 'PLAY_LIBRARY_ISO_UNSUPPORTED',
+          retryable: false,
+          userMessage: 'ISO 光盘镜像转码失败（常见 DVD/Blu-ray 镜像需先转成 MP4/MKV 再播放）',
+          detail: tf.detail || tf.userMessage,
+        }
+      }
       finalizePlayFailure(
-        playError.value ? { ...tf, userMessage: playError.value } : tf,
+        playError.value && !isIsoFile(file) ? { ...tf, userMessage: playError.value } : tf,
         { source: 'play', hop: tf.userMessage },
       )
       // 收掉整页加载遮罩：否则 error 分支会被「loading && !src」遮住，
@@ -5357,11 +5378,51 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
     // 只在进度条上方提示，并把刷新/重新播放/原生三个出口直接放到提示条上
     // （控制栏 5 秒后会自动隐藏，不能只靠文字让用户去底栏找图标）。
     player.value?.softenError?.()
-    showSilentHint('网页解码失败：可「刷新」续播或「重新播放」从头；仍不行再切原生播放', true, false, {
+    const iso = isLibraryPlay.value && isIsoFile(libraryFile.value)
+    showSilentHint(
+      iso
+        ? 'ISO 光盘镜像网页播放器通常无法直接解码：可先试「原生播放」；仍不行请先转成 MP4/MKV'
+        : '网页解码失败：可「刷新」续播或「重新播放」从头；仍不行再切原生播放',
+      true, false, {
       rememberNative: false,
       dismissOnPlay: true,
-      withPlaybackRecovery: true,
+      withPlaybackRecovery: !iso,
     })
+    return
+  }
+
+  /*
+   * 片库 ISO：先直连（兼容把 MP4 改名 .iso 的网盘文件）；直连解码失败后，
+   * 有 ffmpeg 的端再试后端转码，没有 ffmpeg 的端给 ISO 专用提示而不是
+   * 泛泛的“本机播不了”。
+   */
+  if (
+    !transcodeTried &&
+    isLibraryPlay.value &&
+    shouldTranscode(kind) &&
+    isIsoFile(libraryFile.value)
+  ) {
+    transcodeTried = true
+    const lib = libraryLib.value
+    const file = libraryFile.value
+    if (lib && file && (await ensureTranscodeProbe())) {
+      void tryLibraryTranscode(lib, file)
+      return
+    }
+    finalizePlayFailure(
+      createPlayFailure({
+        code: 'PLAY_LIBRARY_ISO_UNSUPPORTED',
+        kind,
+        stage: 'resolve',
+        source: 'config',
+        retryable: false,
+        userMessage: 'ISO 光盘镜像当前端无法直接播放，且没有可用的 ffmpeg 转码；请先转成 MP4/MKV 再播放',
+        detail: msg || libraryFile.value,
+        line: failureObj.line,
+        traceId,
+      }),
+      { source: 'play' },
+    )
     return
   }
 

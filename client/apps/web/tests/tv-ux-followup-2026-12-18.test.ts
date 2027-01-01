@@ -55,7 +55,7 @@ describe('TV media 失败只提示不自动切原生', () => {
     expect(seg).toContain('重新播放')
     expect(seg).toContain('dismissOnPlay: true')
     expect(seg).toContain('rememberNative: false')
-    expect(seg).toContain('withPlaybackRecovery: true')
+    expect(seg).toContain('withPlaybackRecovery: !iso')
   })
 
   it('提示条直接提供「刷新」「重新播放」「用原生播放」，不依赖自动隐藏的控制栏', () => {
@@ -66,7 +66,7 @@ describe('TV media 失败只提示不自动切原生', () => {
     expect(PLAY).toContain('refreshFromHint')
     expect(PLAY).toContain('replayFromHint')
     expect(PLAY).toContain('player.value?.softenError?.()')
-    expect(PLAY).toContain('withPlaybackRecovery: true')
+    expect(PLAY).toContain('withPlaybackRecovery: !iso')
     expect(PLAY).toContain('player.value?.refresh?.()')
     expect(PLAY).toContain('player.value?.restart?.()')
     const j = PLAY.indexOf('function useNativeFromHint')

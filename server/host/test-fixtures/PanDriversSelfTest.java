@@ -131,9 +131,13 @@ public final class PanDriversSelfTest {
         check(provider + " link url", expectedUrl(provider).equals(link.url));
         checkHeaders(provider, link);
         if ("thunder".equals(provider)) {
+            // 免会员拿到的可能是转码后的 720P 媒体链，长度小于原文件；
+            // 流代理的 Range/Content-Length 必须以媒体项的 file_size 为准。
+            check("thunder media size uses file_size", link.size == 1000L);
             PanLibrary.Link fallback = PanLibrary.link(lib, "OnlyDownload.mp4");
             check("thunder media fallback",
                     "http://cdn/thunder-download.mp4".equals(fallback.url));
+            check("thunder download fallback uses file size", fallback.size == 2345L);
         }
     }
 
@@ -570,7 +574,7 @@ public final class PanDriversSelfTest {
             sendJson(ex, 200, new JSONObject().put("files", files).put("next_page_token", "").toString());
         } else if (rest.equals("/drive/v1/files/f1")) {
             sendJson(ex, 200, "{\"web_content_link\":\"http://cdn/thunder-download.mp4\","
-                    + "\"medias\":[{\"link\":{\"url\":\"http://cdn/thunder-media.mp4\"}}]}");
+                    + "\"medias\":[{\"file_size\":1000,\"link\":{\"url\":\"http://cdn/thunder-media.mp4\"}}]}");
         } else if (rest.equals("/drive/v1/files/f2")) {
             sendJson(ex, 200, "{\"web_content_link\":\"http://cdn/thunder-download.mp4\"}");
         } else {
