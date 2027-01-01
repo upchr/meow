@@ -68,6 +68,15 @@ adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
 
 装错架构的模块会装不上，或装上后加载失败。
 
+### 手动下载 / 安装器拉不起时
+
+- 设置 →「运行时」的 Node / Python 分区里，检查到新版本后会显示「手动下载 APK」链接，指向对应当前
+  ABI 的 GitHub Release 资产；也可到 [Releases](https://github.com/upchr/meow/releases/latest) 按上表资产名下载。
+- 下载的是 APK，不需要与主应用同签名；传到电视（U 盘 / 局域网传文件）后用系统文件管理器或安装器打开安装。
+- 如果应用内点「下载并安装」后提示「拉起安装器失败」或「没有可用的安装器」，设置页会直接把原生原因显示出来；
+  常见原因是系统砍掉了安装器 Activity 或禁止未知来源安装，可在系统设置里允许后重试，或走上面的手动安装。
+- 模块 APK 的 `min_sdk` 当前为 26（Android 8.0）；低于该版本的设备系统本身会拒装。
+
 ## 清单字段
 
 模块条目在 `packages.json` 里，与插件同构：

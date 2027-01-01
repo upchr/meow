@@ -2462,7 +2462,14 @@ const egressDeadCount = computed(() => {
 
 const egressHint = computed(() => {
   if (egressBlockedPorts.value.length) {
-    return `端口 ${egressBlockedPorts.value.join('、')} 连接超时且同端口没有可达目标：` +
+    const ports = egressBlockedPorts.value.join('、')
+    // TV 本地网关的"出站"是电视自己的网络，没有"部署机防火墙"可改
+    if (tvMode && localGw.value) {
+      return `端口 ${ports} 连接超时且同端口没有可达目标：` +
+        `电视当前网络到这些源站的 TCP 端口不通（常见于路由器/宽带限制该端口，或源站仅支持 IPv6）。` +
+        `请换用 HTTPS 源/线路，或给电视网络配置代理后重试；若连接的是外部后端，请在后端机防火墙放行`
+    }
+    return `端口 ${ports} 连接超时且同端口没有可达目标：` +
       `若部署机（如飞牛）限制了出站，请在「防火墙 → 出站规则」放行这些 TCP 端口后重试`
   }
   if (egressDeadCount.value) {
@@ -6026,6 +6033,7 @@ if (tvMode) refreshLocalExec()
 // 安装还要交给系统安装器，下载完用户可能想先干别的。
 const modState = ref<Record<string, any>>({})
 const modMsg = ref('')
+const modManualUrl = computed(() => moduleLatest.value?.url || '')
 const modBusy = ref(false)
 
 // ---------------------------------------------------------------- Python 模块（TV）
@@ -6035,6 +6043,7 @@ const modBusy = ref(false)
 // 逐个试（Python 模块在国内也走同一份 GitHub 加速，失败会明确报错）。
 const pyModState = ref<Record<string, any>>({})
 const pyModMsg = ref('')
+const pyManualUrl = computed(() => pythonLatest.value?.url || '')
 const pyModBusy = ref(false)
 
 function refreshPyModule() {
@@ -6140,7 +6149,13 @@ async function pyModInstall() {
         // 只改一句提示不会弹安装框（投影仪实测：停在「请在系统弹窗确认安装」）。
         pyModMsg.value = '下载完成，拉起安装器…'
         logEvent('info', 'installer', 'Python 运行时下载校验完成，调起系统安装器')
-        b.appUpdateInstall()
+        const installRes = String(b.appUpdateInstall() ?? '')
+        if (installRes && installRes !== 'ok') {
+          pyModMsg.value = '拉起安装器失败：' + installRes
+          logEvent('error', 'installer', `Python 运行时拉起安装器失败：${installRes}`)
+        } else {
+          pyModMsg.value = '已拉起安装器，请在系统弹窗确认安装'
+        }
         return
       }
       if (st.state === 'failed' || st.state === 'cancelled') {
@@ -6446,7 +6461,13 @@ async function modInstall() {
       if (st.state === 'ready') {
         modMsg.value = '下载完成，拉起安装器…'
         logEvent('info', 'installer', 'Node 运行时下载校验完成，调起系统安装器')
-        b.appUpdateInstall()
+        const installRes = String(b.appUpdateInstall() ?? '')
+        if (installRes && installRes !== 'ok') {
+          modMsg.value = '拉起安装器失败：' + installRes
+          logEvent('error', 'installer', `Node 运行时拉起安装器失败：${installRes}`)
+        } else {
+          modMsg.value = '已拉起安装器，请在系统弹窗确认安装'
+        }
         settled = true
         break
       }
@@ -10081,6 +10102,15 @@ onBeforeUnmount(() => {
           卸载
         </button>
         <span v-if="modMsg" class="text-[11px] text-accent">{{ modMsg }}</span>
+        <a
+          v-if="modManualUrl"
+          :href="modManualUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-[11px] text-accent underline"
+        >
+          手动下载 APK
+        </a>
       </div>
       <p class="mt-2 text-[11px] leading-relaxed text-ink-3">
         关闭后弹幕改用内置聚合站，<code>.js</code> 源回落到 QuickJS（复杂源会提示装 Node）；播放不受影响。
@@ -10132,6 +10162,15 @@ onBeforeUnmount(() => {
             卸载
           </button>
           <span v-if="pyModMsg" class="text-[11px] text-accent">{{ pyModMsg }}</span>
+          <a
+            v-if="pyManualUrl"
+            :href="pyManualUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-[11px] text-accent underline"
+          >
+            手动下载 APK
+          </a>
         </div>
       </div>
 
