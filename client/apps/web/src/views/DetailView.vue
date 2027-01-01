@@ -2,15 +2,20 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  apiBase,
   cancelSearch,
   fetchDetail,
   fetchDoubanCredits,
+  fetchParse,
   fetchPlay,
   fetchSearchSnapshot,
   parsePlayLines,
   prefetchDanmaku,
   readDmSeriesPrefSource,
+  proxyDanmaku,
+  proxyDanmakuByUrl,
   proxyImage,
+  proxyStream,
   removeStateFavorite,
   startSearch,
 } from '@/api'
@@ -38,7 +43,7 @@ import {
   type BiliFavFolder,
   type BiliReply,
 } from '@/api/bili'
-import type { Candidate, SearchGroup, VodItem } from '@/api/types'
+import type { Candidate, PlayResult, SearchGroup, VodItem } from '@/api/types'
 import { isFavorite, toggleFavorite } from '@/stores/favorites'
 import { isPrivate as isPrivateEntry, privacyPinSet, togglePrivate } from '@/stores/privacy'
 import {
@@ -47,18 +52,19 @@ import {
   sessionNewEpisodes,
   type NewEpisodesRange,
 } from '@/stores/favUpdates'
-import { episodeNumber, findHistoryByTitle, getProgress, listHistory, pushHistory } from '@/stores/history'
+import { episodeNumber, findHistoryByTitle, getProgress, listHistory, pushHistory, saveProgress } from '@/stores/history'
 import { getLinePref } from '@/stores/linePref'
 import { useAppStore } from '@/stores/app'
 import { getPrefs } from '@/stores/prefs'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import BiliAiSummaryPanel from '@/components/bili/BiliAiSummaryPanel.vue'
+import VideoPlayer from '@/components/player/VideoPlayer.vue'
 import { cleanIntro, cleanLine, pickVodName } from '@/utils/introText'
 import { haptic } from '@/utils/haptic'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
 import { currentSeasonNo, hasMultipleSeasons, sortedSeasons } from '@/utils/seriesQueue'
-import { isFnosAppWebView } from '@/compat/shell'
+import { isFnosAppWebView, isTvEnv } from '@/compat/shell'
 import { showToast } from '@/stores/toast'
 import { normalizeSourceError, showSourceErrorToast } from '@/utils/sourceError'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
@@ -105,6 +111,40 @@ const loading = ref(true)
 const error = ref('')
 /** 拿不到详情时，用入口带来的片名转去搜索页（见 load()） */
 const fallbackTitle = ref('')
+
+/*
+ * TV 详情页内嵌播放（原型分支 feat/tv-detail-inline-m0cw）。
+ *
+ * 竖屏：详情顶部全宽 16:9 播放；横屏：左上角 16:9 小窗，右侧继续放
+ * 播放源/选集，左栏信息顺延到小窗下方。播放器仍复用完整 VideoPlayer，
+ * 所以弹幕、控件、HLS/解码链路与沉浸式播放页同一套。
+ */
+type InlineEpisode = { name: string; url: string }
+const inlineActive = ref(false)
+/** 小窗展开到全屏：只改同一播放器容器样式，不卸载 VideoPlayer、不重新取流 */
+const inlineExpanded = ref(false)
+const inlineLoading = ref(false)
+const inlineError = ref('')
+const inlineSrc = ref('')
+const inlineDanmakuUrl = ref('')
+const inlinePlay = ref<PlayResult | null>(null)
+const inlineMuted = ref(false)
+const inlineLineIndex = ref(0)
+const inlineEpIndex = ref(-1)
+const inlinePlayerEl = ref<InstanceType<typeof VideoPlayer> | null>(null)
+/** 单次内嵌取址的代数：切集/关闭后晚到的响应直接丢弃 */
+let inlineEpoch = 0
+/** 当前内嵌集是否已经做过一次续播 seek（切集/关掉时重置） */
+let inlineResumedKey = ''
+/** 触发 lastWatched 重新计算（进度写 localStorage 不是响应式的） */
+const historyRev = ref(0)
+const inlineLine = computed(() => lines.value[inlineLineIndex.value] || lines.value[activeLine.value] || null)
+const inlineEpisodes = computed(() => inlineLine.value?.episodes || [])
+const inlineEp = computed<InlineEpisode | null>(() => inlineEpisodes.value[inlineEpIndex.value] || null)
+const inlineTitle = computed(() => {
+  const n = item.value?.vod_name || ''
+  return inlineEp.value ? `${n} · ${inlineEp.value.name}` : n
+})
 
 // 氛围色：海报平均色 → 顶部径向渐变（采样/缓存/降级都在组合式里，
 // 片库影片层共用同一套 —— 见 composables/useAmbient.ts）
@@ -168,6 +208,8 @@ const isBiliSite = computed(() => {
   const api = String(s?.api || '')
   return api.startsWith('bili:') || api === 'builtin:bili'
 })
+/** 内嵌播放先只在 TV 外观下启用；B 站 UGC 有独立播放/弹幕链路，继续走完整播放页 */
+const inlineEnabled = computed(() => isTvEnv() && !isBiliSite.value)
 const commentsRef = ref<BiliReply[]>([])
 const commentsTotal = ref(0)
 const commentsPage = ref(0)
@@ -1553,8 +1595,303 @@ function maybePrefetchFirstDanmaku(name: string) {
   }, 1500)
 }
 
-function play(ep: { name: string; url: string }) {
-  const line = lines.value[activeLine.value]
+/** 需要解析器的地址（parse=1 或非 http 的播放页地址） */
+function inlineNeedsParse(pr: PlayResult): boolean {
+  if (pr.parse === 1) return true
+  const raw = typeof pr.url === 'string' ? pr.url : ''
+  if (raw.startsWith('/api/')) return false
+  return !!raw && !/^https?:/i.test(raw)
+}
+
+/** 把 play 返回的地址变成 VideoPlayer 能直接吃的地址（与 PlayView.playableSrc 同一套口径） */
+function inlinePlayableSrc(pr: PlayResult): string {
+  const raw =
+    typeof pr.url === 'string'
+      ? pr.url
+      : Array.isArray(pr.url)
+        ? pr.url.find((x) => /^https?:/i.test(x)) || pr.url[0] || ''
+        : ''
+  if (!raw) return ''
+  if (raw.startsWith('/api/')) return `${apiBase().replace(/\/+$/, '')}${raw}`
+  const apiRoot = apiBase().replace(/\/+$/, '')
+  if (apiRoot && raw.startsWith(apiRoot + '/api/')) return raw
+  if (!/^https?:/i.test(raw)) return ''
+  return proxyStream(raw, pr.header, { site })
+}
+
+function buildInlineDanmakuUrl(pr: PlayResult, epName: string): string {
+  const v = item.value
+  const name = v?.vod_name || ''
+  const year = v?.vod_year || ''
+  const directDm = resolveDirectDanmakuTarget(pr, window.location.href)
+  if (directDm) {
+    return proxyDanmakuByUrl(directDm.url, {
+      via: 'spider',
+      header: directDm.header,
+      fallback: name ? { name, episode: epName, year } : undefined,
+    })
+  }
+  if (!name) return ''
+  return proxyDanmaku(name, epName, { year })
+}
+
+function recordInlineHistory() {
+  const v = item.value
+  if (!v) return
+  pushHistory(
+    {
+      site,
+      siteName: siteNameOf(site),
+      vod_id: v.vod_id || id,
+      vod_name: v.vod_name || '',
+      vod_pic: v.vod_pic || '',
+      vod_remarks: v.vod_remarks || '',
+      at: Date.now(),
+    },
+    { notify: false },
+  )
+}
+
+function flushInlineProgress(notify = false) {
+  if (!inlineActive.value) return
+  const v = item.value
+  const ep = inlineEp.value
+  if (!v || !ep) return
+  const pos = Number(inlinePlayerEl.value?.getTime?.() || 0)
+  const dur = Number(inlinePlayerEl.value?.getDuration?.() || 0)
+  if (!Number.isFinite(pos) || pos < 1) return
+  recordInlineHistory()
+  saveProgress(
+    { site, vod_id: v.vod_id || id },
+    {
+      pos,
+      dur: Number.isFinite(dur) ? dur : 0,
+      flag: inlineLine.value?.name || '',
+      ep: ep.name,
+      epUrl: ep.url,
+    },
+    { notify },
+  )
+  historyRev.value++
+}
+
+/** 是否允许这一轮内嵌播放恢复到历史进度（从第 1 集看时显式关掉） */
+let inlineResumeAllowed = true
+
+async function startInline(ep: InlineEpisode, lineIdx = activeLine.value, opts: { noResume?: boolean } = {}) {
+  const line = lines.value[lineIdx]
+  if (!line) return
+  const idx = line.episodes.findIndex((e) => e.url === ep.url && e.name === ep.name)
+  const targetEp = idx >= 0 ? line.episodes[idx] : ep
+  // 切集/换线前先把上一集进度落盘，避免 5 秒心跳间隔内的进度丢失
+  if (inlineActive.value) flushInlineProgress(true)
+  const myEpoch = ++inlineEpoch
+  inlineActive.value = true
+  inlineLoading.value = true
+  inlineResumeAllowed = !opts.noResume
+  inlineError.value = ''
+  inlineLineIndex.value = lineIdx
+  inlineEpIndex.value = idx >= 0 ? idx : 0
+  inlineSrc.value = ''
+  inlineDanmakuUrl.value = ''
+  inlinePlay.value = null
+  inlineMuted.value = false
+  inlineResumedKey = ''
+  recordInlineHistory()
+  try {
+    let pr = await fetchPlay(site, line.name, targetEp.url)
+    if (myEpoch !== inlineEpoch) return
+    if (inlineNeedsParse(pr)) {
+      const rawUrl = typeof pr.url === 'string' ? pr.url : ''
+      if (!rawUrl) throw new Error(pr.msg || '该线路未返回播放地址')
+      const parsed = await fetchParse(rawUrl, line.name, '', site)
+      if (myEpoch !== inlineEpoch) return
+      if (!parsed.ok || !parsed.url) {
+        throw new Error(parsed.msg || '该线路需要解析，但没有可用解析器')
+      }
+      pr = { ...pr, parse: 0, url: parsed.url, header: parsed.header || pr.header }
+    }
+    const src = inlinePlayableSrc(pr)
+    if (!src) throw new Error(pr.msg || '未获取到可播放地址')
+    inlinePlay.value = pr
+    inlineDanmakuUrl.value = buildInlineDanmakuUrl(pr, targetEp.name)
+    inlineSrc.value = src
+    inlineLoading.value = false
+  } catch (e: any) {
+    if (myEpoch !== inlineEpoch) return
+    inlineLoading.value = false
+    inlineSrc.value = ''
+    inlineError.value = showSourceErrorToast(e, { fallback: '内嵌播放加载失败，请稍后重试' })
+  }
+}
+
+function stopInline() {
+  inlineEpoch++
+  try {
+    inlinePlayerEl.value?.pauseSilent?.()
+  } catch {
+    /* 播放器已卸载 */
+  }
+  inlineActive.value = false
+  inlineExpanded.value = false
+  inlineLoading.value = false
+  inlineError.value = ''
+  inlineSrc.value = ''
+  inlineDanmakuUrl.value = ''
+  inlinePlay.value = null
+  inlineMuted.value = false
+  inlineEpIndex.value = -1
+  inlineResumedKey = ''
+}
+
+function closeInline() {
+  flushInlineProgress(true)
+  stopInline()
+}
+
+function onInlineLoaded(ev?: { duration?: number }) {
+  const v = item.value
+  const ep = inlineEp.value
+  if (!v || !ep) return
+  const key = `${inlineLineIndex.value}|${ep.url}|${ep.name}`
+  if (inlineResumedKey === key) return
+  inlineResumedKey = key
+  if (!inlineResumeAllowed) return
+  const it = getProgress({ site, vod_id: v.vod_id || id }, ep.url, ep.name)
+  if (!it || it.pos <= 5) return
+  const realDur = Number(ev?.duration) > 0 ? Number(ev?.duration) : 0
+  if ((it.dur > 0 && it.pos > it.dur - 10) || (realDur > 0 && it.pos > realDur - 10)) return
+  nextTick(() => {
+    try {
+      inlinePlayerEl.value?.seekTo(it.pos)
+      showToast(`已从 ${clock(it.pos)} 继续播放`, { duration: 2000 })
+    } catch {
+      /* seek 失败不影响播放 */
+    }
+  })
+}
+
+function onInlineProgress(p: { pos: number; dur: number; final: boolean; watched?: number }) {
+  const v = item.value
+  const ep = inlineEp.value
+  if (!v || !ep) return
+  if (!Number.isFinite(p.pos) || p.pos < 1) return
+  recordInlineHistory()
+  saveProgress(
+    { site, vod_id: v.vod_id || id },
+    {
+      pos: p.pos,
+      dur: Number.isFinite(p.dur) ? p.dur : 0,
+      flag: inlineLine.value?.name || '',
+      ep: ep.name,
+      epUrl: ep.url,
+    },
+    { notify: p.final },
+  )
+  historyRev.value++
+}
+
+function onInlineSwitch(i: number) {
+  const eps = inlineEpisodes.value
+  const next = eps[i]
+  if (next) void startInline(next, inlineLineIndex.value)
+}
+
+function onInlineLine(name: string) {
+  const i = lines.value.findIndex((l) => l.name === name)
+  const first = i >= 0 ? lines.value[i]?.episodes?.[0] : null
+  if (i >= 0 && first) {
+    activeLine.value = i
+    epPage.value = 0
+    void startInline(first, i)
+  }
+}
+
+function onInlineEnded() {
+  const next = inlineEpisodes.value[inlineEpIndex.value + 1]
+  if (next) void startInline(next, inlineLineIndex.value)
+}
+
+function onInlineError(payload?: { msg?: string; failure?: { userMessage?: string } }) {
+  const msg = payload?.failure?.userMessage || payload?.msg || '内嵌播放失败'
+  inlineError.value = normalizeSourceError(msg, { fallback: '内嵌播放失败，请稍后重试' })
+}
+
+function retryInline() {
+  const ep = inlineEp.value
+  if (ep) void startInline(ep, inlineLineIndex.value)
+  else {
+    const first = inlineEpisodes.value[0]
+    if (first) void startInline(first, inlineLineIndex.value)
+  }
+}
+
+function enableInlineSound() {
+  inlineMuted.value = false
+  inlinePlayerEl.value?.unmute()
+}
+
+/** 小窗 → 全屏：复用同一个 VideoPlayer（只切外层容器 CSS），不取址、不重载、不断弹幕 */
+function expandInline() {
+  if (!inlineActive.value || !inlineSrc.value) return
+  inlineExpanded.value = true
+}
+
+function collapseInline() {
+  inlineExpanded.value = false
+}
+
+/** 错误态兜底：内嵌播不出来时仍可去完整播放页走解析/换线/诊断 */
+function openFullPlayPage() {
+  const ep = inlineEp.value
+  if (!ep) return
+  const line = inlineLine.value
+  flushInlineProgress(true)
+  stopInline()
+  goFullPlay(ep, line || undefined)
+}
+
+const inlinePageBackWin = window as unknown as { __meowTvPageBack?: () => boolean }
+let inlinePrevPageBack: (() => boolean) | undefined
+
+function handleInlinePageBack(): boolean {
+  if (!inlineExpanded.value) return false
+  collapseInline()
+  return true
+}
+
+/** 全屏时把返回键优先用于「收回小窗」；收回/卸载时恢复原页面级拦截器 */
+function syncInlinePageBack() {
+  if (typeof window === 'undefined') return
+  if (inlineExpanded.value) {
+    if (inlinePageBackWin.__meowTvPageBack !== handleInlinePageBack) {
+      inlinePrevPageBack = inlinePageBackWin.__meowTvPageBack
+      inlinePageBackWin.__meowTvPageBack = handleInlinePageBack
+      window.dispatchEvent(new Event('meow:tv-pageback'))
+    }
+    return
+  }
+  if (inlinePageBackWin.__meowTvPageBack === handleInlinePageBack) {
+    inlinePageBackWin.__meowTvPageBack = inlinePrevPageBack
+    inlinePrevPageBack = undefined
+    window.dispatchEvent(new Event('meow:tv-pageback'))
+  }
+}
+function onInlineExpandedChange(on: boolean) {
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('meow-inline-expanded', on)
+  }
+  syncInlinePageBack()
+}
+watch(inlineExpanded, onInlineExpandedChange)
+
+function onDetailBack() {
+  if (inlineExpanded.value) collapseInline()
+  else if (inlineActive.value) closeInline()
+  else router.back()
+}
+
+function goFullPlay(ep: InlineEpisode, line = lines.value[activeLine.value]) {
   /*
    * 飞牛 App：点播放就顺手进全屏，进播放页后 App 自绘的标题栏/状态栏已经没了
    * （对齐影视"点开即全屏"的观感）。
@@ -1588,11 +1925,20 @@ function play(ep: { name: string; url: string }) {
   })
 }
 
-/** 找到第一集，用于"立即播放" */
+function play(ep: { name: string; url: string }, opts?: { noResume?: boolean }) {
+  if (inlineEnabled.value) {
+    void startInline(ep, activeLine.value, opts)
+    return
+  }
+  const line = lines.value[activeLine.value]
+  goFullPlay(ep, line)
+}
+
+/** 找到第一集，用于"立即播放" / "从第 1 集看"（内嵌时明确从头开始） */
 function playFirst() {
   const line = lines.value[activeLine.value]
   const ep = line?.episodes?.[0]
-  if (ep) play(ep)
+  if (ep) play(ep, { noResume: true })
 }
 
 /**
@@ -1860,6 +2206,7 @@ function goOtherSource(c: Candidate) {
  * 片长不同的剪辑版会把 pos 带过去，交给播放页用**真实时长**再校验一次。
  */
 const lastWatched = computed(() => {
+  void historyRev.value
   const v = item.value
   if (!v) return null
   const myVod = v.vod_id || id
@@ -2009,6 +2356,11 @@ function selectLine(i: number) {
   // 换线路后首集弹幕地址/解析都变了：重新评估首集预取（旧线路在途请求用 seq 作废）
   const n = item.value?.vod_name || ''
   if (n) maybePrefetchFirstDanmaku(n)
+  // 详情页内嵌播放中换源：直接切到新线路第一集（否则画面还停在旧线路）
+  if (inlineActive.value) {
+    const first = lines.value[i]?.episodes?.[0]
+    if (first) void startInline(first, i)
+  }
 }
 
 /**
@@ -2172,6 +2524,16 @@ onBeforeUnmount(() => {
     biliLazyCheckTimer = undefined
   }
   if (owns && taskId) void cancelSearch(taskId)
+  if (inlineActive.value) flushInlineProgress(true)
+  inlineEpoch++
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.remove('meow-inline-expanded')
+  }
+  if (inlinePageBackWin.__meowTvPageBack === handleInlinePageBack) {
+    inlinePageBackWin.__meowTvPageBack = inlinePrevPageBack
+    inlinePrevPageBack = undefined
+    window.dispatchEvent(new Event('meow:tv-pageback'))
+  }
 })
 </script>
 
@@ -2208,7 +2570,9 @@ onBeforeUnmount(() => {
       贴在顶栏正下方，同层纱同档模糊，读起来是顶栏的一部分；点击滚回顶部。
       隐藏态把 pointer-events 一并关掉，别挡住下面内容的点击。
     -->
+    <!-- 内嵌播放时顶部已有吸顶播放器 + 片名胶囊，不再叠大标题收缩条（会盖住播放器顶部按钮） -->
     <div
+      v-if="!inlineActive"
       class="pointer-events-none fixed inset-x-0 top-[var(--header-h)] z-20 h-10 transition duration-200"
       :class="showCompact ? 'translate-y-0 opacity-100' : '-translate-y-2 opacity-0'"
       style="transition-property: opacity, transform"
@@ -2272,7 +2636,123 @@ onBeforeUnmount(() => {
           左栏回答"这是什么"，右栏回答"怎么看"，视线不用上下跑。
         窄屏（<lg）保持单列：手机一屏只放得下一栏。
       -->
-      <div class="detail-cols detail-stage flex flex-col gap-8 max-sm:gap-6 lg:flex-row lg:items-start lg:gap-10">
+      <div
+        class="detail-cols detail-stage flex flex-col gap-8 max-sm:gap-6 lg:flex-row lg:items-start lg:gap-10"
+        :class="inlineActive ? 'detail-cols--inline' : ''"
+      >
+      <!--
+        详情页内嵌播放（TV + 竖屏移动端原型）。
+        竖屏：当前列流第一项 = 顶部全宽 16:9；
+        横屏（≥lg 且 landscape）：网格放到左上角作 16:9 小窗，右栏选集仍贴顶，
+        左栏海报/简介/按钮顺延到小窗下方。弹幕/控件/进度全部复用 VideoPlayer。
+      -->
+      <div
+        v-if="inlineActive"
+        class="detail-inline-player min-w-0"
+        :class="inlineExpanded ? 'detail-inline-player--expanded' : ''"
+      >
+        <div
+          class="detail-inline-stage relative w-full overflow-hidden rounded-panel bg-black shadow-2xl"
+          :style="inlineExpanded ? undefined : { paddingTop: '56.25%' }"
+        >
+          <div class="absolute inset-0">
+            <VideoPlayer
+              v-if="inlineSrc"
+              ref="inlinePlayerEl"
+              :src="inlineSrc"
+              :play-format="String(inlinePlay?.format || '')"
+              :poster="item?.vod_pic || ''"
+              :danmaku-url="inlineDanmakuUrl"
+              :series-year="item?.vod_year || ''"
+              :title="inlineTitle"
+              :episodes="inlineEpisodes"
+              :current-index="inlineEpIndex"
+              :lines="lines"
+              :line-name="inlineLine?.name || ''"
+              :auto-play="true"
+              :muted-fallback="true"
+              :inline-mode="true"
+              :short-swipe="false"
+              :mini-mode="false"
+              :site="site"
+              :vod-id="item?.vod_id || id"
+              :dm-block-words="getPrefs().danmakuBlock || ''"
+              :native-available="false"
+              :can-cast="false"
+              :can-download="false"
+              :can-download-all="false"
+              :no-audio-fallback="true"
+              :no-video-fallback="true"
+              @loaded="onInlineLoaded"
+              @progress="onInlineProgress"
+              @switch="onInlineSwitch"
+              @line="onInlineLine"
+              @ended="onInlineEnded"
+              @error="onInlineError"
+              @autoplay-muted="inlineMuted = true"
+            />
+            <div
+              v-else
+              class="grid h-full w-full place-items-center bg-black/85 px-4 text-center text-white"
+            >
+              <div v-if="inlineLoading" class="flex flex-col items-center gap-2">
+                <div class="h-7 w-7 animate-spin rounded-full border-2 border-white/20 border-t-accent" />
+                <p class="text-xs text-white/65">正在获取播放地址…</p>
+              </div>
+              <div v-else-if="inlineError" class="max-w-[20rem]">
+                <p class="text-xs text-hot">{{ inlineError }}</p>
+                <div class="mt-2.5 flex items-center justify-center gap-2">
+                  <button
+                    class="rounded-md bg-white/12 px-3 py-1.5 text-xs text-white transition hover:bg-white/20"
+                    @click="retryInline"
+                  >重试</button>
+                  <button
+                    class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent"
+                    @click="openFullPlayPage"
+                  >去完整播放页</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <!-- 左上角片名/集名小胶囊：替代播放器外的一整行说明，给横屏省出纵向空间 -->
+          <div
+            v-if="inlineSrc && !inlineExpanded"
+            class="detail-inline-title-pill pointer-events-none absolute left-2 top-2 z-30 max-w-[42%] truncate rounded-full px-2.5 py-1 text-[11px] leading-none text-white/90"
+          >
+            {{ inlineTitle }}
+          </div>
+          <!-- 展开/收起/关闭：始终浮在播放器控制层之上；遥控器也走真实按钮焦点 -->
+          <div class="detail-inline-actions pointer-events-auto absolute right-2 top-2 z-40 flex items-center gap-1.5" @click.stop>
+            <button
+              v-if="inlineMuted"
+              type="button"
+              class="rounded-full bg-accent px-2.5 py-1 text-[11px] font-medium text-on-accent"
+              @click.stop="enableInlineSound"
+            >开启声音</button>
+            <button
+              v-if="inlineExpanded"
+              type="button"
+              class="detail-inline-pill rounded-full px-2.5 py-1 text-[11px]"
+              title="收回小窗，继续在详情页看"
+              @click.stop="collapseInline"
+            >收起小窗</button>
+            <button
+              v-else
+              type="button"
+              class="detail-inline-pill rounded-full px-2.5 py-1 text-[11px]"
+              title="全屏播放（当前进度与弹幕连续，不重新加载）"
+              @click.stop="expandInline"
+            >展开</button>
+            <button
+              type="button"
+              class="detail-inline-pill rounded-full px-2.5 py-1 text-[11px]"
+              title="关闭内嵌播放"
+              @click.stop="closeInline"
+            >关闭</button>
+          </div>
+        </div>
+      </div>
+
       <!-- 左栏：海报 + 信息 + 主操作 -->
       <!--
         data-tv-col：TV 上下键**只在同一列里**找目标。
@@ -2291,7 +2771,7 @@ onBeforeUnmount(() => {
             （实测 MuMu：h1 在 y=720，完全看不见）。
             所以 lg 起改成"海报固定 11rem + 信息在右"，左栏整体也就 300px 出头。
         -->
-        <div class="w-full shrink-0 max-sm:float-left max-sm:mb-1 max-sm:mr-3.5 max-sm:w-24 sm:w-56 lg:w-44">
+        <div class="detail-poster w-full shrink-0 max-sm:float-left max-sm:mb-1 max-sm:mr-3.5 max-sm:w-24 sm:w-56 lg:w-44">
           <div class="aspect-[2/3] overflow-hidden rounded-xl bg-elevated shadow-2xl max-sm:rounded-lg">
             <PosterImage :src="item.vod_pic" :alt="item.vod_name" />
           </div>
@@ -2356,14 +2836,14 @@ onBeforeUnmount(() => {
             </span>
           </div>
 
-          <div v-if="item.vod_director && !biliUgcId" class="mt-2 text-sm text-ink-3 max-sm:mt-1.5 max-sm:text-[13px]">
+          <div v-if="item.vod_director && !biliUgcId" class="detail-credit-line mt-2 text-sm text-ink-3 max-sm:mt-1.5 max-sm:text-[13px]">
             导演：<span class="text-ink-2">{{ cleanLine(item.vod_director) }}</span>
           </div>
           <!-- 演职员：保持文本（frodo 的 movie 接口不回 actor.avatar，
                头卡会是一排空圈；等有头像来源再改回卡片形态） -->
           <div
             v-if="item.vod_actor && !biliUgcId"
-            class="mt-1 line-clamp-2 text-sm text-ink-3 max-sm:text-[13px]"
+            class="detail-credit-line mt-1 line-clamp-2 text-sm text-ink-3 max-sm:text-[13px]"
           >
             主演：<span class="text-ink-2">{{ cleanLine(item.vod_actor) }}</span>
           </div>
@@ -2393,7 +2873,7 @@ onBeforeUnmount(() => {
           <template v-if="descText">
             <p
               ref="descEl"
-              class="mt-4 text-sm leading-relaxed text-ink-2 max-sm:mt-3 max-sm:text-[13px] max-sm:leading-6"
+              class="detail-desc mt-4 text-sm leading-relaxed text-ink-2 max-sm:mt-3 max-sm:text-[13px] max-sm:leading-6"
               :class="descExpanded ? '' : 'line-clamp-4'"
             >
               {{ descText }}
@@ -2405,14 +2885,14 @@ onBeforeUnmount(() => {
             -->
             <button
               v-if="descClamped || descExpanded"
-              class="hit-44 mt-1.5 rounded px-2 py-1.5 text-xs text-accent transition hover:underline"
+              class="detail-desc-toggle hit-44 mt-1.5 rounded px-2 py-1.5 text-xs text-accent transition hover:underline"
               @click="descExpanded = !descExpanded"
             >
               {{ descExpanded ? '收起简介' : '展开简介' }}
             </button>
           </template>
 
-          <div class="mt-6 flex flex-wrap gap-3 max-sm:mt-4 max-sm:clear-both max-sm:gap-2">
+          <div class="detail-actions mt-6 flex flex-wrap gap-3 max-sm:mt-4 max-sm:clear-both max-sm:gap-2">
             <!--
               有进度时主按钮变成"继续看第N集"，比"立即播放"更符合回来的意图。
               data-tv-first：遥控器进来就落在这儿。默认落点是 DOM 第一个可聚焦
@@ -2615,7 +3095,7 @@ onBeforeUnmount(() => {
               滚动不需要它：tv-nav 的 scrollIntoViewWithin 会滚最近的
               可滚祖先，焦点移到视口外的集数时自然跟着滚。
           -->
-          <div ref="epScrollEl" class="mt-3 -mx-2 max-h-[52vh] overflow-y-auto px-2 pb-2 pt-1">
+          <div ref="epScrollEl" class="detail-ep-scroll mt-3 -mx-2 max-h-[52vh] overflow-y-auto px-2 pb-2 pt-1">
             <div
               class="grid gap-2 max-sm:gap-1.5"
               :class="

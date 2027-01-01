@@ -3177,6 +3177,142 @@ html[data-tv='1'] .ambient-poster {
   }
 }
 
+/*
+ * TV 详情页内嵌播放（原型 feat/tv-detail-inline-m0cw）。
+ * 竖屏：顶部全宽 16:9 预览，并吸顶跟随（滚动详情时播放器不滚走）；
+ * 横屏（与 lg 两栏同断点）：左上角 420px 小窗 + 下方紧凑信息；
+ * 右栏（播放源/选集）跨两行贴顶，并把选集列表高度收一点，整张详情卡
+ * 尽量在 640 高的电视 CSS 视口内完整显示，不再出现"半拉详情卡"。
+ * ★ 都用 Chrome 66 可识别的属性（sticky/grid/line-clamp），不用 aspect-ratio。
+ */
+.detail-inline-player {
+  width: 100%;
+}
+@media (orientation: portrait) {
+  .detail-cols--inline > .detail-inline-player {
+    position: -webkit-sticky;
+    position: sticky;
+    top: calc(var(--header-h) + 0.25rem);
+    z-index: 15;
+  }
+}
+@media (min-width: 1024px) and (orientation: landscape) {
+  .detail-cols.detail-cols--inline {
+    display: grid;
+    grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
+    grid-template-areas:
+      "inline-player right"
+      "left right";
+    column-gap: 2.25rem;
+    row-gap: 0.75rem;
+    align-items: start;
+  }
+  .detail-cols.detail-cols--inline > .detail-inline-player {
+    grid-area: inline-player;
+    width: 100%;
+    max-width: 420px;
+  }
+  .detail-cols.detail-cols--inline > [data-tv-col="left"] {
+    grid-area: left;
+    width: auto;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .detail-cols.detail-cols--inline > [data-tv-col="right"] {
+    grid-area: right;
+    min-width: 0;
+  }
+  /* 横屏播放时海报已经让位给视频；信息区用满 420px，简介收两行、演职员收起 */
+  .detail-cols.detail-cols--inline .detail-poster,
+  .detail-cols.detail-cols--inline .detail-credit-line,
+  .detail-cols.detail-cols--inline .detail-desc-toggle {
+    display: none;
+  }
+  .detail-cols.detail-cols--inline .detail-title {
+    font-size: 1.35rem;
+    line-height: 1.2;
+  }
+  .detail-cols.detail-cols--inline .detail-desc {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    margin-top: 0.45rem;
+  }
+  .detail-cols.detail-cols--inline .detail-actions {
+    margin-top: 0.65rem;
+    gap: 0.45rem;
+  }
+  .detail-cols.detail-cols--inline .detail-actions > button {
+    padding-top: 0.45rem;
+    padding-bottom: 0.45rem;
+  }
+  .detail-cols.detail-cols--inline .detail-ep-scroll {
+    max-height: 32vh;
+  }
+}
+/*
+ * 小窗 → 全屏（同 VideoPlayer 实例）：只把外层容器改成 fixed 铺满视口，
+ * 不卸载播放器、不换 src、不重新取址/探活，画面/弹幕/进度原样延续。
+ * 选择器带 .detail-cols.detail-cols--inline 压过上面的 sticky 与网格规则。
+ */
+.detail-cols.detail-cols--inline > .detail-inline-player.detail-inline-player--expanded {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 100;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: #000;
+}
+.detail-inline-player--expanded .detail-inline-stage {
+  width: 100%;
+  height: 100%;
+  padding-top: 0 !important;
+  border-radius: 0;
+  box-shadow: none;
+}
+.detail-inline-player--expanded .detail-inline-actions {
+  top: calc(var(--meow-safe-top, 0px) + 0.75rem);
+  right: 0.75rem;
+}
+/*
+ * 小胶囊用显式 rgba，不靠 Tailwind v4 的 bg-black/65（color-mix）：TV 老 WebView
+ * （Chromium 66 级）不支持 color-mix，会退化成透明底，黑边上只剩白字漂浮（.76 实测）。
+ */
+.detail-inline-title-pill {
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.detail-inline-pill {
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.95);
+}
+.detail-inline-pill:hover {
+  background: rgba(0, 0, 0, 0.86);
+}
+/* 展开全屏时锁住底页滚动，避免滚动条占边或遥控器把底层详情滚走 */
+html.meow-inline-expanded,
+html.meow-inline-expanded body {
+  overflow: hidden !important;
+}
+/*
+ * 详情页内嵌全屏在 <main>（z-10）里，顶栏/手机底栏/AI 悬浮球在 main 外的更高层；
+ * 不全屏时它们盖在视频上（实测浏览器横竖屏均会露出来）。展开期间统一隐藏，
+ * 收起后 class 移除即恢复。
+ */
+html.meow-inline-expanded .app-header,
+html.meow-inline-expanded .mobile-tabbar,
+html.meow-inline-expanded .ai-fab {
+  display: none !important;
+}
+
 /* 列表页 / 搜索页的吸顶玻璃条：与顶栏同一层纱，滚动时内容从下面穿过。
  * TV 竖屏按移动端保留；只有 TV 横屏（方向键遥控场景）退回普通流。 */
 .glass-sticky-bar {

@@ -295,6 +295,11 @@ const props = withDefaults(defineProps<{
   mediaProbe?: MediaProbeResult | null
   /** 桌面端当前是否处于置顶小窗模式（控制菜单文案） */
   miniMode?: boolean
+  /**
+   * 详情页内嵌播放模式（TV 原型）：隐藏播放器自己的顶部栏/时间徽标，
+   * 把右上角让给外层「展开/关闭」按钮；底部控制条与弹幕保持原样。
+   */
+  inlineMode?: boolean
   /** 当前集在 episodes 里的下标，-1 表示未知 */
   currentIndex?: number
   /**
@@ -396,7 +401,7 @@ const props = withDefaults(defineProps<{
 }>(),
   // ★ autoPlay 必须显式给 true：Boolean prop 的类型默认值是 false，
   //   不写这一行的话 `props.autoPlay !== false` 永远不成立（实测踩过）。
-  { autoPlay: true, mutedFallback: false, noAudioCors: true, feedMode: false, forceMuted: false },
+  { autoPlay: true, mutedFallback: false, noAudioCors: true, feedMode: false, forceMuted: false, inlineMode: false },
 )
 
 /**
@@ -5522,6 +5527,9 @@ let portraitHintDismissed = false
 async function tryLandscape() {
   if (isPortraitPlayback.value) return
   if (props.feedMode) return
+  // 详情页内嵌播放：方向由详情页决定（竖屏顶部全宽 / 横屏左上小窗），
+  // 不能因为开始播就自动把页面转成横屏/全屏。
+  if (props.inlineMode) return
   if (!isTouch.value) return
   /*
    * 原生壳：直接把 Activity 转横屏（2026-11-05 用户报「竖屏提示点着没反应」）。
@@ -5633,6 +5641,10 @@ function checkOrientation() {
   // 方向可能由原生壳转过（个别 WKWebView 版本的 resize 事件不一定来），
   // 这里顺带刷一次，isFsUi / canLock 才能跟上「自动横屏 = 全屏」。
   syncLandscapeViewport()
+  if (props.inlineMode) {
+    portraitHint.value = false
+    return
+  }
   if (isTvShell()) {
     portraitHint.value = false
     return
@@ -7174,6 +7186,7 @@ function rememberFsIntent(on: boolean) {
  * 唯一代价是某些浏览器地址栏还在，但切集场景下这是唯一可行的做法。
  */
 async function restoreFsIntent() {
+  if (props.inlineMode) return
   if (isPortraitPlayback.value && isTouch.value && isMobileForm()) return
   let want = false
   try {
@@ -10914,6 +10927,12 @@ onMounted(() => {
       if (isTvEnv()) clearTvFocus()
       return true
     }
+    /*
+     * 内嵌小窗 / 展开全屏不是独立播放页：返回键不能走下面「再按一次返回退出播放」
+     * 两段语义——那会吃掉详情页的 pageBack，展开时按返回收不回小窗（2026-12-31 .76 实测）。
+     * 播放器内部面板已在上方处理完，这里把返回交回 App / 详情页。
+     */
+    if (props.inlineMode) return false
     if (showCtrl.value) {
       showCtrl.value = false
       if (isTvEnv()) clearTvFocus()
@@ -12032,7 +12051,7 @@ defineExpose({
   <div
     ref="wrap"
     class="meow-player-root group relative h-full w-full select-none overflow-hidden bg-black"
-    :class="[pseudoFs ? 'fixed inset-0 z-[100] h-full w-full' : '', feedMode ? 'meow-feed-mode' : '']"
+    :class="[pseudoFs ? 'fixed inset-0 z-[100] h-full w-full' : '', feedMode ? 'meow-feed-mode' : '', inlineMode ? 'meow-player-inline' : '']"
     :style="rotStyle"
     @mousemove="onRootMouseMove"
     @pointermove.passive="noteCursorActivity"
@@ -12118,6 +12137,7 @@ defineExpose({
 
     <!-- 顶部标题栏 -->
     <div
+      v-if="!inlineMode"
       data-tv-topbar
       class="meow-ctrl-bar meow-ctrl-mask-top absolute inset-x-0 top-0 z-30 flex items-center gap-3 pb-10 pr-4 pt-3 sm:pr-5 sm:pt-4"
       :class="[
@@ -12304,7 +12324,7 @@ defineExpose({
         叠在一起会盖住投屏按钮的图标（2026-12-06 用户要求）。
     -->
     <div
-      v-if="prefs.timeBadgeMode !== 'off' && !miniMode && duration > 0 && !errorMsg && !showCtrl"
+      v-if="prefs.timeBadgeMode !== 'off' && !miniMode && !inlineMode && duration > 0 && !errorMsg && !showCtrl"
       class="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-lg bg-black/45 px-2.5 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
     >
       <span v-if="timeBadgeShowProgress">{{ fmt(currentTime) }} / {{ fmt(duration) }}</span>
