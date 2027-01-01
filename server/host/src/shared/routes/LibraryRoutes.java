@@ -80,6 +80,21 @@ public final class LibraryRoutes {
      */
     private static final long STREAM_READ_TIMEOUT_SECONDS = 60L;
 
+    /*
+     * 迅雷免费账号的媒体直链实测单连接约 0.28~0.30MB/s（1080p 原画 6Mbps 会不够播），
+     * 但限速是按连接算的：本机实测 4 条 Range 并发合计约 1.1MB/s。片库代理对迅雷大文件
+     * 按片并发拉取、按序下发给播放器，把单连接上限抬到能覆盖高码率；小文件仍走原代理。
+     */
+    private static final long THUNDER_PARALLEL_MIN_BYTES = 16L * 1024 * 1024;
+    private static final int THUNDER_PARALLEL_FIRST_BYTES = 256 * 1024;
+    private static final int THUNDER_PARALLEL_CHUNK_BYTES = 1024 * 1024;
+    private static final int THUNDER_PARALLEL_WORKERS = 5;
+    private static final okhttp3.OkHttpClient LIBRARY_STREAM_CLIENT =
+            LIBRARY_CLIENT.newBuilder()
+                    .protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
+                    .readTimeout(STREAM_READ_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+                    .build();
+
     /**
      * WebDAV 代理。
      *
@@ -701,6 +716,276 @@ public final class LibraryRoutes {
         pipeUpstreamResponse(ex, resp);
     }
 
+    // ------------------------------------------------------ 迅雷大文件并发 Range 代理
+
+    private static final class ThunderChunk {
+        final int status;
+        final byte[] data;
+
+        ThunderChunk(int status, byte[] data) {
+            this.status = status;
+            this.data = data;
+        }
+    }
+
+    private static ThunderChunk fetchThunderChunk(okhttp3.OkHttpClient client, String url,
+            Map<String, String> headers, long from, long to,
+            java.util.concurrent.ConcurrentHashMap<Integer, okhttp3.Call> active, int index)
+            throws IOException {
+        okhttp3.Request.Builder rb;
+        try {
+            rb = new okhttp3.Request.Builder().url(url).get();
+        } catch (IllegalArgumentException e) {
+            throw new IOException("bad url", e);
+        }
+        for (Map.Entry<String, String> h : headers.entrySet()) {
+            if (h.getKey() != null && h.getValue() != null) rb.header(h.getKey(), h.getValue());
+        }
+        rb.header("Range", "bytes=" + from + "-" + to);
+        okhttp3.Request request = rb.build();
+
+        IOException lastErr = null;
+        int lastStatus = 0;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("分片读取被中断");
+            okhttp3.Call call = client.newCall(request);
+            active.put(index, call);
+            try (okhttp3.Response resp = call.execute()) {
+                int code = resp.code();
+                if (code == 206) {
+                    if (resp.body() == null) throw new IOException("上游返回空响应");
+                    byte[] data = resp.body().bytes();
+                    long want = to - from + 1;
+                    if (data.length != want) {
+                        throw new IOException("分片长度不符：期望 " + want + "，实际 " + data.length);
+                    }
+                    return new ThunderChunk(code, data);
+                }
+                if (!isRetryableThunderStatus(code)) return new ThunderChunk(code, null);
+                lastStatus = code;
+            } catch (IOException e) {
+                if (Thread.currentThread().isInterrupted() || call.isCanceled()) throw e;
+                lastErr = e;
+            } finally {
+                active.remove(index, call);
+            }
+            if (attempt < 3) {
+                try {
+                    Thread.sleep(220L * (attempt + 1) + (long) (Math.random() * 120));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("分片读取被中断", e);
+                }
+            }
+        }
+        if (lastStatus != 0) return new ThunderChunk(lastStatus, null);
+        throw lastErr != null ? lastErr : new IOException("分片读取失败");
+    }
+
+    private static boolean isRetryableThunderStatus(int code) {
+        return code == 408 || code == 425 || code == 429 || code == 500 || code == 502
+                || code == 503 || code == 504;
+    }
+
+    private static java.util.concurrent.Future<ThunderChunk> submitThunderChunk(
+            java.util.concurrent.ExecutorService pool, String url, Map<String, String> headers,
+            long from, long to, java.util.concurrent.ConcurrentHashMap<Integer, okhttp3.Call> active,
+            int index) {
+        return pool.submit(
+                () -> fetchThunderChunk(LIBRARY_STREAM_CLIENT, url, headers, from, to, active, index));
+    }
+
+    private static void cancelThunderChunks(
+            List<java.util.concurrent.Future<ThunderChunk>> futures,
+            java.util.concurrent.ConcurrentHashMap<Integer, okhttp3.Call> active,
+            java.util.concurrent.ExecutorService pool) {
+        for (java.util.concurrent.Future<ThunderChunk> f : futures) {
+            if (f != null) {
+                try {
+                    f.cancel(true);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        for (okhttp3.Call c : active.values()) {
+            try {
+                c.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        active.clear();
+        pool.shutdownNow();
+    }
+
+    /**
+     * 迅雷媒体直链的并发 Range 代理。
+     *
+     * <p>迅雷免费账号会按单条连接限速（实测 0.28~0.30MB/s），但按片并发可叠加；
+     * 这里按 256KB 首片 + 1MB 后续分片并发取，再按顺序写给播放器。这样播放器只看到
+     * 一条正常的 206 字节流，却不再被单连接限速卡死。
+     *
+     * @return 1=已处理（含已发错误响应）；2=首片 401/403/404/410，调用方需丢弃缓存链接重试；
+     *         0=上游不支持/不需要并发（如非 206），调用方可回退普通代理
+     */
+    private static int pipeThunderParallel(HttpExchange ex, core.PanLibrary.Link link, String rel, String range)
+            throws IOException {
+        long total = link.size;
+        if (total <= 0 || link.url == null || link.url.isEmpty()) return 0;
+
+        long start = 0L;
+        long end = total - 1L;
+        boolean partial = false;
+        if (range != null && !range.isEmpty()) {
+            if (!range.startsWith("bytes=")) return 0;
+            String spec = range.substring(6).split(",")[0].trim();
+            int dash = spec.indexOf('-');
+            if (dash < 0) return 0;
+            try {
+                String a = spec.substring(0, dash).trim();
+                String b = spec.substring(dash + 1).trim();
+                if (a.isEmpty()) {
+                    if (b.isEmpty()) return 0;
+                    long n = Long.parseLong(b);
+                    if (n <= 0) return 0;
+                    start = Math.max(0L, total - n);
+                } else {
+                    start = Long.parseLong(a);
+                    if (!b.isEmpty()) end = Math.min(Long.parseLong(b), total - 1L);
+                }
+                partial = true;
+            } catch (NumberFormatException e) {
+                return 0;
+            }
+            if (start < 0 || start >= total || start > end) {
+                Headers out = ex.getResponseHeaders();
+                Api.cors(ex);
+                out.set("Content-Range", "bytes */" + total);
+                ex.sendResponseHeaders(416, -1);
+                ex.close();
+                return 1;
+            }
+        }
+
+        List<long[]> chunks = new ArrayList<>();
+        long firstEnd = Math.min(end, start + THUNDER_PARALLEL_FIRST_BYTES - 1L);
+        chunks.add(new long[]{start, firstEnd});
+        long cur = firstEnd + 1L;
+        while (cur <= end) {
+            long ce = Math.min(end, cur + THUNDER_PARALLEL_CHUNK_BYTES - 1L);
+            chunks.add(new long[]{cur, ce});
+            cur = ce + 1L;
+        }
+        int n = chunks.size();
+
+        java.util.concurrent.ConcurrentHashMap<Integer, okhttp3.Call> active =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        List<java.util.concurrent.Future<ThunderChunk>> futures = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) futures.add(null);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(
+                Math.min(THUNDER_PARALLEL_WORKERS, n), r -> {
+                    Thread t = new Thread(r, "meow-thunder-range");
+                    t.setDaemon(true);
+                    return t;
+                });
+
+        int nextSubmit = 0;
+        int initial = Math.min(THUNDER_PARALLEL_WORKERS, n);
+        for (; nextSubmit < initial; nextSubmit++) {
+            long[] c = chunks.get(nextSubmit);
+            futures.set(nextSubmit, submitThunderChunk(
+                    pool, link.url, link.headers, c[0], c[1], active, nextSubmit));
+        }
+
+        ThunderChunk first;
+        try {
+            first = futures.get(0).get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            cancelThunderChunks(futures, active, pool);
+            Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":\"迅雷分片读取被中断\"}");
+            return 1;
+        } catch (java.util.concurrent.ExecutionException e) {
+            cancelThunderChunks(futures, active, pool);
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":"
+                    + JSONObject.quote("迅雷分片读取失败：" + cause.getMessage()) + "}");
+            return 1;
+        }
+
+        int firstStatus = first.status;
+        if (firstStatus == 401 || firstStatus == 403 || firstStatus == 404 || firstStatus == 410) {
+            cancelThunderChunks(futures, active, pool);
+            return 2;
+        }
+        if (firstStatus != 206 || first.data == null) {
+            cancelThunderChunks(futures, active, pool);
+            return 0;
+        }
+
+        // 首片已成功；继续让后台保持并发窗口。
+        if (nextSubmit < n) {
+            long[] c = chunks.get(nextSubmit);
+            futures.set(nextSubmit, submitThunderChunk(
+                    pool, link.url, link.headers, c[0], c[1], active, nextSubmit));
+            nextSubmit++;
+        }
+
+        Api.cors(ex);
+        Headers out = ex.getResponseHeaders();
+        out.set("Access-Control-Expose-Headers", "Content-Length,Content-Range,Accept-Ranges");
+        out.set("Accept-Ranges", "bytes");
+        String ct = core.Library.contentTypeOf(rel);
+        out.set("Content-Type", ct == null || ct.isEmpty() ? "application/octet-stream" : ct);
+        if (partial) out.set("Content-Range", "bytes " + start + "-" + end + "/" + total);
+        long contentLength = end - start + 1L;
+        ex.sendResponseHeaders(partial ? 206 : 200, contentLength);
+
+        OutputStream os = ex.getResponseBody();
+        try {
+            os.write(first.data);
+            futures.set(0, null);
+            int consumed = 1;
+            while (consumed < n) {
+                ThunderChunk chunk;
+                try {
+                    chunk = futures.get(consumed).get();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("分片读取被中断", e);
+                } catch (java.util.concurrent.ExecutionException e) {
+                    Throwable cause = e.getCause() == null ? e : e.getCause();
+                    throw new IOException("分片读取失败：" + cause.getMessage(), cause);
+                }
+                if (chunk.status != 206 || chunk.data == null) {
+                    throw new IOException("迅雷分片返回 HTTP " + chunk.status);
+                }
+                os.write(chunk.data);
+                futures.set(consumed, null);
+                consumed++;
+                if (nextSubmit < n) {
+                    long[] c = chunks.get(nextSubmit);
+                    futures.set(nextSubmit, submitThunderChunk(
+                            pool, link.url, link.headers, c[0], c[1], active, nextSubmit));
+                    nextSubmit++;
+                }
+            }
+            os.close();
+        } catch (IOException e) {
+            // 客户端 seek/关页会主动断开旧连接；写失败是正常的，不刷日志。
+            String msg = String.valueOf(e.getMessage());
+            if (msg.contains("分片")) {
+                core.LogBuffer.warn("library", "thunder parallel stream failed: " + msg);
+            }
+        } finally {
+            cancelThunderChunks(futures, active, pool);
+            try {
+                os.close();
+            } catch (Exception ignored) {
+            }
+        }
+        return 1;
+    }
+
     /** 把已经拿到的上游响应流式转发给客户端（不关闭上游连接由 finally 处理）。 */
     private static void pipeUpstreamResponse(HttpExchange ex, okhttp3.Response resp) throws IOException {
         int code = resp.code();
@@ -802,6 +1087,16 @@ public final class LibraryRoutes {
                 ex.sendResponseHeaders(302, -1);
                 ex.close();
                 return;
+            }
+            if ("thunder".equalsIgnoreCase(lib.optString("provider", ""))
+                    && link.size >= THUNDER_PARALLEL_MIN_BYTES) {
+                int parallel = pipeThunderParallel(ex, link, rel, range);
+                if (parallel == 1) return;
+                if (parallel == 2) {
+                    core.PanLibrary.forgetLink(lib, rel);
+                    if (attempt == 0) continue;
+                    // 第二次仍返回认证错误：落到普通代理，把上游 401/403 原样交给播放器。
+                }
             }
             okhttp3.Request.Builder rb;
             try {

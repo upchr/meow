@@ -132,7 +132,7 @@
 | `pan115` | `Pan115Driver` | `drivers/115`、`drivers/115_open` | `Pan115.List` / `Link`；`Open115.List` / `Link` | Cookie 端用 `proapi.115.com/app/chrome/downurl` + `Pan115Crypto` 加解密并透传 `Set-Cookie`；与上游一致只有下载地址、无独立播放转码链，原石用户链路受账号限速；TV 真机目录已验证，播放待账号 |
 | `tianyi` | `TianyiDriver` | `drivers/189` | `Cloud189.List` / `Link` | 网页 Cookie + `listFiles.action` / `getFileInfo.action`，用 `downloadUrl`（上游同为下载直链，无独立播放分支）；登录密码换 Cookie 已按 `newLogin` 对齐，待账号真机验证 |
 | `mobile139` | `Mobile139Driver` | `drivers/139` | `Yun139.List` / `Link` / `getLink` / `requestRoute` | 签名头与路由策略对齐上游，播放用 `getDownloadUrl` 的 `cdnUrl`（上游 `videoPreview` 仅在 Other，不作为播放链）；账号密码 + 风控短信登录已对齐，待账号真机验证 |
-| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` / `Request` / `RefreshCaptchaTokenAtLogin` | `api-pan.xunlei.com/drive/v1`；播放优先用 `medias[].link.url`，取不到再回退 `web_content_link`（网页 Bearer 已实测列目录、Range 206 和拖动；媒体链约 0.27–0.29MB/s、旧下载链约 0.15MB/s，仍可能被账号/节点限速，待新有效 Token 复测，上游 Thunder 驱动本身只有单连接无并发分片加速）；重新粘贴 Token 时保留已保存的 `deviceid` / `refresh_token` / `captchaToken`；网页裸 JWT 无 `refresh_token` 不能自动续期，OpenList JSON 含 `refresh_token` 才支持自动刷新；密码登录已补 OpenList 同款 `review_panel` 人机验证数据展示 + `creditkey` 回填重登，登录后保存 `expires_at` 并支持错误码 `16/10/4121/4122` 刷新 token、`9/captcha_invalid` 自动刷新并持久化 `captcha_token`；上游 `Thunder` 在 refresh_token 失败时会用保存的账号密码重登，猫窝不保存密码，因此 refresh_token 失效后需用户重新登录 |
+| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` / `Request` / `RefreshCaptchaTokenAtLogin` | `api-pan.xunlei.com/drive/v1`；播放优先用 `medias[].link.url`，取不到再回退 `web_content_link`（网页 Bearer 已实测列目录、Range 206 和拖动；媒体链单连接约 0.27–0.30MB/s、旧下载链约 0.15MB/s，迅雷按连接限速）。PC 便携端对 ≥16MB 的迅雷片库大文件走 `LibraryRoutes.pipeThunderParallel()`：5 路并发 Range（256KB 首片 + 1MB 分片）按序下发，实测约 1.1–1.6MB/s，PlayView 1080p 起播、拖动到 30 分钟和连续播放正常、无丢帧；小文件/其他网盘仍走普通代理；重新粘贴 Token 时保留已保存的 `deviceid` / `refresh_token` / `captchaToken`；网页裸 JWT 无 `refresh_token` 不能自动续期，OpenList JSON 含 `refresh_token` 才支持自动刷新；密码登录已补 OpenList 同款 `review_panel` 人机验证数据展示 + `creditkey` 回填重登，登录后保存 `expires_at` 并支持错误码 `16/10/4121/4122` 刷新 token、`9/captcha_invalid` 自动刷新并持久化 `captcha_token`；上游 `Thunder` 在 refresh_token 失败时会用保存的账号密码重登，猫窝不保存密码，因此 refresh_token 失效后需用户重新登录 |
 | `guangya` | `GuangyaDriver` | `drivers/guangyapan` | `GuangYaPan.List` / `Link` / `requestVerificationID` | `api.guangyapan.com`；播放用 `get_res_download_url` 的 `signedURL`，上游相同无独立播放分支；两段式短信 + token / 刷新已对齐，待账号真机验证 |
 
 **无账号对齐自测**：`server/host/test-fixtures/PanDriversSelfTest.java` 用本地 mock server 覆盖
@@ -249,6 +249,12 @@ WebDAV 靠"只接受相对路径"防穿越；本地目录天生是绝对路径�
   并透传 `Content-Range`（`LibraryRoutes.java`）；本地目录自己解析单段范围（支持 `bytes=a-b` 与 `bytes=-N`，
   越界回 416，`LibraryRoutes.java:386-418`）；SMB 用 `File.read(buffer, offset)` 随机读
   （`LibraryRoutes.java:470-515`）。
+- **迅雷大文件并发代理**：迅雷媒体直链按单连接限速（免费账号实测约 0.28–0.30MB/s），
+  `sendPanLibraryFile()` 对 `provider=thunder` 且 `Link.size ≥ 16MB` 的文件改走
+  `pipeThunderParallel()`：首片 256KB、后续 1MB，最多 5 路 HTTP/1.1 Range 并发拉取，
+  再按 `bytes=a-b` 顺序写给播放器；首片 401/403/404/410 时丢弃缓存链接换链重试，
+  5xx/429 分片最多重试 4 次（指数退避），客户端拖动/关页时取消全部上游 `Call` 和线程池。
+  普通代理保留给 <16MB 文件与其他网盘。
 - **WebDAV 分支在拼 URL 前必须挡 `..`**：OkHttp 的 `HttpUrl` 会做 dot-segment 归一化，
   `path=../../secret.mp4` 会被拼成库根之外的地址（`LibraryRoutes.java:248-264`，
   安全审计 H13 的实测结论）。本地/SMB 各自有前缀校验，Alist 由 `alistFullPath()` 显式拒绝 `..` 段。

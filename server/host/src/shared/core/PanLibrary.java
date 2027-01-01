@@ -253,6 +253,7 @@ public final class PanLibrary {
 
     public static final class Link {
         public String url = "";
+        public long size = 0L;
         public final Map<String, String> headers = new LinkedHashMap<>();
     }
 
@@ -2225,6 +2226,7 @@ public final class PanLibrary {
             if (u.isEmpty()) throw new IOException("迅雷云盘未返回下载地址");
             Link l = new Link();
             l.url = u;
+            l.size = Math.max(0L, file.size);
             l.headers.put("User-Agent", "Dalvik/2.1.0 (Linux; U; Android 12; M2004J7AC Build/SP1A.210812.016)");
             return l;
         }
