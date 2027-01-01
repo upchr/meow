@@ -224,10 +224,19 @@ public final class PanLoginSelfTest {
             } else if (path.equals("/xunlei/v1/shield/captcha/init")) {
                 JSONObject req = new JSONObject(body);
                 JSONObject meta = req.optJSONObject("meta");
-                check("xunlei captcha sign meta", meta != null
-                        && meta.optString("captcha_sign").startsWith("1.")
-                        && !meta.optString("timestamp").isEmpty());
-                if ("GET:/drive/v1/files".equals(req.optString("action"))) {
+                String action = req.optString("action", "");
+                if ("POST:/v1/auth/signin/token".equals(action)) {
+                    check("xunlei login captcha meta has no sign", meta != null
+                            && meta.optString("captcha_sign").isEmpty()
+                            && meta.optString("timestamp").isEmpty());
+                    check("xunlei login captcha meta has account", meta != null
+                            && (!meta.optString("phone_number").isEmpty()
+                            || !meta.optString("email").isEmpty()));
+                    json(ex, 200, new JSONObject().put("captcha_token", "xl-cap").toString());
+                } else if ("GET:/drive/v1/files".equals(action)) {
+                    check("xunlei captcha sign meta", meta != null
+                            && meta.optString("captcha_sign").startsWith("1.")
+                            && !meta.optString("timestamp").isEmpty());
                     check("xunlei post-login captcha user", meta != null
                             && ("u-cap".equals(meta.optString("user_id"))
                             || "u-jwt".equals(meta.optString("user_id"))));
@@ -238,6 +247,8 @@ public final class PanLoginSelfTest {
                             && "dev-123".equals(ex.getRequestHeaders().getFirst("x-device-id")));
                     json(ex, 200, new JSONObject().put("captcha_token", "xl-cap-2").toString());
                 } else {
+                    check("xunlei captcha sign meta", meta != null
+                            && meta.optString("captcha_sign").startsWith("1."));
                     json(ex, 200, new JSONObject().put("captcha_token", "xl-cap").toString());
                 }
             } else if (path.equals("/xunlei/v1/auth/signin/token")) {

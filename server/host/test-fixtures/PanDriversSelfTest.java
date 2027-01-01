@@ -556,8 +556,8 @@ public final class PanDriversSelfTest {
             return;
         }
         if (capCase && !"cap-new".equals(header(ex, "X-Captcha-Token"))) {
-            // 旧 captcha_token 返回 HTTP 200 的 error_code=9（OpenList 同款场景）
-            sendJson(ex, 200, "{\"error\":\"captcha_invalid\",\"error_code\":9}");
+            // 迅雷上游对 captcha_invalid 实际返回 HTTP 400（error_code=9）
+            sendJson(ex, 400, "{\"error\":\"captcha_invalid\",\"error_code\":9}");
             return;
         }
         if (rest.equals("/drive/v1/files")) {

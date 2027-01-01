@@ -332,9 +332,8 @@ public final class PanLogin {
             } else {
                 meta.put("username", username);
             }
-            long ts = System.currentTimeMillis();
-            meta.put("timestamp", String.valueOf(ts));
-            meta.put("captcha_sign", captchaSign(ts));
+            // OpenList Thunder RefreshCaptchaTokenInLogin：登录态初始化只带账号标识，
+            // 不传 timestamp/captcha_sign（带上会被迅雷判 invalid captcha_sign）。
             JSONObject body = new JSONObject()
                     .put("action", "POST:/v1/auth/signin/token")
                     .put("captcha_token", "")

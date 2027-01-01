@@ -2158,9 +2158,17 @@ public final class PanLibrary {
          *    RefreshCaptchaTokenAtLogin 重新申请（action 与实际请求一致），写回账号中心并重试一次。
          */
         private JSONObject driveJson(JSONObject lib, String url, String action) throws Exception {
-            JSONObject j = json("GET", url, apiHeaders(lib, action), null);
-            if (!isCaptchaInvalid(j)) return j;
-            if (core.PanLogin.isXunleiWebToken(access(lib))) {
+            boolean web = core.PanLogin.isXunleiWebToken(access(lib));
+            try {
+                JSONObject j = json("GET", url, apiHeaders(lib, action), null);
+                if (!isCaptchaInvalid(j)) return j;
+            } catch (IOException e) {
+                // 迅雷 upstream 对 captcha_invalid 实际会返回 HTTP 400（JSON 体），
+                // text() 会先抛 IOException；这里同样视为验证码失效并刷新重试。
+                String m = e.getMessage() == null ? "" : e.getMessage();
+                if (!m.contains("captcha_invalid") && !m.contains("\"error_code\":9")) throw e;
+            }
+            if (web) {
                 dropWebCaptcha(lib, action);
                 return json("GET", url, apiHeaders(lib, action), null);
             }
