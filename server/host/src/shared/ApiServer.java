@@ -17010,6 +17010,8 @@ public class ApiServer {
     private static void handleDoubanCredits(HttpExchange ex) throws IOException {
         Map<String, String> q = query(ex);
         String id = q.getOrDefault("id", "").trim();
+        String title = q.getOrDefault("title", "").trim();
+        String year = q.getOrDefault("year", "").trim();
         JSONObject out = new JSONObject();
         JSONObject fb = new JSONObject();
         try {
@@ -17018,10 +17020,14 @@ public class ApiServer {
         }
         out = fb;
         try {
-            if (id.matches("\\d{4,12}")) {
-                String kind = "movie";
+            // id（豆瓣原生源）或 title+year（CMS/聚合源）二选一：后者先在豆瓣按片名匹配，
+            // 这样非豆瓣源也能拿到真实演员头像/角色，不再只能拿 vod_actor 名字串画首字圈。
+            String[] subject = doubanResolveSubject(id, title, year);
+            if (subject != null) {
+                id = subject[1];
+                String kind = subject[0];
                 JSONObject credits = null;
-                for (String k : new String[]{"movie", "tv"}) {
+                for (String k : new String[]{kind, kind.equals("movie") ? "tv" : "movie"}) {
                     JSONObject o = doubanJsonObject(doubanFrodoGet("/" + k + "/" + id + "/credits", 8_000));
                     if (o != null && o.optJSONArray("items") != null) {
                         credits = o;
@@ -17145,6 +17151,7 @@ public class ApiServer {
         String wantYear = year == null ? "" : year.trim();
         String[] best = null;
         String[] exactNoYear = null;
+        String[] prefixYear = null;
         String[] prefix = null;
         for (int i = 0; items != null && i < items.length(); i++) {
             JSONObject it = items.optJSONObject(i);
@@ -17160,18 +17167,25 @@ public class ApiServer {
             String norm = doubanNormTitle(ttitle);
             String ty = t.optString("year", "").trim();
             if (norm.equals(want)) {
-                if (wantYear.isEmpty() || ty.isEmpty() || ty.equals(wantYear)) {
+                if (wantYear.isEmpty() || ty.equals(wantYear)) {
                     best = new String[]{kind, tid};
-                    if (!wantYear.isEmpty() && ty.equals(wantYear)) break;
-                    if (wantYear.isEmpty()) break;
-                } else if (exactNoYear == null) {
-                    exactNoYear = new String[]{kind, tid};
+                    break;
                 }
-            } else if (prefix == null && norm.startsWith(want) && (wantYear.isEmpty() || ty.equals(wantYear))) {
-                prefix = new String[]{kind, tid};
+                if (exactNoYear == null) exactNoYear = new String[]{kind, tid};
+            } else if (norm.startsWith(want)) {
+                if (wantYear.isEmpty()) {
+                    if (prefix == null) prefix = new String[]{kind, tid};
+                } else if (ty.equals(wantYear)) {
+                    if (prefixYear == null) prefixYear = new String[]{kind, tid};
+                } else if (prefix == null) {
+                    prefix = new String[]{kind, tid};
+                }
             }
         }
         if (best != null) return best;
+        // 带年份时，「同名同年但标题带后缀」（如 庆余年 → 庆余年 第一季 2019）
+        // 必须优先于「完全同名但年份不符」（如 2030 动画版 庆余年），否则会拿错演员/推荐。
+        if (prefixYear != null) return prefixYear;
         if (exactNoYear != null) return exactNoYear;
         return prefix;
     }

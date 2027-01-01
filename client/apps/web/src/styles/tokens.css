@@ -3497,14 +3497,14 @@ html[data-mode='light'] .detail-control-panel {
 
 /* 选集货架：横向滑动；当前/上次看到高亮，其他保持安静 */
 .detail-ep-shelf-wrap {
-  margin-top: 0.9rem;
+  margin-top: 0.75rem;
 }
 .detail-ep-shelf {
   display: flex;
   overflow-x: auto;
   overflow-y: hidden;
   margin: 0 -0.15rem;
-  padding: 0.15rem 0.15rem 0.45rem;
+  padding: 0.15rem 0.15rem 0.4rem;
   -webkit-overflow-scrolling: touch;
 }
 .detail-ep-card {
@@ -3512,17 +3512,18 @@ html[data-mode='light'] .detail-control-panel {
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
-  justify-content: space-between;
-  width: 6.9rem;
-  min-height: 4.35rem;
-  margin-right: 0.6rem;
-  padding: 0.55rem 0.7rem;
+  align-items: center;
+  justify-content: center;
+  width: 4.7rem;
+  min-height: 3.25rem;
+  margin-right: 0.5rem;
+  padding: 0.4rem 0.45rem;
   border: 1px solid var(--color-line);
-  border-radius: 0.9rem;
+  border-radius: 0.8rem;
   background-color: var(--color-card);
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0));
   color: var(--color-ink-2);
-  text-align: left;
+  text-align: center;
   transition: transform 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
 .detail-ep-card:last-child {
@@ -3530,10 +3531,6 @@ html[data-mode='light'] .detail-control-panel {
 }
 .detail-ep-card--plain {
   justify-content: center;
-  min-height: 3.7rem;
-}
-.detail-ep-card--plain .detail-ep-card-top {
-  min-height: 0;
 }
 .detail-ep-card:hover {
   border-color: var(--color-line-hover);
@@ -3553,10 +3550,12 @@ html[data-mode='light'] .detail-control-panel {
 .detail-ep-card-top {
   display: flex;
   align-items: center;
-  min-height: 1rem;
+  justify-content: center;
+  width: 100%;
+  min-height: 1.1rem;
 }
 .detail-ep-card-no {
-  font-size: 1.35rem;
+  font-size: 1.08rem;
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.02em;
@@ -3567,13 +3566,17 @@ html[data-mode='light'] .detail-control-panel {
   color: var(--color-accent);
 }
 .detail-ep-card-tag {
-  margin-left: auto;
-  padding: 0.1rem 0.35rem;
+  display: block;
+  max-width: 100%;
+  margin-top: 0.26rem;
+  padding: 0.06rem 0.34rem;
+  overflow: hidden;
   border-radius: 999px;
-  background-color: rgba(0, 0, 0, 0.25);
+  background-color: rgba(255, 255, 255, 0.08);
   color: var(--color-ink-2);
-  font-size: 0.62rem;
+  font-size: 0.58rem;
   line-height: 1.25;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .detail-ep-card.is-playing .detail-ep-card-tag {
@@ -3583,20 +3586,20 @@ html[data-mode='light'] .detail-control-panel {
 }
 .detail-ep-card-new {
   flex: 0 0 auto;
-  width: 0.4rem;
-  height: 0.4rem;
-  margin-left: 0.35rem;
+  width: 0.35rem;
+  height: 0.35rem;
+  margin-left: 0.25rem;
   border-radius: 50%;
   background-color: var(--color-accent);
 }
 .detail-ep-card-name {
   display: block;
   max-width: 100%;
-  margin-top: 0.4rem;
+  margin-top: 0.25rem;
   overflow: hidden;
   color: var(--color-ink-3);
-  font-size: 0.68rem;
-  line-height: 1.25;
+  font-size: 0.62rem;
+  line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3604,11 +3607,81 @@ html[data-mode='light'] .detail-control-panel {
   color: var(--color-ink-2);
 }
 .detail-ep-shelf-hint {
-  margin-top: 0.35rem;
+  margin-top: 0.25rem;
   color: var(--color-ink-3);
   font-size: 0.68rem;
   line-height: 1.4;
   opacity: 0.85;
+}
+
+/* 单集影片（电影/单期）：紧凑的一枚正片入口，替代原来铺满整行的大数字卡 */
+.detail-single-ep {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 0.9rem;
+}
+.detail-single-ep-main {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.55rem;
+  max-width: 100%;
+  padding: 0.42rem 0.85rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.85rem;
+  background-color: var(--color-card);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0));
+  color: var(--color-ink);
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: left;
+  transition: transform 0.14s ease, background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.detail-single-ep-main:hover {
+  border-color: var(--color-line-hover);
+  background-color: var(--color-card-hover);
+}
+.detail-single-ep-main:active {
+  transform: scale(0.97);
+}
+.detail-single-ep-main.is-current {
+  border-color: var(--color-accent);
+  background-color: var(--color-card-hover);
+}
+.detail-single-ep-main.is-playing {
+  color: var(--color-accent);
+}
+.detail-single-ep-main svg {
+  flex: 0 0 auto;
+  margin-right: 0.4rem;
+}
+.detail-single-ep-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-single-ep-tag {
+  flex: 0 0 auto;
+  margin-left: 0.5rem;
+  padding: 0.08rem 0.4rem;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--color-ink-2);
+  font-size: 0.62rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.detail-single-ep-main.is-playing .detail-single-ep-tag {
+  background-color: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: 600;
+}
+.detail-single-ep-cache {
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 /* 演员 / 推荐分区：两块统一玻璃卡片，不抢主栏视觉 */
@@ -3684,7 +3757,7 @@ html[data-mode='light'] .detail-rec-section {
   border: 1px solid var(--color-line-hover);
   border-radius: 50%;
   background-color: var(--color-elevated);
-  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.02));
+  background-image: radial-gradient(circle at 32% 24%, rgba(45, 212, 191, 0.26), rgba(255, 255, 255, 0.03) 68%);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
 }
 .detail-cast-avatar--lg {
@@ -3702,7 +3775,7 @@ html[data-mode='light'] .detail-rec-section {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--color-ink-3);
+  color: var(--color-ink-2);
   font-size: 1.3rem;
   font-weight: 600;
 }
@@ -3723,6 +3796,17 @@ html[data-mode='light'] .detail-rec-section {
   color: inherit;
   font-size: 0.76rem;
   line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-cast-role {
+  display: block;
+  width: 100%;
+  margin-top: 0.12rem;
+  overflow: hidden;
+  color: var(--color-ink-3);
+  font-size: 0.62rem;
+  line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4036,6 +4120,9 @@ html[data-mode='light'] .detail-rec-section {
   .detail-cast-name {
     font-size: 0.68rem;
   }
+  .detail-cast-role {
+    font-size: 0.58rem;
+  }
   .detail-rec-card {
     width: 6.2rem;
     margin-right: 0.65rem;
@@ -4044,22 +4131,19 @@ html[data-mode='light'] .detail-rec-section {
     font-size: 0.72rem;
   }
   .detail-ep-card {
-    width: 6.1rem;
-    margin-right: 0.5rem;
+    width: 4.35rem;
+    margin-right: 0.42rem;
   }
   .detail-ep-card-no {
-    font-size: 1.2rem;
+    font-size: 1.04rem;
   }
   .detail-ep-head-actions {
-    width: 100%;
-    margin-top: 0.55rem;
-    margin-left: 0;
+    margin-left: auto;
   }
   .detail-ep-head-actions .detail-soft-btn {
-    margin-right: 0.45rem;
-    margin-left: 0;
-    padding: 0.32rem 0.65rem;
-    font-size: 0.7rem;
+    margin-left: 0.35rem;
+    padding: 0.32rem 0.58rem;
+    font-size: 0.68rem;
   }
   .detail-source-pill {
     padding: 0.35rem 0.8rem;

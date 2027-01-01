@@ -2203,7 +2203,7 @@ const actorCards = computed<ActorCard[]>(() => {
         id: a.id || '',
         name: a.name,
         avatar: a.avatar || '',
-        role: a.role || '',
+        role: a.role && a.role !== '演员' ? a.role : '',
       }))
   }
   if (biliUgcId.value) return []
@@ -2217,30 +2217,42 @@ function onCastAvatarError(ev: Event): void {
   if (img) img.style.display = 'none'
 }
 
+let creditSeq = 0
+
+/**
+ * 演员卡数据：豆瓣原生源直接按 id 取 /credits；其他源（CMS/聚合）
+ * 按片名 + 年份在豆瓣匹配条目再取——否则只有 vod_actor 名字串，卡片永远是一排
+ * 首字灰圈，既没有头像也没有角色。匹配不到时仍保留首字名字卡兜底。
+ */
 async function loadCredits() {
+  const seq = ++creditSeq
   creditActors.value = []
   creditMeta.value = { genre: '', duration: '', language: '' }
-  if (site !== 'Douban') return
-  const vid = item.value?.vod_id || id
-  if (!/^\d{4,12}$/.test(String(vid))) return
+  if (isBiliSite.value) return
+  const vid = String(item.value?.vod_id || id || '').trim()
+  const title = String(item.value?.vod_name || '').trim()
+  const year = String(item.value?.vod_year || item.value?.vod_pubdate || '').slice(0, 4)
+  const isDoubanId = site === 'Douban' && /^\d{4,12}$/.test(vid)
+  if (!isDoubanId && !title) return
   try {
-    const r = await fetchDoubanCredits(String(vid))
-    if (r) {
-      creditMeta.value = {
-        genre: String(r.genre || ''),
-        duration: String(r.duration || ''),
-        language: String(r.language || ''),
-      }
-      if (Array.isArray(r.actors)) {
-        creditActors.value = r.actors
-          .filter((a) => a && String(a.name || '').trim())
-          .map((a) => ({
-            id: a.id ? String(a.id) : '',
-            name: String(a.name).trim(),
-            avatar: String(a.avatar || ''),
-            role: String(a.role || ''),
-          }))
-      }
+    const r = isDoubanId
+      ? await fetchDoubanCredits(vid)
+      : await fetchDoubanCredits({ title, year })
+    if (seq !== creditSeq || !r) return
+    creditMeta.value = {
+      genre: String(r.genre || ''),
+      duration: String(r.duration || ''),
+      language: String(r.language || ''),
+    }
+    if (Array.isArray(r.actors)) {
+      creditActors.value = r.actors
+        .filter((a) => a && String(a.name || '').trim())
+        .map((a) => ({
+          id: a.id ? String(a.id) : '',
+          name: String(a.name).trim(),
+          avatar: String(a.avatar || ''),
+          role: String(a.role || ''),
+        }))
     }
   } catch {
     /* 拉不到就保持文本/名字卡形态，不影响详情页 */
@@ -2797,6 +2809,16 @@ const shelfItems = computed(() => {
   const start = Math.max(0, Math.min(anchor - Math.floor(SHELF_MAX / 2), total - SHELF_MAX))
   return eps.slice(start, start + SHELF_MAX).map((ep, i) => ({ ep, index: start + i }))
 })
+
+/** 单集影片只展示一枚紧凑的正片入口；多集才铺横向货架 */
+const singleEp = computed(() => (shelfItems.value.length === 1 ? shelfItems.value[0] : null))
+
+function playSingleEp(): void {
+  const s = singleEp.value
+  if (!s) return
+  haptic(8)
+  play(s.ep)
+}
 
 function epTileNo(name: string, index: number): string {
   const n = epNoOf(name) || index + 1
@@ -3735,14 +3757,13 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <div class="detail-ep-head mt-6">
+          <div v-if="epCount > 1" class="detail-ep-head mt-5">
             <div class="detail-ep-title-row">
               <h2 class="text-sm font-medium text-ink-2">剧集</h2>
-              <span class="ml-2 text-[11px] text-ink-3">当前线路 {{ epCount }} 集</span>
+              <span class="ml-2 text-[11px] text-ink-3">{{ epCount }} 集</span>
             </div>
             <div class="detail-ep-head-actions">
               <button
-                v-if="epCount > 1"
                 type="button"
                 data-all-eps-trigger
                 class="detail-soft-btn"
@@ -3782,11 +3803,44 @@ onBeforeUnmount(() => {
           </div>
 
           <!--
+            单集影片（电影/单期）只给一枚紧凑的正片入口 + 离线缓存：
+            原来沿用货架大数字卡，一张「01 正在播放 正片」的空卡片占满整行，
+            既丑又把演员/推荐顶到首屏外。多集剧集仍走下方横向货架。
+          -->
+          <div v-if="epCount === 1 && singleEp" class="detail-single-ep">
+            <button
+              type="button"
+              class="detail-single-ep-main"
+              :class="{
+                'is-current': shelfTag(singleEp.index) !== '',
+                'is-playing': inlineActive && inlineLineIndex === activeLine && inlineEpIndex === singleEp.index,
+              }"
+              :title="singleEp.ep.name"
+              @click="playSingleEp"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+              <span class="detail-single-ep-name">{{ singleEp.ep.name || '正片' }}</span>
+              <span v-if="shelfTag(singleEp.index)" class="detail-single-ep-tag">{{ shelfTag(singleEp.index) }}</span>
+            </button>
+            <button
+              type="button"
+              class="detail-soft-btn detail-single-ep-cache"
+              :disabled="cacheBusy || !epCount"
+              :title="`把「${lines[activeLine]?.name || ''}」这集加入离线缓存队列`"
+              @click="cacheSeason"
+            >
+              {{ cacheBusy ? '准备中…' : '缓存本片' }}
+            </button>
+          </div>
+
+          <!--
             选集货架（2027-01-01）：默认只展示当前集附近的一排卡片（对齐 CatTV EpisodeRow），
             完整分段网格收进「全部 N 集」面板。货架是横向滚动，不抢页面纵向空间；
             首屏不再出现几十个数字格，横屏内嵌播放时右栏也能完整落在视口内。
           -->
-          <div v-if="shelfItems.length" class="detail-ep-shelf-wrap">
+          <div v-if="epCount > 1 && shelfItems.length" class="detail-ep-shelf-wrap">
             <div ref="shelfEl" class="detail-ep-shelf no-scrollbar" role="list" aria-label="附近剧集">
               <button
                 v-for="{ ep, index } in shelfItems"
@@ -3797,7 +3851,7 @@ onBeforeUnmount(() => {
                 :class="{
                   'is-current': shelfTag(index) !== '',
                   'is-playing': inlineActive && inlineLineIndex === activeLine && inlineEpIndex === index,
-                  'detail-ep-card--plain': !epTileSub(ep.name),
+                  'detail-ep-card--plain': !epTileSub(ep.name) && !shelfTag(index),
                 }"
                 :data-shelf-index="index"
                 :title="isNewEp(index) ? `${ep.name} · 自上次看新增` : ep.name"
@@ -3806,10 +3860,10 @@ onBeforeUnmount(() => {
               >
                 <span class="detail-ep-card-top">
                   <span class="detail-ep-card-no">{{ epTileNo(ep.name, index) }}</span>
-                  <span v-if="shelfTag(index)" class="detail-ep-card-tag">{{ shelfTag(index) }}</span>
                   <span v-if="isNewEp(index)" class="detail-ep-card-new" aria-hidden="true"></span>
                 </span>
-                <span v-if="epTileSub(ep.name)" class="detail-ep-card-name">{{ ep.name }}</span>
+                <span v-if="shelfTag(index)" class="detail-ep-card-tag">{{ shelfTag(index) }}</span>
+                <span v-else-if="epTileSub(ep.name)" class="detail-ep-card-name">{{ ep.name }}</span>
               </button>
             </div>
             <div v-if="epCount > SHELF_MAX" class="detail-ep-shelf-hint">
@@ -3914,6 +3968,7 @@ onBeforeUnmount(() => {
               />
             </span>
             <span class="detail-cast-name">{{ a.name }}</span>
+            <span v-if="a.role" class="detail-cast-role">{{ a.role }}</span>
           </button>
         </div>
       </section>

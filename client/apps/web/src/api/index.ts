@@ -996,8 +996,18 @@ export interface DoubanCredits {
   language?: string
 }
 
-export async function fetchDoubanCredits(id: string): Promise<DoubanCredits> {
-  return request<DoubanCredits>(`/api/douban/credits?id=${encodeURIComponent(id)}`, { timeout: 12_000 })
+export interface DoubanCreditsParams {
+  id?: string
+  title?: string
+  year?: string
+}
+export async function fetchDoubanCredits(params: string | DoubanCreditsParams): Promise<DoubanCredits> {
+  const p: DoubanCreditsParams = typeof params === 'string' ? { id: params } : params
+  const qs: string[] = []
+  if (p.id) qs.push(`id=${encodeURIComponent(p.id)}`)
+  if (p.title) qs.push(`title=${encodeURIComponent(p.title)}`)
+  if (p.year) qs.push(`year=${encodeURIComponent(p.year)}`)
+  return request<DoubanCredits>(`/api/douban/credits?${qs.join('&')}`, { timeout: 12_000 })
 }
 
 /** 豆瓣相关推荐（2027-01-01）：id 或 title+year 二选一，后端自动解析条目并取 /recommendations。 */
