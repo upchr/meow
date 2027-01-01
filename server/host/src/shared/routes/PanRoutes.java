@@ -205,7 +205,7 @@ public final class PanRoutes {
     private static final Pan[] PANS = new Pan[]{
             new Pan("quark", "夸克网盘", ".quark_cookie.txt", "qr",
                     new String[]{"qr", "cookie", "token"},
-                    "扫码登录或粘贴 Cookie 播放最流畅；OpenList Token 仅下载直链，非会员限速约 0.1~0.2MB/s，在线视频容易卡顿/打不开"),
+                    "扫码或 Cookie 播放流畅；OpenList Token 直链限速约 0.1~0.2MB/s"),
             new Pan("uc", "UC 网盘", ".uc_cookie.txt", "qr",
                     new String[]{"qr", "cookie"},
                     "扫码登录，或粘贴 Cookie"),

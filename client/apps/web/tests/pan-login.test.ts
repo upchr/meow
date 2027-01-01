@@ -527,7 +527,7 @@ describe('网盘登录弹层：多方式切换与扫码状态', async () => {
     expect(aliText).toContain('获取 OpenList Token：')
     expect(aliText).toContain('风险自负，猫窝不承担相关责任')
     expect(aliText).not.toContain('含刷新令牌：片库访问时')
-    expect(aliText).not.toContain('只能获取下载直链')
+    expect(aliText).not.toContain('仅下载直链')
     w.unmount()
 
     const q = await openWith('quark')
@@ -544,8 +544,8 @@ describe('网盘登录弹层：多方式切换与扫码状态', async () => {
     expect(document.querySelector('textarea')?.getAttribute('placeholder')).toBe(aliPlaceholder)
     const quarkOpenText = document.body.textContent || ''
     expect(quarkOpenText).toContain('获取 OpenList Token：')
-    expect(quarkOpenText).toContain('只能获取下载直链')
-    expect(quarkOpenText).toContain('非会员限速约 0.1~0.2MB/s')
+    expect(quarkOpenText).toContain('仅下载直链')
+    expect(quarkOpenText).toContain('0.1~0.2MB/s')
     q.unmount()
   })
 

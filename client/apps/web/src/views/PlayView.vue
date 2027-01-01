@@ -5383,7 +5383,7 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
       stage: 'resolve',
       source: 'origin',
       retryable: true,
-      userMessage: '夸克 OpenList Token 只能获取下载直链（非会员约 0.1~0.2MB/s），视频加载不出来；请到「设置 → 网盘登录 → 夸克」改用扫码或 Cookie 登录',
+      userMessage: 'OpenList Token 直链限速，请到「设置 → 网盘登录 → 夸克」改用扫码或 Cookie 登录',
       detail: msg,
       line: failureObj.line,
       traceId,

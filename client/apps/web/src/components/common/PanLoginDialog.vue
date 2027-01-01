@@ -1438,7 +1438,7 @@ onBeforeUnmount(() => {
                     v-if="activeId === 'quark'"
                     class="mt-1 text-[10px] leading-relaxed text-warn"
                   >
-                    夸克 OpenList Token 只能获取下载直链（非会员限速约 0.1~0.2MB/s），在线视频容易卡顿或打不开；想流畅播放请返回用「扫码登录」或「粘贴 Cookie」。
+                    OpenList Token 仅下载直链；非会员限速约 0.1~0.2MB/s，建议改用扫码或 Cookie。
                   </div>
                 </div>
                 <div
