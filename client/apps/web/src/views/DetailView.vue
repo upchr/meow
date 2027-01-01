@@ -1769,9 +1769,28 @@ function flushInlineProgress(notify = false) {
 /** 是否允许这一轮内嵌播放恢复到历史进度（从第 1 集看时显式关掉） */
 let inlineResumeAllowed = true
 
+/**
+ * TV 遥控进详情后，顶部搜索框可能还留着真实 DOM 焦点（输入框）；播放器会把
+ * 合成方向键当成"正在输入"忽略，focusFirstCtrlButton 也会因 activeElement 是
+ * INPUT 直接放弃，导致小窗播放时方向键唤不出控制栏/浮层。开播前把输入焦点还回页面。
+ */
+function blurTypingFocus() {
+  const ae = document.activeElement as HTMLElement | null
+  if (!ae) return
+  const tag = ae.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || ae.isContentEditable) {
+    try {
+      ae.blur()
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
 async function startInline(ep: InlineEpisode, lineIdx = activeLine.value, opts: { noResume?: boolean } = {}) {
   const line = lines.value[lineIdx]
   if (!line) return
+  blurTypingFocus()
   clearInlineRecover()
   const idx = line.episodes.findIndex((e) => e.url === ep.url && e.name === ep.name)
   const targetEp = idx >= 0 ? line.episodes[idx] : ep

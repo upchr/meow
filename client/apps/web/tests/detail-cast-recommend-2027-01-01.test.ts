@@ -66,6 +66,42 @@ describe('详情页升级：相关推荐', () => {
     expect(detail).toContain('openRecommend')
     expect(detail).toContain('v-if="!isBiliSite && (recItems.length || recLoading)"')
   })
+
+  it('同片名不同季：片名归一化第X季/Season N，匹配优先同年并带短缓存', () => {
+    expect(host).toContain('doubanSeasonNum')
+    expect(host).toContain('第\\\\s*([0-9０-９零〇一二三四五六七八九十两]+)\\\\s*季')
+    expect(host).toContain('(?i)\\\\bseason')
+    expect(host).toContain('if (prefixYear != null) return prefixYear')
+    // 重复进详情 / credits 与 recommend 并发时，搜索与上游结果走短缓存
+    expect(host).toContain('DOUBAN_GET_CACHE')
+    expect(host).toContain('DOUBAN_SEARCH_LOCK')
+    expect(host).toContain('DOUBAN_SEARCH_TTL_MS')
+  })
+})
+
+describe('详情页升级：TV 方向键聚焦', () => {
+  const detail = read('views/DetailView.vue')
+  const css = read('styles/tokens.css')
+
+  it('新增单集/选集/演员/推荐卡片全部是原生 button，可被 tv-nav 几何选焦', () => {
+    for (const cls of [
+      'detail-single-ep-main',
+      'detail-single-ep-cache',
+      'detail-ep-card',
+      'detail-cast-card',
+      'detail-rec-card',
+      'detail-inline-pill',
+    ]) {
+      expect(detail).toMatch(new RegExp(`<button[^>]*class="[^"]*\\b${cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`))
+    }
+    // 不能把这些新控件排除在 tv-nav 之外；焦点环由 tv-nav 的 .meow-tv-focus 统一画
+    expect(detail).not.toMatch(/detail-(?:cast|rec|ep|single-ep)[^>]*data-tv-skip/)
+    expect(css).not.toContain('.detail-cast-card .meow-tv-focus')
+    expect(css).toContain('html[data-input=\'touch\'] .meow-tv-focus')
+    // 小窗开播前清掉残留输入框焦点，否则遥控方向键会被当成输入而唤不出控制栏
+    expect(detail).toContain('function blurTypingFocus()')
+    expect(detail).toContain('blurTypingFocus()\n  clearInlineRecover()')
+  })
 })
 
 describe('详情页升级：选集货架与全部剧集面板', () => {
@@ -118,6 +154,8 @@ describe('详情页升级：小窗浮层自动淡出 / 倒序切换 / 竖屏继�
     expect(detail).toContain('detail-inline-chrome-hidden')
     expect(css).toContain('.detail-inline-chrome-hidden .detail-inline-actions')
     expect(css).toContain('visibility: hidden;')
+    // 遥控 key 模式浮层不能靠 DOM keydown 唤回，必须常显可聚焦
+    expect(css).toContain("html[data-tv='1'][data-input='key'] .detail-inline-chrome-hidden .detail-inline-actions")
   })
 
   it('全部剧集支持正/倒序切换，仍按源原始下标播放与标新', () => {

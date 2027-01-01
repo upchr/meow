@@ -4197,6 +4197,15 @@ html[data-mode='light'] .detail-rec-section {
   transform: translateY(-0.25rem);
   transition: opacity 0.28s ease, transform 0.28s ease, visibility 0s linear 0.28s;
 }
+/* TV 遥控/键盘模式：虚拟焦点移动不会产生 DOM keydown，靠按键监听唤不回淡出浮层；
+   key 模式下让顶部浮层常显，保证「展开 / 关闭」始终能被方向键聚焦（触摸模式仍自动淡出）。 */
+html[data-tv='1'][data-input='key'] .detail-inline-chrome-hidden .detail-inline-title-pill,
+html[data-tv='1'][data-input='key'] .detail-inline-chrome-hidden .detail-inline-actions {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+}
 
 /* 全部剧集面板正/倒序切换（对齐 CatTV EpisodeRow） */
 .detail-ep-order-btn {

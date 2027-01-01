@@ -16941,19 +16941,66 @@ public class ApiServer {
     private static final String DOUBAN_FRODO_UA = "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) "
             + "Chrome/53.0.2785.143 Safari/537.36 MicroMessenger/7.0.9.501 "
             + "NetType/WIFI MiniProgramEnv/Windows WindowsWechat";
+    /** 豆瓣只读 GET 短缓存（10 分钟；搜索 30 分钟）：重复进详情不重复打上游，也避开并发限流。 */
+    private static final long DOUBAN_GET_TTL_MS = 10 * 60_000L;
+    private static final long DOUBAN_SEARCH_TTL_MS = 30 * 60_000L;
+    private static final Map<String, String[]> DOUBAN_GET_CACHE = new ConcurrentHashMap<>();
+    private static final Object DOUBAN_SEARCH_LOCK = new Object();
 
     /**
      * 调 frodo 的只读 GET。frodo 对 Referer/UA 做来源校验，普通浏览器 UA 直接 400/418，
      * 必须与 jar 内 csp_Douban 一致（微信小程序那套头）。
+     *
+     * <p>带短 TTL 缓存：详情页的演员（credits）与相关推荐（recommend）对同一个
+     * 条目会反复打开，非豆瓣源还会先查一次 /search/movie；缓存后二次进入近即时返回。
+     * 只缓存看起来正常的条目/列表/搜索 JSON，错误/空结果不落缓存；按条数封顶防膨胀。
+     * 搜索请求单独串行化：credits 与 recommend 并发首开时只打一次同名搜索。
      */
     private static String doubanFrodoGet(String pathAndQuery, int timeoutMs) {
+        long now = System.currentTimeMillis();
+        String[] hit = DOUBAN_GET_CACHE.get(pathAndQuery);
+        if (hit != null && hit.length == 2) {
+            try {
+                if (Long.parseLong(hit[1]) > now) return hit[0];
+            } catch (Throwable ignore) {
+            }
+        }
+        if (pathAndQuery.startsWith("/search/")) {
+            synchronized (DOUBAN_SEARCH_LOCK) {
+                now = System.currentTimeMillis();
+                hit = DOUBAN_GET_CACHE.get(pathAndQuery);
+                if (hit != null && hit.length == 2) {
+                    try {
+                        if (Long.parseLong(hit[1]) > now) return hit[0];
+                    } catch (Throwable ignore) {
+                    }
+                }
+                return doubanFrodoGetUncached(pathAndQuery, timeoutMs, now);
+            }
+        }
+        return doubanFrodoGetUncached(pathAndQuery, timeoutMs, now);
+    }
+
+    private static String doubanFrodoGetUncached(String pathAndQuery, int timeoutMs, long now) {
         String sep = pathAndQuery.indexOf('?') >= 0 ? "&" : "?";
         String url = DOUBAN_FRODO_BASE + pathAndQuery + sep + "apikey=" + DOUBAN_FRODO_KEY;
+        String body;
         try {
-            return fetchText(url, timeoutMs, DOUBAN_FRODO_REFERER, DOUBAN_FRODO_UA);
+            body = fetchText(url, timeoutMs, DOUBAN_FRODO_REFERER, DOUBAN_FRODO_UA);
         } catch (Throwable t) {
             return null;
         }
+        if (body != null && body.length() > 1) {
+            String t = body.trim();
+            boolean okShape = t.startsWith("[") || t.contains("\"items\"") || t.contains("\"actors\"")
+                    || t.contains("\"title\"") || t.contains("\"name\"");
+            if (okShape) {
+                if (DOUBAN_GET_CACHE.size() > 384) DOUBAN_GET_CACHE.clear();
+                long ttl = pathAndQuery.startsWith("/search/") ? DOUBAN_SEARCH_TTL_MS : DOUBAN_GET_TTL_MS;
+                DOUBAN_GET_CACHE.put(pathAndQuery, new String[]{body, String.valueOf(now + ttl)});
+            }
+        }
+        return body;
     }
 
     private static JSONObject doubanJsonObject(String body) {
@@ -17120,9 +17167,72 @@ public class ApiServer {
         sendJson(ex, 200, out.toString());
     }
 
+    /** 中文/阿拉伯季号统一成数字（用于「第X季 / Season X」归一，最多两位）。 */
+    private static String doubanSeasonNum(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String s = raw.trim();
+        if (s.matches("\\d{1,2}")) return String.valueOf(Integer.parseInt(s));
+        int total = 0;
+        int cur = 0;
+        boolean any = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            int d = -1;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= '０' && c <= '９') d = c - '０';
+            else if (c == '零' || c == '〇') d = 0;
+            else if (c == '一') d = 1;
+            else if (c == '二' || c == '两') d = 2;
+            else if (c == '三') d = 3;
+            else if (c == '四') d = 4;
+            else if (c == '五') d = 5;
+            else if (c == '六') d = 6;
+            else if (c == '七') d = 7;
+            else if (c == '八') d = 8;
+            else if (c == '九') d = 9;
+            if (d >= 0) {
+                cur = d;
+                any = true;
+            } else if (c == '十') {
+                if (cur == 0) cur = 1;
+                total += cur * 10;
+                cur = 0;
+                any = true;
+            } else {
+                return "";
+            }
+        }
+        if (!any) return "";
+        int n = total + cur;
+        return n > 0 ? String.valueOf(n) : "";
+    }
+
+    /**
+     * 片名归一：去空白/标点，并把「第X季 / Season X」统一写成紧贴片名的数字后缀。
+     * 这样「庆余年 第二季」「庆余年2」「庆余年 season 2」落到同一个 key 上，
+     * 同片名不同季不会被误判为同名条目（演员/推荐按年份+季号精确匹配）。
+     */
     private static String doubanNormTitle(String s) {
         if (s == null) return "";
-        return s.replaceAll("[\\s·:：\\-—\\[\\]【】()（）《》]", "").toLowerCase(Locale.ROOT);
+        String t = s.trim();
+        java.util.regex.Matcher sm = java.util.regex.Pattern
+                .compile("(?i)\\bseason\\s*0*(\\d{1,2})\\b").matcher(t);
+        StringBuffer sb = new StringBuffer();
+        while (sm.find()) {
+            sm.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(sm.group(1)));
+        }
+        sm.appendTail(sb);
+        t = sb.toString();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("第\\s*([0-9０-９零〇一二三四五六七八九十两]+)\\s*季").matcher(t);
+        sb = new StringBuffer();
+        while (m.find()) {
+            String n = doubanSeasonNum(m.group(1));
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(n.isEmpty() ? m.group(0) : n));
+        }
+        m.appendTail(sb);
+        t = sb.toString();
+        return t.replaceAll("[\\s·:：\\-—\\[\\]【】()（）《》]", "").toLowerCase(Locale.ROOT);
     }
 
     /**
