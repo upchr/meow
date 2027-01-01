@@ -137,9 +137,11 @@ const STATUS = vi.hoisted(() => ({
  * 对不上时会静默失效（列表一片空白，看起来像组件写错）。直接桩 fetch 更贴近
  * 真实调用链——api/pan.ts 本来就是薄薄一层 fetch。
  */
-function stubPanApi(): void {
+function stubPanApi(): string[] {
+  const calls: string[] = []
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const url = String(input)
+    calls.push(url)
     const json = (body: unknown) => ({
       ok: true,
       status: 200,
@@ -161,6 +163,7 @@ function stubPanApi(): void {
     if (url.includes('/api/pan/paste/status')) return json({ ok: true, state: 'pending' })
     return json({ ok: true })
   }) as unknown as typeof fetch
+  return calls
 }
 
 describe('网盘登录弹层：多网盘渲染与切换', async () => {
@@ -233,6 +236,156 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
     expect(document.querySelector('textarea')).not.toBeNull()
     expect(document.body.textContent || '').toContain('手机扫码粘贴')
     qrW.unmount()
+  })
+
+  it('手机扫码粘贴只在大屏/横屏显示；竖屏移动端 TV / iOS 隐藏且不启动粘贴会话', async () => {
+    const { refreshShellIdentity } = await import('../src/compat/deviceProfile')
+    const win = window as unknown as { meowTv?: unknown; meowIos?: unknown }
+    const setViewport = (w: number, h: number, shell?: 'tv' | 'ios') => {
+      delete win.meowTv
+      delete win.meowIos
+      if (shell === 'tv') win.meowTv = { platform: 'android' }
+      if (shell === 'ios') win.meowIos = { platform: 'ios' }
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: w })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: h })
+      refreshShellIdentity()
+    }
+    const restore = () => {
+      delete win.meowTv
+      delete win.meowIos
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 })
+      refreshShellIdentity()
+    }
+    try {
+      for (const [name, w, h, shell] of [
+        ['iOS 竖屏', 390, 844, 'ios'],
+        ['iOS 平板横屏', 1180, 820, 'ios'],
+        ['竖屏 TV 壳', 1080, 1920, 'tv'],
+        ['手机横屏', 844, 390, 'ios'],
+      ] as const) {
+        setViewport(w, h, shell)
+        const calls = stubPanApi()
+        const dlg = mount(Dialog, { props: { open: true, site: 'baidu' } })
+        await new Promise((r) => setTimeout(r, 20))
+        await dlg.vm.$nextTick()
+        expect(document.body.textContent || '', name).not.toContain('手机扫码粘贴')
+        expect(document.querySelector('textarea'), `${name} 仍可直接粘贴`).not.toBeNull()
+        expect(calls.some((u) => u.includes('/api/pan/paste/start')), `${name} 不应启动粘贴页`).toBe(false)
+        dlg.unmount()
+        document.body.innerHTML = ''
+      }
+      for (const [name, w, h, shell] of [
+        ['TV 大屏横屏', 1920, 1080, 'tv'],
+        ['PC 横屏', 1440, 900, undefined],
+      ] as const) {
+        setViewport(w, h, shell)
+        const calls = stubPanApi()
+        const dlg = mount(Dialog, { props: { open: true, site: 'baidu' } })
+        await new Promise((r) => setTimeout(r, 20))
+        await dlg.vm.$nextTick()
+        expect(document.body.textContent || '', name).toContain('手机扫码粘贴')
+        expect(document.body.textContent || '', name).toContain('http://192.168.1.10:45678/p/ptk')
+        expect(calls.some((u) => u.includes('/api/pan/paste/start')), name).toBe(true)
+        dlg.unmount()
+        document.body.innerHTML = ''
+      }
+    } finally {
+      restore()
+      document.body.innerHTML = ''
+    }
+  })
+
+  it('弹层打开时从大屏横屏转成竖屏移动端，会隐藏粘贴页并取消后端会话', async () => {
+    const { refreshShellIdentity } = await import('../src/compat/deviceProfile')
+    const win = window as unknown as { meowIos?: unknown }
+    try {
+      delete win.meowIos
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+      refreshShellIdentity()
+      const calls = stubPanApi()
+      const w = mount(Dialog, { props: { open: true, site: 'baidu' } })
+      await new Promise((r) => setTimeout(r, 20))
+      await w.vm.$nextTick()
+      expect(document.body.textContent || '').toContain('手机扫码粘贴')
+      expect(calls.some((u) => u.includes('/api/pan/paste/start'))).toBe(true)
+
+      win.meowIos = { platform: 'ios' }
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+      refreshShellIdentity()
+      window.dispatchEvent(new Event('resize'))
+      await new Promise((r) => setTimeout(r, 220))
+      await w.vm.$nextTick()
+      expect(document.body.textContent || '').not.toContain('手机扫码粘贴')
+      expect(calls.some((u) => u.includes('/api/pan/paste/cancel'))).toBe(true)
+      w.unmount()
+    } finally {
+      delete win.meowIos
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 })
+      refreshShellIdentity()
+      document.body.innerHTML = ''
+    }
+  })
+
+  it('粘贴页二维码请求在飞时转成竖屏移动端，旧响应会被回收且不重新显示', async () => {
+    const { refreshShellIdentity } = await import('../src/compat/deviceProfile')
+    const win = window as unknown as { meowIos?: unknown }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let resolveStart: ((v: any) => void) | null = null
+    const calls: string[] = []
+    vi.stubGlobal('fetch', (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      calls.push(url)
+      const json = (body: unknown) => ({
+        ok: true,
+        status: 200,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      })
+      if (url.includes('/api/pan/status')) return json(STATUS)
+      if (url.includes('/api/pan/paste/start')) {
+        return await new Promise((resolve) => {
+          resolveStart = () => resolve(json({ ok: true, token: 'ptk-late', url: 'http://192.168.1.10:45678/p/ptk-late', site: 'baidu', expiresIn: 240 }))
+        })
+      }
+      if (url.includes('/api/pan/paste/status')) return json({ ok: true, state: 'pending' })
+      return json({ ok: true })
+    }) as unknown as typeof fetch)
+    try {
+      delete win.meowIos
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+      refreshShellIdentity()
+      const w = mount(Dialog, { props: { open: true, site: 'baidu' } })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(resolveStart).not.toBeNull()
+      expect(calls.some((u) => u.includes('/api/pan/paste/start'))).toBe(true)
+
+      win.meowIos = { platform: 'ios' }
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+      refreshShellIdentity()
+      window.dispatchEvent(new Event('resize'))
+      await new Promise((r) => setTimeout(r, 220))
+
+      resolveStart!(null)
+      await new Promise((r) => setTimeout(r, 20))
+      await w.vm.$nextTick()
+      expect(calls.some((u) => u.includes('/api/pan/paste/cancel'))).toBe(true)
+      expect(calls.some((u) => u.includes('/api/pan/paste/status'))).toBe(false)
+      expect(document.body.textContent || '').not.toContain('手机扫码粘贴')
+      expect(document.body.textContent || '').not.toContain('ptk-late')
+      w.unmount()
+    } finally {
+      delete win.meowIos
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 })
+      refreshShellIdentity()
+      document.body.innerHTML = ''
+    }
   })
 
   it('已登录网盘显示退出登录，二次确认后调用 DELETE 并刷新状态', async () => {

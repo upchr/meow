@@ -37,6 +37,7 @@ import {
   type PanSiteStatus,
 } from '@/api/pan'
 import { currentShell } from '@/compat/shell'
+import { isLandscapeViewport, isMobileForm } from '@/compat/deviceForm'
 import { openLiveWebPage } from '@/api/nativeBridge'
 import { qrSvg } from '@/utils/qr'
 
@@ -112,6 +113,19 @@ let qrDeadlineAt = 0
 let lastQrResumeKick = 0
 let pastePolling = false
 let pasteEpoch = 0
+let pasteViewportTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * 手机扫码粘贴页只服务「大屏、横屏」：TV 大屏横屏 / PC 横屏（遥控器或手边没键盘）。
+ * phone / tablet 形态（含装在手机上的 TV 壳竖屏、iOS 手机横竖屏）以及任何 iOS 壳
+ * 本机就能直接粘贴，再展示一个让自己扫自己的二维码既多余又占空间。
+ * 复用 deviceForm 现有形态判定：phone / tablet 统称移动形态。
+ */
+function pasteScanAllowedNow(): boolean {
+  // iPad 横屏会被 resolveForm 按布局密度归为 desktop，但 iOS 壳仍属移动端，统一不展示
+  return !isMobileForm() && isLandscapeViewport() && currentShell() !== 'ios'
+}
+const pasteScanAllowed = ref(pasteScanAllowedNow())
 
 /** 扫码轮询间隔：后端只在前端请求时向上游查一次，不能靠后端自己轮询。 */
 const QR_POLL_INTERVAL_MS = 1500
@@ -505,16 +519,21 @@ function resumeQrPolling(): void {
 }
 
 function onVisibilityChange(): void {
-  if (document.visibilityState === 'visible') resumeQrPolling()
+  if (document.visibilityState !== 'visible') return
+  resumeQrPolling()
+  schedulePasteViewportSync()
 }
 function onWindowFocus(): void {
   resumeQrPolling()
 }
 function onPageShow(): void {
-  if (document.visibilityState !== 'hidden') resumeQrPolling()
+  if (document.visibilityState === 'hidden') return
+  resumeQrPolling()
+  schedulePasteViewportSync()
 }
 function onIosActive(): void {
   resumeQrPolling()
+  schedulePasteViewportSync()
 }
 
 async function refreshQr(): Promise<void> {
@@ -608,15 +627,56 @@ function startPastePoll(site: string, pasteTk: string): void {
   }, 2000)
 }
 
+function schedulePasteViewportSync(): void {
+  if (pasteViewportTimer) clearTimeout(pasteViewportTimer)
+  /*
+   * deviceProfile 的 resize 写 data-form 有 100ms 去抖；等它落盘后再读形态，
+   * 否则刚转屏时 formOf() 还是旧值，刚转成横屏的 TV 会被漏判一帧。
+   */
+  pasteViewportTimer = setTimeout(() => {
+    pasteViewportTimer = null
+    syncPasteScanAllowed()
+  }, 140)
+}
+
+function syncPasteScanAllowed(): void {
+  const next = pasteScanAllowedNow()
+  if (next === pasteScanAllowed.value) return
+  pasteScanAllowed.value = next
+  if (!next) {
+    // 转成移动形态/竖屏：立刻隐藏并回收后端粘贴会话，别让二维码继续占资源
+    stopPaste(true)
+    pastePhase.value = 'idle'
+    pasteMsg.value = ''
+    return
+  }
+  if (props.open && isPaste.value && pastePhase.value === 'idle') void refreshPaste()
+}
+
 async function refreshPaste(): Promise<void> {
   if (!isPaste.value || !active.value) return
+  if (!pasteScanAllowed.value) {
+    if (pasteToken.value || pastePhase.value !== 'idle') stopPaste(true)
+    pastePhase.value = 'idle'
+    pasteMsg.value = ''
+    return
+  }
   stopPaste(true)
   pastePhase.value = 'loading'
   pasteMsg.value = ''
   const site = activeId.value
+  const myEpoch = pasteEpoch
   try {
     const r = await startPanPaste(site)
-    if (!isPaste.value || activeId.value !== site) return
+    // 请求在飞时可能已转成移动端/切盘/重开，旧响应不能把二维码又挂回去
+    if (!isPaste.value || activeId.value !== site || myEpoch !== pasteEpoch || !pasteScanAllowed.value) {
+      if (r.ok && r.token) {
+        void cancelPanPaste(site, r.token).catch(() => {
+          /* 过期响应回收失败按 TTL 自动过期 */
+        })
+      }
+      return
+    }
     if (!r.ok || !r.url) {
       pastePhase.value = 'unavailable'
       pasteMsg.value = (r as { msg?: string }).msg || '手机粘贴页暂不可用，请直接用下方输入框粘贴'
@@ -629,7 +689,7 @@ async function refreshPaste(): Promise<void> {
     startPasteCountdown(r.expiresIn || 240)
     startPastePoll(site, r.token)
   } catch (e) {
-    if (!isPaste.value || activeId.value !== site) return
+    if (!isPaste.value || activeId.value !== site || myEpoch !== pasteEpoch || !pasteScanAllowed.value) return
     pastePhase.value = 'unavailable'
     pasteMsg.value = (e instanceof Error ? e.message : String(e)) || '手机粘贴页启动失败，请直接用下方输入框粘贴'
   }
@@ -916,6 +976,8 @@ onMounted(() => {
   window.addEventListener('focus', onWindowFocus)
   window.addEventListener('pageshow', onPageShow)
   window.addEventListener('meow:ios-active', onIosActive)
+  window.addEventListener('resize', schedulePasteViewportSync)
+  window.addEventListener('orientationchange', schedulePasteViewportSync)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onEsc)
@@ -923,6 +985,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', onWindowFocus)
   window.removeEventListener('pageshow', onPageShow)
   window.removeEventListener('meow:ios-active', onIosActive)
+  window.removeEventListener('resize', schedulePasteViewportSync)
+  window.removeEventListener('orientationchange', schedulePasteViewportSync)
+  if (pasteViewportTimer) clearTimeout(pasteViewportTimer)
+  pasteViewportTimer = null
   releaseBackKey()
   stopTimers()
   stopPaste(true)
@@ -1275,8 +1341,8 @@ onBeforeUnmount(() => {
 
               <!-- 粘贴 Cookie / Token -->
               <div v-else-if="isPaste" class="space-y-2">
-                <!-- 手机扫码粘贴页：TV/遥控器不方便输入时，用手机扫码粘贴后自动完成 -->
-                <div class="rounded-xl border border-line bg-field/30 p-2.5">
+                <!-- 手机扫码粘贴页：只在大屏/横屏（TV/PC）显示；移动端本机可直接粘贴 -->
+                <div v-if="pasteScanAllowed" class="rounded-xl border border-line bg-field/30 p-2.5">
                   <div class="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
                     <div class="shrink-0">
                       <div
