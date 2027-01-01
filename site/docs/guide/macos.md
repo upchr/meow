@@ -28,6 +28,18 @@ Mac 桌面应用，用法与 Windows 桌面端一样：安装后在本机插件�
 弹窗里再点一次「打开」即可，之后就能正常双击。
 :::
 
+::: warning 直接提示「已损坏，无法打开」？
+这不是安装包真坏了（发版的 dmg 校验和是完整的），而是未签名应用 + 浏览器给下载文件加的隔离属性
+（quarantine）被 Gatekeeper 拦下。先确认芯片没下错（Apple 芯片 `arm64`、Intel `x64`）；
+仍提示已损坏时在终端执行：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/猫窝.app
+```
+
+再打开即可。不要反复重新下载同一个 dmg。
+:::
+
 ## 装好之后
 
 两种用法，二选一：

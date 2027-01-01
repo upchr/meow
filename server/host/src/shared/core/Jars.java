@@ -322,7 +322,15 @@ public final class Jars {
                 }
             }
             boolean shell = classCount == 0 && dexSize > 0 && dexSize < 200L * 1024;
-            if (!guardAsset && !guardSo && !(shell && nativeRef)) return "";
+            /*
+             * ★ 不能只看"带一个名字含 guard 的 .so 就算加密壳"（2026-12-31 群反馈 fish 源）：
+             *   fish.json 的主包是 8MB 的完整明文 classes.dex + assets/FishGuard-v7/v8.so +
+             *   FishGuard.md5，没有 .guard/.grd 载荷，也不是几十 KB 的壳 dex。
+             *   旧判据 guardSo 单独成立会让 Dex2Jvm 误以为必须走 Guard 解密而跳过 dex→class，
+             *   PC / iOS（JVM 宿主）整包 ClassNotFoundException，只有 Android TV 能播。
+             *   真正的加密 Guard 壳要么带 .guard/.grd 大载荷，要么是"极小壳 dex + 原生 guard"。
+             */
+            if (!guardAsset && !(shell && (guardSo || nativeRef))) return "";
             /*
              * ★ 不要再按 ABI 断言"跑不了"（2026-12-07 用户纠正）：
              *   JVM 端已经有 unidbg 适配器（jvm/GuardShell）——它在 amd64 上用
