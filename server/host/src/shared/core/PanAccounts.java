@@ -90,6 +90,36 @@ public final class PanAccounts {
         return !rawCredential(provider).isEmpty();
     }
 
+    /**
+     * 迅雷登录后的 captcha_token 有独立于 access_token 的时效（OpenList 在错误码 9 时
+     * 重新申请并保存）。驱动刷新后同步写回账号中心，避免进程重启或下一轮请求仍用旧值。
+     */
+    public static boolean updateXunleiCaptchaToken(String captchaToken) {
+        String cap = captchaToken == null ? "" : captchaToken.trim();
+        if (cap.isEmpty()) return false;
+        synchronized (STORE_LOCK) {
+            try {
+                JSONObject root = PanVault.read();
+                JSONObject one = root.optJSONObject("xunlei");
+                if (one == null) return false;
+                String raw = one.optString("cookie", "").trim();
+                if (!raw.startsWith("{")) return false;
+                JSONObject j = parseObj(raw);
+                if (j == null) return false;
+                j.put("captchaToken", cap);
+                JSONObject tr = j.optJSONObject("token_resp");
+                if (tr != null) tr.put("captchaToken", cap);
+                one.put("cookie", j.toString());
+                boolean ok = PanVault.write(root);
+                if (!ok) core.LogBuffer.warn("pan", "迅雷验证码令牌写回凭据失败");
+                return ok;
+            } catch (Exception e) {
+                core.LogBuffer.warn("pan", "迅雷验证码令牌写回凭据失败：" + shortMessage(e));
+                return false;
+            }
+        }
+    }
+
     // ------------------------------------------------------------ 自动刷新 & 失效标记
 
     private static final String INVALID_KEY = "_invalid";
@@ -254,6 +284,23 @@ public final class PanAccounts {
             if (n > 0L) return n;
         }
         return 0L;
+    }
+
+    /** 从 access_token JWT 的 sub 取迅雷 user_id；不是 JWT 或缺失时返回空串。 */
+    private static String jwtSubject(String token) {
+        String t = token == null ? "" : token.trim();
+        if (t.regionMatches(true, 0, "Bearer ", 0, 7)) t = t.substring(7).trim();
+        if (!t.startsWith("eyJ") || t.indexOf('.') < 0) return "";
+        try {
+            String[] parts = t.split("\\.");
+            if (parts.length < 2) return "";
+            String b64 = parts[1].replace('-', '+').replace('_', '/');
+            while (b64.length() % 4 != 0) b64 += "=";
+            JSONObject payload = new JSONObject(new String(Base64.getDecoder().decode(b64), StandardCharsets.UTF_8));
+            return payload.optString("sub", "").trim();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /**
@@ -870,6 +917,14 @@ public final class PanAccounts {
                 "errno=11001", "errno=14001"}) {
             if (s.contains(code)) return true;
         }
+        // OpenList Thunder 把 4122/4121/10/16 都当 token 失效并自动刷新；其中 HTTP 200 的
+        // JSON 错误也要能触发 withAuth 刷新，否则迅雷 401 只会在下次请求才暴露。
+        if (s.contains("迅雷")) {
+            for (String code : new String[]{"error_code=16", "error_code=10",
+                    "error_code=4121", "error_code=4122"}) {
+                if (s.contains(code)) return true;
+            }
+        }
         return false;
     }
 
@@ -909,7 +964,7 @@ public final class PanAccounts {
         // 避免账号登出/切换后仍被旧字段“续命”。
         for (String k : new String[]{"cookie", "accessToken", "refreshToken", "clientId",
                 "clientSecret", "driveId", "deviceId", "captchaToken", "tokenType", "space",
-                "appId", "signKey", "quarkOpen"}) {
+                "appId", "signKey", "quarkOpen", "userId"}) {
             out.remove(k);
         }
         switch (p) {
@@ -1071,10 +1126,16 @@ public final class PanAccounts {
                 String tokenType = first(j, "token_type", "tokenType");
                 if (tokenType.isEmpty() && tr != null) tokenType = first(tr, "token_type", "tokenType");
                 String space = first(j, "space", "Space");
+                String userId = first(j, "user_id", "userid", "userId", "sub");
+                if (userId.isEmpty() && tr != null) {
+                    userId = first(tr, "user_id", "userid", "userId", "sub");
+                }
+                if (userId.isEmpty()) userId = jwtSubject(first(out, "accessToken"));
                 putIf(out, "captchaToken", captcha);
                 putIf(out, "clientId", clientId);
                 putIf(out, "tokenType", tokenType);
                 putIf(out, "space", space);
+                putIf(out, "userId", userId);
                 if (!out.has("accessToken") && !out.has("refreshToken")) {
                     throw new IllegalArgumentException(PanLibrary.providerName(p)
                             + "登录态里没有 token，请重新登录");

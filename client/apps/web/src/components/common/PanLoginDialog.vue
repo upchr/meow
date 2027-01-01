@@ -35,6 +35,7 @@ import {
   verifyPanSms,
   type PanKind,
   type PanSiteStatus,
+  type PanVerifyReview,
 } from '@/api/pan'
 import { currentShell } from '@/compat/shell'
 import { openLiveWebPage } from '@/api/nativeBridge'
@@ -80,6 +81,10 @@ const smsHint = ref('')
 const smsBusy = ref(false)
 const needSms = ref(false)
 const needSmsHint = ref('')
+const needVerify = ref(false)
+const verifyReview = ref<PanVerifyReview | null>(null)
+const verifyPage = ref('')
+const creditKey = ref('')
 const pasteToken = ref('')
 const pasteUrl = ref('')
 const pasteQrHtml = ref('')
@@ -106,6 +111,7 @@ let pastePolling = false
 let pasteEpoch = 0
 
 const active = computed(() => sites.value.find((s) => s.id === activeId.value) || null)
+const verifyJson = computed(() => (verifyReview.value ? JSON.stringify(verifyReview.value, null, 2) : ''))
 const OPENLIST_TOKEN_PROVIDERS = new Set(['ali', 'cloud123', 'baidu', 'pan115', 'quark'])
 /** 这几家后端 methods 里的 token 只消费 OpenList JSON；阿里 / 123 另有网页 Token。 */
 const OPENLIST_ONLY_PROVIDERS = new Set(['baidu', 'pan115', 'quark'])
@@ -282,6 +288,28 @@ function openOpenListToken(): void {
 
 function openPanPasteGuide(): void {
   void openExternalDoc(PAN_GUIDE_URL, '网盘登录说明')
+}
+
+function openVerifyPage(): void {
+  const url = verifyPage.value || 'https://i.xunlei.com/xlcaptcha/android.html'
+  void openExternalDoc(url, '迅雷人机验证')
+}
+
+async function copyVerifyJson(): Promise<void> {
+  if (!verifyJson.value) return
+  try {
+    await navigator.clipboard.writeText(verifyJson.value)
+    error.value = ''
+  } catch {
+    error.value = '复制失败，请手动选中上方验证数据复制'
+  }
+}
+
+function resetVerify(): void {
+  needVerify.value = false
+  verifyReview.value = null
+  verifyPage.value = ''
+  creditKey.value = ''
 }
 
 function stopTimers(): void {
@@ -515,6 +543,7 @@ async function selectSite(id: string): Promise<void> {
   smsHint.value = ''
   needSms.value = false
   needSmsHint.value = ''
+  resetVerify()
   error.value = ''
   expiredMsg.value = ''
   qrHtml.value = ''
@@ -548,6 +577,7 @@ async function switchMethod(m: LoginMethod): Promise<void> {
   smsHint.value = ''
   needSms.value = false
   needSmsHint.value = ''
+  resetVerify()
   if (m === 'qr') await refreshQr()
   else if (isPaste.value) await refreshPaste()
   keepFocusInDialog()
@@ -592,6 +622,10 @@ async function savePassword(): Promise<void> {
     error.value = '请填写短信验证码'
     return
   }
+  if (needVerify.value && !creditKey.value.trim()) {
+    error.value = '请先完成人机验证，并填写验证页面给出的 creditkey'
+    return
+  }
   busy.value = true
   error.value = ''
   try {
@@ -600,14 +634,22 @@ async function savePassword(): Promise<void> {
       passport.value.trim(),
       password.value,
       needSms.value ? smsCode.value.trim() : '',
+      needVerify.value ? creditKey.value.trim() : '',
     )
     if (r.ok) {
+      resetVerify()
       await reloadStatus()
       emit('success')
       emit('close')
     } else if (r.needSms) {
       needSms.value = true
       needSmsHint.value = r.msg || '已发送短信验证码，请填写验证码后继续登录'
+    } else if (r.needVerify) {
+      needVerify.value = true
+      verifyReview.value = r.review || null
+      verifyPage.value = r.verifyPage || 'https://i.xunlei.com/xlcaptcha/android.html'
+      creditKey.value = ''
+      error.value = ''
     } else {
       error.value = r.msg || '登录失败'
     }
@@ -617,6 +659,11 @@ async function savePassword(): Promise<void> {
     busy.value = false
   }
 }
+
+// 改了账号或密码，上一次人机验证的 deviceid/creditkey 就作废了，避免拿旧验证重登。
+watch([passport, password], () => {
+  if (needVerify.value) resetVerify()
+})
 
 async function sendSmsCode(): Promise<void> {
   if (!active.value || smsBusy.value) return
@@ -995,14 +1042,44 @@ onBeforeUnmount(() => {
                     @keyup.enter="savePassword()"
                   />
                 </div>
+                <div v-if="needVerify" class="space-y-2 rounded-md border border-line bg-field/40 p-2">
+                  <p class="text-[11px] leading-relaxed text-warn">
+                    本次登录需要人机验证：点「打开验证页面」，在控制台执行 reviewCb(验证数据) 并完成图片/短信验证；把页面输出（或初始数据）里的 creditkey 填到下面再登录。
+                  </p>
+                  <pre class="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded border border-line bg-field p-2 font-mono text-[10px] leading-relaxed text-ink-2">{{ verifyJson || '（后端未返回验证数据，请重新点登录）' }}</pre>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      class="shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+                      @click="openVerifyPage()"
+                    >
+                      打开验证页面
+                    </button>
+                    <button
+                      type="button"
+                      class="shrink-0 whitespace-nowrap rounded-md border border-line bg-field px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+                      :disabled="!verifyJson"
+                      @click="copyVerifyJson()"
+                    >
+                      复制验证数据
+                    </button>
+                  </div>
+                  <input
+                    v-model="creditKey"
+                    type="text"
+                    placeholder="验证完成后回填 creditkey"
+                    class="w-full rounded-md border border-line bg-field px-2.5 py-2 text-xs text-ink outline-none transition focus:border-accent"
+                    @keyup.enter="savePassword()"
+                  />
+                </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     class="shrink-0 whitespace-nowrap rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
-                    :disabled="busy || !passport.trim() || !password"
+                    :disabled="busy || !passport.trim() || !password || (needVerify && !creditKey.trim())"
                     @click="savePassword()"
                   >
-                    {{ busy ? '登录中…' : '登录' }}
+                    {{ busy ? '登录中…' : needVerify ? '验证后重新登录' : '登录' }}
                   </button>
                   <span class="min-w-0 text-[11px] leading-relaxed text-ink-4">仅用于本次登录，不会保存密码</span>
                 </div>

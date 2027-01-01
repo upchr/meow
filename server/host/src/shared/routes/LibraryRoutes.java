@@ -75,6 +75,12 @@ public final class LibraryRoutes {
                     .build();
 
     /**
+     * 片库上游读超时：网盘 CDN 在晚高峰/限速时可能十几秒才吐一个包，30s 会把正常
+     * 播放误判成断流；放宽到 60s（仅单次 read 阻塞上限，不影响客户端主动断开）。
+     */
+    private static final long STREAM_READ_TIMEOUT_SECONDS = 60L;
+
+    /**
      * WebDAV 代理。
      *
      * 浏览器直接对 WebDAV 服务器发 PUT/MKCOL 会被 CORS 挡死
@@ -686,7 +692,7 @@ public final class LibraryRoutes {
         okhttp3.Response resp;
         try {
             resp = LIBRARY_CLIENT.newBuilder()
-                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(STREAM_READ_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
                     .build().newCall(rb.build()).execute();
         } catch (Exception e) {
             Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
@@ -811,7 +817,7 @@ public final class LibraryRoutes {
             okhttp3.Response resp;
             try {
                 resp = LIBRARY_CLIENT.newBuilder()
-                        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(STREAM_READ_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
                         .build().newCall(rb.build()).execute();
             } catch (Exception e) {
                 Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");

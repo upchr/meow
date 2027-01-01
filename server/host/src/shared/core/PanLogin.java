@@ -66,6 +66,20 @@ public final class PanLogin {
         }
     }
 
+    /**
+     * 迅雷账号密码登录触发人机验证（OpenList review_panel 同款）。
+     * review 可直接展示给用户，在 i.xunlei.com/xlcaptcha/android.html 完成验证后
+     * 把新的 creditkey 填回并重试登录（同一账号密码的 deviceid 固定不变）。
+     */
+    public static final class VerificationRequiredException extends IOException {
+        public final JSONObject review;
+
+        public VerificationRequiredException(String message, JSONObject review) {
+            super(message);
+            this.review = review;
+        }
+    }
+
     // ---------------------------------------------------------------- 天翼 189
 
     public static String loginCloud189(String username, String password) throws Exception {
@@ -177,6 +191,15 @@ public final class PanLogin {
                     + "(Linux 4_14_186-perf-gddfs8vbb238b) (JAVA 0)";
 
     public static String loginThunder(String username, String password) throws Exception {
+        return loginThunder(username, password, "");
+    }
+
+    /**
+     * OpenList Thunder 登录：v3 coreLogin（可带人工验证后回填的 creditkey）→
+     * captcha/init → auth/signin/token 换 access_token + refresh_token。
+     * 返回的 token_resp 带 expires_at，便于账号中心在过期前主动刷新。
+     */
+    public static String loginThunder(String username, String password, String creditKey) throws Exception {
         String user = username == null ? "" : username.trim();
         if (user.isEmpty() || password == null || password.isEmpty()) {
             throw new IllegalArgumentException("迅雷账号和密码都要填");
@@ -185,7 +208,8 @@ public final class PanLogin {
         if (deviceId.length() != 32) deviceId = randomHex(16);
         XunleiLogin xl = new XunleiLogin(deviceId);
 
-        String sessionId = xl.coreLogin(user, password);
+        String sessionId = xl.coreLogin(user, password,
+                creditKey == null ? "" : creditKey.trim());
         if (sessionId.isEmpty()) throw new IOException("迅雷登录未返回 sessionID");
         String captchaToken = xl.refreshCaptchaTokenInLogin(user);
         JSONObject token = xl.signinToken(sessionId);
@@ -199,6 +223,8 @@ public final class PanLogin {
             throw new IOException("迅雷登录未返回 access_token：" + token.optString("error_description",
                     token.optString("error", "未知错误")));
         }
+        long ttl = token.optLong("expires_in", 0L);
+        if (ttl > 0L) tr.put("expires_at", System.currentTimeMillis() + ttl * 1000L);
         JSONObject out = new JSONObject()
                 .put("token_resp", tr)
                 .put("deviceid", deviceId)
@@ -225,7 +251,12 @@ public final class PanLogin {
             return h;
         }
 
-        String coreLogin(String username, String password) throws Exception {
+        String deviceSign() throws Exception {
+            return "div101." + deviceId + md5Hex(sha1Hex(
+                    deviceId + XL_PACKAGE + XL_APP_ID + XL_APP_KEY));
+        }
+
+        String coreLogin(String username, String password, String creditKey) throws Exception {
             JSONObject body = new JSONObject()
                     .put("protocolVersion", "301")
                     .put("sequenceNo", "1000012")
@@ -236,14 +267,13 @@ public final class PanLogin {
                     .put("peerID", "00000000000000000000000000000000")
                     .put("appName", "ANDROID-com.xunlei.downloadprovider")
                     .put("sdkVersion", "512000")
-                    .put("devicesign", "div101." + deviceId + md5Hex(sha1Hex(
-                            deviceId + XL_PACKAGE + XL_APP_ID + XL_APP_KEY)))
+                    .put("devicesign", deviceSign())
                     .put("netWorkType", "WIFI")
                     .put("providerName", "NONE")
                     .put("deviceModel", "M2004J7AC")
                     .put("deviceName", "Xiaomi_M2004j7ac")
                     .put("OSVersion", "12")
-                    .put("creditkey", "")
+                    .put("creditkey", creditKey == null ? "" : creditKey)
                     .put("hl", "zh-CN")
                     .put("userName", username)
                     .put("passWord", password)
@@ -258,6 +288,25 @@ public final class PanLogin {
             JSONObject j = parseBody(r);
             String err = j.optString("error", "");
             int code = j.optInt("error_code", 0);
+            boolean reviewPanel = "review_panel".equalsIgnoreCase(err.trim())
+                    || "review_panel".equalsIgnoreCase(j.optString("errorCode", "").trim());
+            if (reviewPanel) {
+                String reviewUrl = firstNonEmpty(j, "reviewurl", "url");
+                String initialCredit = firstNonEmpty(j, "creditkey");
+                if (!reviewUrl.isEmpty() || !initialCredit.isEmpty()) {
+                    String sign = deviceSign();
+                    String url = reviewUrl;
+                    if (!url.isEmpty()) {
+                        url += (url.contains("?") ? "&" : "?") + "deviceid=" + sign;
+                    }
+                    JSONObject review = new JSONObject()
+                            .put("creditkey", initialCredit)
+                            .put("reviewurl", url)
+                            .put("deviceid", sign)
+                            .put("devicesign", sign);
+                    throw new VerificationRequiredException("迅雷登录需要人机验证", review);
+                }
+            }
             if ((!err.isEmpty() && !"success".equalsIgnoreCase(err)) || code != 0) {
                 String detail = firstNonEmpty(j, "error_description", "error", "msg");
                 String review = firstNonEmpty(j, "reviewurl", "url");
@@ -310,6 +359,41 @@ public final class PanLogin {
             return token;
         }
 
+        /** OpenList RefreshCaptchaTokenAtLogin：登录后 captcha_token 过期（error_code=9）时重新申请。 */
+        String refreshCaptchaTokenAtLogin(String action, String userId, String currentCaptcha) throws Exception {
+            long ts = System.currentTimeMillis();
+            JSONObject meta = new JSONObject()
+                    .put("client_version", XL_CLIENT_VERSION)
+                    .put("package_name", XL_PACKAGE)
+                    .put("user_id", userId == null ? "" : userId)
+                    .put("timestamp", String.valueOf(ts))
+                    .put("captcha_sign", captchaSign(ts));
+            JSONObject body = new JSONObject()
+                    .put("action", action == null ? "" : action)
+                    .put("captcha_token", currentCaptcha == null ? "" : currentCaptcha)
+                    .put("client_id", XL_CLIENT_ID)
+                    .put("device_id", deviceId)
+                    .put("meta", meta)
+                    .put("redirect_uri", "xlaccsdk01://xunlei.com/callback?state=harbor");
+            RawResp r = call("POST", base("xunlei", "https://xluser-ssl.xunlei.com")
+                            + "/v1/shield/captcha/init",
+                    commonHeaders(), RequestBody.create(JSON_TYPE, body.toString()), null, false);
+            JSONObject j = parseBody(r);
+            String error = firstNonEmpty(j, "error_description", "error");
+            int code = j.optInt("error_code", 0);
+            if ((!j.optString("error", "").isEmpty() && !"success".equalsIgnoreCase(j.optString("error", "")))
+                    || code != 0) {
+                throw new IOException("迅雷验证码初始化失败：" + error + (code != 0 ? "（error_code=" + code + "）" : ""));
+            }
+            String url = j.optString("url", "");
+            if (!url.isEmpty()) {
+                throw new IOException("迅雷需要人机验证，请在浏览器打开后重试：" + url);
+            }
+            String token = j.optString("captcha_token", "");
+            if (token.isEmpty()) throw new IOException("迅雷验证码初始化未返回 captcha_token");
+            return token;
+        }
+
         JSONObject signinToken(String sessionId) throws Exception {
             JSONObject body = new JSONObject()
                     .put("client_id", XL_CLIENT_ID)
@@ -321,7 +405,14 @@ public final class PanLogin {
                     commonHeaders(), RequestBody.create(JSON_TYPE, body.toString()), null, false);
             JSONObject j = parseBody(r);
             JSONObject nested = j.optJSONObject("token_resp");
-            return nested != null ? nested : j;
+            if (nested != null) {
+                for (String k : new String[]{"access_token", "refresh_token", "token_type",
+                        "expires_in", "user_id", "sub", "scope", "userid"}) {
+                    if (!nested.has(k) && j.has(k)) nested.put(k, j.get(k));
+                }
+                return nested;
+            }
+            return j;
         }
 
         private String captchaSign(long timestamp) throws Exception {
@@ -367,6 +458,25 @@ public final class PanLogin {
             "CM03jfs+Lt1N9TFcG7FY8jIYG",
             "5WYwAzyAHQUcFagZphVNXVGdSLvnYchs",
     };
+
+    /**
+     * Android/OpenList 登录态（账号密码或 refresh_token 换来的 access_token）的
+     * captcha_token 过期后重新申请；action 必须与真实请求一致，如 GET:/drive/v1/files。
+     */
+    public static String xunleiLoginCaptchaToken(String accessToken, String deviceId,
+                                                  String userId, String action,
+                                                  String currentCaptchaToken) throws Exception {
+        String dev = deviceId == null ? "" : deviceId.trim();
+        if (dev.isEmpty()) throw new IllegalArgumentException("迅雷 deviceId 为空");
+        XunleiLogin xl = new XunleiLogin(dev);
+        String uid = userId == null ? "" : userId.trim();
+        if (uid.isEmpty()) {
+            JSONObject p = jwtPayload(accessToken == null ? "" : accessToken.trim()
+                    .replaceFirst("(?i)^Bearer\\s+", ""));
+            if (p != null) uid = p.optString("sub", "");
+        }
+        return xl.refreshCaptchaTokenAtLogin(action, uid, currentCaptchaToken);
+    }
 
     /** 粘贴的是迅雷网页端登录得到的 JWT（aud = 网页 client_id）时返回 true。 */
     public static boolean isXunleiWebToken(String token) {

@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 非扫码网盘登录协议 mock 自测（无真实账号）：
@@ -36,6 +37,7 @@ public final class PanLoginSelfTest {
     private static String privateKeyBase64 = "";
     private static String publicKeyBase64 = "";
     private static final AtomicInteger mailStep = new AtomicInteger(0);
+    private static final AtomicReference<String> reviewDeviceSign = new AtomicReference<>("");
 
     public static void main(String[] args) throws Exception {
         KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
@@ -60,6 +62,8 @@ public final class PanLoginSelfTest {
         try {
             test189();
             testXunlei();
+            testXunleiReview();
+            testXunleiPostLoginCaptcha();
             test139();
             test139Sms();
             testGuangya();
@@ -86,6 +90,51 @@ public final class PanLoginSelfTest {
         check("xunlei refresh token", tr != null && "xl-rt".equals(tr.optString("refresh_token")));
         check("xunlei captcha token saved", "xl-cap".equals(j.optString("captchaToken")));
         check("xunlei deviceid", j.optString("deviceid").length() == 32);
+        check("xunlei expiry saved", tr.optLong("expires_at", 0L) > System.currentTimeMillis());
+    }
+
+    private static void testXunleiReview() throws Exception {
+        boolean needVerify = false;
+        JSONObject review = null;
+        try {
+            PanLogin.loginThunder("review@example.com", "p@ss");
+        } catch (PanLogin.VerificationRequiredException e) {
+            needVerify = true;
+            review = e.review;
+        } catch (Exception e) {
+            check("xunlei review_panel unexpected error: " + e, false);
+        }
+        check("xunlei review_panel becomes needVerify", needVerify && review != null);
+        if (review != null) {
+            check("xunlei review initial creditkey", "ck-init".equals(review.optString("creditkey")));
+            check("xunlei review url adds deviceid", review.optString("reviewurl")
+                    .startsWith("https://i.xunlei.com/xlcaptcha/android.html?state=abc&deviceid=div101."));
+            check("xunlei review deviceid matches sign",
+                    review.optString("deviceid").startsWith("div101.")
+                            && review.optString("deviceid").equals(review.optString("devicesign")));
+        }
+        try {
+            String raw = PanLogin.loginThunder("review@example.com", "p@ss", "ck-resolved");
+            JSONObject j = new JSONObject(raw);
+            JSONObject tr = j.optJSONObject("token_resp");
+            check("xunlei retry with creditkey logs in", tr != null
+                    && "xl-at".equals(tr.optString("access_token")));
+        } catch (Exception e) {
+            check("xunlei retry with creditkey logs in: " + e, false);
+        }
+    }
+
+    private static void testXunleiPostLoginCaptcha() {
+        try {
+            String cap = PanLogin.xunleiLoginCaptchaToken("xl-at", "dev-123", "u-cap",
+                    "GET:/drive/v1/files", "old-cap");
+            check("xunlei post-login captcha refreshed", "xl-cap-2".equals(cap));
+            String fromJwt = PanLogin.xunleiLoginCaptchaToken("Bearer eyJhbGciOiJub25lIn0."
+                    + "eyJzdWIiOiJ1LWp3dCJ9.", "dev-123", "", "GET:/drive/v1/files", "");
+            check("xunlei post-login captcha falls back to JWT sub", "xl-cap-2".equals(fromJwt));
+        } catch (Exception e) {
+            check("xunlei post-login captcha refreshed: " + e, false);
+        }
     }
 
     private static void test139() throws Exception {
@@ -153,19 +202,48 @@ public final class PanLoginSelfTest {
                 send(ex, 200, j.toString(), "COOKIE_LOGIN_USER=ok; Path=/");
             } else if (path.equals("/xunlei/xluser.core.login/v3/login")) {
                 JSONObject req = new JSONObject(body);
-                check("xunlei login username", "13800138000".equals(req.optString("userName")));
+                String user = req.optString("userName");
+                check("xunlei login username", "13800138000".equals(user) || "review@example.com".equals(user));
                 check("xunlei device sign", req.optString("devicesign").startsWith("div101."));
-                json(ex, 200, new JSONObject().put("sessionID", "sess1").toString());
+                if ("review@example.com".equals(user) && req.optString("creditkey", "").isEmpty()) {
+                    reviewDeviceSign.set(req.optString("devicesign"));
+                    JSONObject rev = new JSONObject()
+                            .put("error", "review_panel")
+                            .put("creditkey", "ck-init")
+                            .put("reviewurl", "https://i.xunlei.com/xlcaptcha/android.html?state=abc")
+                            .put("userID", "u-review");
+                    json(ex, 200, rev.toString());
+                } else if ("review@example.com".equals(user)) {
+                    check("xunlei creditkey passed back", "ck-resolved".equals(req.optString("creditkey")));
+                    check("xunlei review device stable",
+                            reviewDeviceSign.get().equals(req.optString("devicesign")));
+                    json(ex, 200, new JSONObject().put("sessionID", "sess-review").toString());
+                } else {
+                    json(ex, 200, new JSONObject().put("sessionID", "sess1").toString());
+                }
             } else if (path.equals("/xunlei/v1/shield/captcha/init")) {
                 JSONObject req = new JSONObject(body);
                 JSONObject meta = req.optJSONObject("meta");
                 check("xunlei captcha sign meta", meta != null
                         && meta.optString("captcha_sign").startsWith("1.")
                         && !meta.optString("timestamp").isEmpty());
-                json(ex, 200, new JSONObject().put("captcha_token", "xl-cap").toString());
+                if ("GET:/drive/v1/files".equals(req.optString("action"))) {
+                    check("xunlei post-login captcha user", meta != null
+                            && ("u-cap".equals(meta.optString("user_id"))
+                            || "u-jwt".equals(meta.optString("user_id"))));
+                    String oldCap = req.optString("captcha_token");
+                    check("xunlei post-login captcha old token",
+                            oldCap.isEmpty() || "old-cap".equals(oldCap));
+                    check("xunlei post-login captcha device", "dev-123".equals(req.optString("device_id"))
+                            && "dev-123".equals(ex.getRequestHeaders().getFirst("x-device-id")));
+                    json(ex, 200, new JSONObject().put("captcha_token", "xl-cap-2").toString());
+                } else {
+                    json(ex, 200, new JSONObject().put("captcha_token", "xl-cap").toString());
+                }
             } else if (path.equals("/xunlei/v1/auth/signin/token")) {
                 JSONObject req = new JSONObject(body);
-                check("xunlei signin session", "sess1".equals(req.optString("signin_token")));
+                check("xunlei signin session", "sess1".equals(req.optString("signin_token"))
+                        || "sess-review".equals(req.optString("signin_token")));
                 JSONObject out = new JSONObject().put("access_token", "xl-at")
                         .put("refresh_token", "xl-rt").put("token_type", "Bearer")
                         .put("expires_in", 3600).put("user_id", "u1").put("sub", "s1");

@@ -2132,14 +2132,43 @@ public final class PanLibrary {
                     || j.optInt("error_code", 0) == 9);
         }
 
-        /** 网页端 JWT 的 captcha_token 有时效；请求报 captcha_invalid 时刷新一次再重试。 */
+        /**
+         * 上游业务错误（HTTP 可能是 200）：保留迅雷原始错误码/描述，让 isAuthError 能识别
+         * 16/10/4121/4122 并触发 token 刷新，也避免 link() 把认证失败误报成“未返回下载地址”。
+         */
+        private void throwIfError(JSONObject j) throws IOException {
+            if (j == null) return;
+            String err = trim(j.optString("error", ""));
+            String desc = trim(j.optString("error_description", j.optString("msg", "")));
+            int code = j.optInt("error_code", 0);
+            if ((!err.isEmpty() && !"success".equalsIgnoreCase(err)) || code != 0
+                    || (!desc.isEmpty() && err.isEmpty())) {
+                String msg = !desc.isEmpty() ? desc : err;
+                if (msg.isEmpty()) msg = "请求失败";
+                if (code != 0) msg += "（error_code=" + code + "）";
+                throw new IOException("迅雷云盘 " + msg);
+            }
+        }
+
+        /**
+         * drive/v1 请求。captcha_token 有独立时效：
+         *  - 网页端 JWT：丢掉内存缓存后按网页算法重新申请；
+         *  - Android/OpenList 登录态（账号密码或 refresh_token）：按 OpenList
+         *    RefreshCaptchaTokenAtLogin 重新申请（action 与实际请求一致），写回账号中心并重试一次。
+         */
         private JSONObject driveJson(JSONObject lib, String url, String action) throws Exception {
             JSONObject j = json("GET", url, apiHeaders(lib, action), null);
-            if (isCaptchaInvalid(j) && core.PanLogin.isXunleiWebToken(access(lib))) {
+            if (!isCaptchaInvalid(j)) return j;
+            if (core.PanLogin.isXunleiWebToken(access(lib))) {
                 dropWebCaptcha(lib, action);
-                j = json("GET", url, apiHeaders(lib, action), null);
+                return json("GET", url, apiHeaders(lib, action), null);
             }
-            return j;
+            String fresh = core.PanLogin.xunleiLoginCaptchaToken(access(lib), deviceId(lib),
+                    trim(lib.optString("userId", "")), action,
+                    trim(lib.optString("captchaToken", "")));
+            lib.put("captchaToken", fresh);
+            core.PanAccounts.updateXunleiCaptchaToken(fresh);
+            return json("GET", url, apiHeaders(lib, action), null);
         }
 
         List<Node> list(JSONObject lib, String folderId) throws Exception {
@@ -2152,9 +2181,7 @@ public final class PanLibrary {
                         + "&with_audit=true&limit=100"
                         + "&filters=" + enc("{\"phase\":{\"eq\":\"PHASE_TYPE_COMPLETE\"},\"trashed\":{\"eq\":false}}");
                 JSONObject j = driveJson(lib, url, "GET:/drive/v1/files");
-                if (j.has("error_code") && j.optInt("error_code", 0) != 0) {
-                    throw new IOException("迅雷云盘 " + j.optString("error", "请求失败"));
-                }
+                throwIfError(j);
                 JSONArray arr = j.optJSONArray("files");
                 if (arr == null || arr.length() == 0) break;
                 for (int i = 0; i < arr.length(); i++) {
@@ -2178,6 +2205,7 @@ public final class PanLibrary {
             String url = "https://api-pan.xunlei.com/drive/v1/files/" + enc(file.id)
                     + "?space=" + enc(trim(lib.optString("space", "")));
             JSONObject j = driveJson(lib, url, "GET:/drive/v1/files/" + file.id);
+            throwIfError(j);
             /*
              * 优先用媒体直链（OpenList「视频URL / use_video_url」同款）：
              * 迅雷对非会员的下载直链 web_content_link 限速，但在线播放的

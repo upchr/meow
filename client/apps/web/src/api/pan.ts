@@ -149,17 +149,33 @@ export function cancelPanPaste(site: string, token: string): Promise<{ ok: boole
   })
 }
 
+/** 迅雷人机验证数据（OpenList review_panel 同款），验证后回填新的 creditkey 重登。 */
+export interface PanVerifyReview {
+  creditkey?: string
+  reviewurl?: string
+  deviceid?: string
+  devicesign?: string
+}
+
 /** 账号密码登录（123 / 天翼 / 移动 139 / 迅雷）：服务端按 OpenList 同款协议换登录态。 */
 export function loginPanPassword(
   site: string,
   passport: string,
   password: string,
   smsCode = '',
-): Promise<{ ok: boolean; needSms?: boolean; msg?: string }> {
+  creditKey = '',
+): Promise<{
+  ok: boolean
+  needSms?: boolean
+  needVerify?: boolean
+  review?: PanVerifyReview
+  verifyPage?: string
+  msg?: string
+}> {
   return req('/api/pan/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ site, passport, password, smsCode }),
+    body: JSON.stringify({ site, passport, password, smsCode, creditKey }),
   })
 }
 

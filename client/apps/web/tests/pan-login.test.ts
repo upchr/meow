@@ -599,6 +599,61 @@ describe('网盘登录弹层：OpenList 同款登录补齐', async () => {
     w.unmount()
   })
 
+  it('迅雷账号密码触发人机验证后展示 review 数据，回填 creditkey 二次登录', async () => {
+    const bodies: string[] = []
+    let calls = 0
+    const w = await open('xunlei', (url, init) => {
+      if (url.includes('/api/pan/login')) {
+        calls += 1
+        bodies.push(String(init?.body || ''))
+        if (calls === 1) {
+          return {
+            ok: false,
+            needVerify: true,
+            review: {
+              creditkey: 'ck-init',
+              reviewurl: 'https://i.xunlei.com/xlcaptcha/android.html?state=abc&deviceid=div101.aaaa',
+              deviceid: 'div101.aaaa',
+              devicesign: 'div101.aaaa',
+            },
+            verifyPage: 'https://i.xunlei.com/xlcaptcha/android.html',
+            msg: '本次登录需要人机验证',
+          }
+        }
+        return { ok: true }
+      }
+      return null
+    })
+    const inputs = Array.from(document.querySelectorAll('input')) as HTMLInputElement[]
+    const account = inputs[0]
+    const pwd = inputs[1]
+    account.value = '13800138000'
+    account.dispatchEvent(new Event('input', { bubbles: true }))
+    pwd.value = 'secret'
+    pwd.dispatchEvent(new Event('input', { bubbles: true }))
+    await w.vm.$nextTick()
+    clickButton('登录')
+    await new Promise((r) => setTimeout(r, 20))
+    await w.vm.$nextTick()
+    const text = document.body.textContent || ''
+    expect(text).toContain('本次登录需要人机验证')
+    expect(text).toContain('打开验证页面')
+    expect(text).toContain('div101.aaaa')
+    const creditInput = Array.from(document.querySelectorAll('input')).find((i) =>
+      (i.getAttribute('placeholder') || '').includes('creditkey'),
+    ) as HTMLInputElement | undefined
+    expect(creditInput).toBeTruthy()
+    creditInput!.value = 'ck-final'
+    creditInput!.dispatchEvent(new Event('input', { bubbles: true }))
+    await w.vm.$nextTick()
+    clickButton('验证后重新登录')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(bodies.length).toBe(2)
+    expect(bodies[0]).toContain('"creditKey":""')
+    expect(bodies[1]).toContain('"creditKey":"ck-final"')
+    w.unmount()
+  })
+
   it('光鸭短信登录先发验证码再校验，请求带 client_id', async () => {
     const urls: string[] = []
     const bodies: string[] = []

@@ -67,6 +67,7 @@ public final class PanDriversSelfTest {
             for (String p : PROVIDERS) successSuite(p);
             quarkBigVideoPlay();
             quarkOpenSuite();
+            thunderCaptchaSuite();
             for (String p : PROVIDERS) errorSuite(p);
         } finally {
             server.stop(0);
@@ -228,6 +229,46 @@ public final class PanDriversSelfTest {
         }
     }
 
+    private static void thunderCaptchaSuite() throws Exception {
+        JSONObject root = PanVault.read();
+        JSONObject old = root.optJSONObject("xunlei");
+        String oldProp = System.getProperty("meow.test.panLoginBase.xunlei");
+        try {
+            JSONObject tr = new JSONObject()
+                    .put("access_token", "thunder_cap_token")
+                    .put("refresh_token", "cap-rt")
+                    .put("expires_at", System.currentTimeMillis() + 3_600_000L)
+                    .put("user_id", "u-cap");
+            String raw = new JSONObject()
+                    .put("token_resp", tr)
+                    .put("deviceid", "0123456789abcdef0123456789abcdef")
+                    .put("captchaToken", "old-cap")
+                    .put("userId", "u-cap")
+                    .toString();
+            root.put("xunlei", entry(raw));
+            check("thunder captcha vault write", PanVault.write(root));
+            System.setProperty("meow.test.panLoginBase.xunlei", base("/xluser"));
+            JSONObject lib = lib("thunder", "cap");
+            JSONObject listed = PanLibrary.browse(lib, "");
+            check("thunder captcha refresh browses", hasName(listed.optJSONArray("files"), "Video.mp4"));
+            JSONObject saved = new JSONObject(PanVault.read().optJSONObject("xunlei").optString("cookie"));
+            check("thunder captcha refresh persisted", "cap-new".equals(saved.optString("captchaToken")));
+            JSONObject applied = PanAccounts.apply(lib);
+            check("thunder captcha refresh in account center",
+                    "cap-new".equals(applied.optString("captchaToken")));
+            check("thunder account user id preserved", "u-cap".equals(applied.optString("userId")));
+            PanLibrary.Link link = PanLibrary.link(lib, "Video.mp4");
+            check("thunder captcha refresh link", "http://cdn/thunder-media.mp4".equals(link.url));
+        } finally {
+            root = PanVault.read();
+            if (old != null) root.put("xunlei", old);
+            else root.remove("xunlei");
+            PanVault.write(root);
+            if (oldProp == null) System.clearProperty("meow.test.panLoginBase.xunlei");
+            else System.setProperty("meow.test.panLoginBase.xunlei", oldProp);
+        }
+    }
+
     private static void errorSuite(String provider) throws Exception {
         failProvider = provider;
         try {
@@ -282,6 +323,7 @@ public final class PanDriversSelfTest {
                 case "tianyi": tianyi(ex, rest, method); break;
                 case "mobile139": mobile139(ex, rest, body); break;
                 case "thunder": thunder(ex, rest); break;
+                case "xluser": xluser(ex, rest, body); break;
                 case "guangya": guangya(ex, rest, body); break;
                 default: sendJson(ex, 404, "{\"error\":\"not found\"}");
             }
@@ -506,9 +548,16 @@ public final class PanDriversSelfTest {
     }
 
     private static void thunder(HttpExchange ex, String rest) throws Exception {
-        if (!contains(header(ex, "Authorization"), "Bearer thunder_token")
+        String auth = header(ex, "Authorization");
+        boolean capCase = contains(auth, "Bearer thunder_cap_token");
+        if ((!contains(auth, "Bearer thunder_token") && !capCase)
                 || header(ex, "x-device-id").isEmpty()) {
             sendJson(ex, 401, "{\"error_code\":401,\"error\":\"missing auth\"}");
+            return;
+        }
+        if (capCase && !"cap-new".equals(header(ex, "X-Captcha-Token"))) {
+            // 旧 captcha_token 返回 HTTP 200 的 error_code=9（OpenList 同款场景）
+            sendJson(ex, 200, "{\"error\":\"captcha_invalid\",\"error_code\":9}");
             return;
         }
         if (rest.equals("/drive/v1/files")) {
@@ -527,6 +576,23 @@ public final class PanDriversSelfTest {
         } else {
             sendJson(ex, 404, "{\"error_code\":404,\"error\":\"unknown\"}");
         }
+    }
+
+    private static void xluser(HttpExchange ex, String rest, String body) throws Exception {
+        if (!rest.equals("/v1/shield/captcha/init")) {
+            sendJson(ex, 404, "{\"error\":\"unknown\"}");
+            return;
+        }
+        JSONObject req = new JSONObject(body);
+        JSONObject meta = req.optJSONObject("meta");
+        check("thunder post-login captcha action",
+                "GET:/drive/v1/files".equals(req.optString("action")));
+        check("thunder post-login captcha user", meta != null
+                && "u-cap".equals(meta.optString("user_id")));
+        check("thunder post-login captcha headers",
+                "Xp6vsxz_7IYVw2BB".equals(header(ex, "x-client-id"))
+                        && "0123456789abcdef0123456789abcdef".equals(header(ex, "x-device-id")));
+        sendJson(ex, 200, new JSONObject().put("captcha_token", "cap-new").toString());
     }
 
     private static void guangya(HttpExchange ex, String rest, String body) throws Exception {

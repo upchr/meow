@@ -1150,6 +1150,7 @@ public final class PanRoutes {
         String passport = body.optString("passport", "").trim();
         String password = body.optString("password", "");
         String smsCode = body.optString("smsCode", "").trim();
+        String creditKey = body.optString("creditKey", "").trim();
         Pan p = pan(site);
         if (p == null || !p.supports("password")) {
             Api.sendError(ex, 400, "该网盘不支持账号密码登录");
@@ -1176,7 +1177,7 @@ public final class PanRoutes {
             } else if ("mobile139".equals(site)) {
                 raw = core.PanLogin.loginMobile139(passport, password, smsCode);
             } else if ("xunlei".equals(site)) {
-                raw = core.PanLogin.loginThunder(passport, password);
+                raw = core.PanLogin.loginThunder(passport, password, creditKey);
             } else {
                 Api.sendError(ex, 400, p.name + " 暂不支持账号密码登录");
                 return;
@@ -1190,6 +1191,16 @@ public final class PanRoutes {
         } catch (core.PanLogin.SmsRequiredException e) {
             Api.sendJson(ex, 200, new JSONObject()
                     .put("ok", false).put("needSms", true).put("msg", e.getMessage()).toString());
+        } catch (core.PanLogin.VerificationRequiredException e) {
+            // OpenList 同款 review_panel：不自动绕过人机验证，把验证数据交给前端展示；
+            // 用户完成图片/短信验证后把新的 creditkey 填回，再点一次登录即可。
+            Api.sendJson(ex, 200, new JSONObject()
+                    .put("ok", false)
+                    .put("needVerify", true)
+                    .put("review", e.review)
+                    .put("verifyPage", "https://i.xunlei.com/xlcaptcha/android.html")
+                    .put("msg", "本次登录需要人机验证：请打开验证页面，用下方验证数据完成验证，再把新的 creditkey 填回重试")
+                    .toString());
         } catch (Exception e) {
             core.LogBuffer.warn("pan", p.name + " 登录失败：" + e.getClass().getSimpleName()
                     + " — " + String.valueOf(e.getMessage()));
