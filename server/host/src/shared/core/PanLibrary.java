@@ -2064,9 +2064,15 @@ public final class PanLibrary {
 
         String defaultRoot() { return ""; }
 
-        private String deviceId(JSONObject lib) {
+        private String deviceId(JSONObject lib) throws Exception {
             String d = trim(lib.optString("deviceId", ""));
             if (!d.isEmpty()) return d;
+            /*
+             * 粘贴的网页端 Token 没有随凭据保存 deviceId；如果每次启动都随机生成，
+             * 重启后换设备号可能被迅雷判定 401/认证失败。按 token 派生，保证跨进程稳定。
+             */
+            String token = trim(lib.optString("accessToken", ""));
+            if (!token.isEmpty()) return md5Hex("thunder-dev|" + token);
             String ck = "thunder-dev|" + lib.optString("id", "");
             return AUX.computeIfAbsent(ck, k -> randomHex(16));
         }
