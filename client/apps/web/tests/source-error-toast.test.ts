@@ -44,6 +44,18 @@ describe('源异常文案规范化', () => {
     )
   })
 
+  it('iOS 端内运行时未就绪时不要把用户导去下载安装', () => {
+    const prev = document.documentElement.dataset.shell
+    document.documentElement.dataset.shell = 'ios'
+    try {
+      expect(normalizeSourceError('需要 Python 运行时')).toBe('端内 Python 运行时尚未就绪，请稍后重试')
+      expect(normalizeSourceError('缺少运行时')).toBe('端内 Node 运行时尚未就绪，请稍后重试')
+    } finally {
+      if (prev === undefined) delete document.documentElement.dataset.shell
+      else document.documentElement.dataset.shell = prev
+    }
+  })
+
   it('脚本源缺依赖 / 不兼容 / 数据格式 / 内部类名都折叠成短句', () => {
     expect(
       normalizeSourceError('script eval failed: relative import only allowed inside a local source pack: ./drpy-core-lite.min.js'),

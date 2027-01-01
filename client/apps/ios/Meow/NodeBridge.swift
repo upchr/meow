@@ -650,7 +650,8 @@ enum NodeBridge {
     /// <p>policy.json 里还有 authToken / corsOrigins / 缓存配额，任何一处整文件
     /// 覆盖都会把它们抹掉（历史上踩过）。这里把"读 → 改 → 原子写"收成一处，
     /// 新加指针键时不用再抄一遍。
-    private static func mutatePolicy(_ body: (inout [String: Any]) -> Bool) {
+    @discardableResult
+    private static func mutatePolicy(_ body: (inout [String: Any]) -> Bool) -> Bool {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let f = docs.appendingPathComponent("gateway/policy.json")
         var obj: [String: Any] = [:]
@@ -658,13 +659,36 @@ enum NodeBridge {
            let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             obj = j
         }
-        guard body(&obj) else { return }
+        guard body(&obj) else { return false }
         do {
+            try FileManager.default.createDirectory(at: f.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
             let data = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: f, options: .atomic)
+            return true
         } catch {
             LaunchLog.write("[node] write policy.json failed: \(error.localizedDescription)")
+            return false
         }
+    }
+
+    /// 把端内 pyrt 地址写进 `policy.pyRuntimeAddr`（宿主 `.py` 直连通道）。
+    ///
+    /// <p>与 `jsRuntime` 分开写：宿主只要看到 pyRuntimeAddr 指向活着的 pyrt，
+    /// 就算 jsRuntime 暂时还是 drpy（或冷启动还没对齐），`.py` 源也会直接
+    /// 打 pyrt，不再落进「jsRuntime 只支持 .js」的误判提示。用户手配的
+    /// 非 loopback 地址保留，只维护本机地址。
+    static func writePyRuntime(url: String) {
+        let wrote = mutatePolicy { obj in
+            if let cur = obj["pyRuntimeAddr"] as? String {
+                let t = cur.trimmingCharacters(in: .whitespaces)
+                if !t.isEmpty && !t.hasPrefix("http://127.0.0.1:") { return false }
+                if t == url { return false }
+            }
+            obj["pyRuntimeAddr"] = url
+            return true
+        }
+        if wrote { LaunchLog.write("[py] pyRuntimeAddr injected -> \(url)") }
     }
 
     /// 把 drpy 地址写进 `parkRuntimeAddr` / `hgxRuntimeAddr` / `drpyRuntimeAddr`。
@@ -745,6 +769,7 @@ enum NodeBridge {
             }
             if py {
                 LaunchLog.write("[node] align: jsRuntime -> pyrt (drpy=\(drpy))")
+                writePyRuntime(url: "http://127.0.0.1:\(PythonRuntime.port)")
                 writeJsRuntime(url: "http://127.0.0.1:\(PythonRuntime.port)")
             } else if drpy {
                 LaunchLog.write("[node] align: jsRuntime -> drpy")
@@ -784,10 +809,12 @@ enum NodeBridge {
                 // park:/hgx: 的引擎也在 drpy 里，单独写指针（宿主不共用 jsRuntime）
                 writeEngineRuntimes(url: "http://127.0.0.1:\(drpyPort)")
                 #if !targetEnvironment(simulator)
+                // 冷启动可能已由 Bootstrap 提前拉起；这里幂等，没起或还没好就补等
                 PythonRuntime.startIfPossible()
-                if PythonRuntime.waitHealthy(timeout: 25) {
-                    LaunchLog.write("[py] healthy; jsRuntime -> pyrt \(PythonRuntime.port)")
-                    // 升级到 pyrt：.py 本地执行，.js 由 pyrt 转发给 drpy
+                if PythonRuntime.waitHealthy(timeout: 25) || PythonRuntime.isServing() {
+                    LaunchLog.write("[py] healthy; pyRuntimeAddr + jsRuntime -> pyrt \(PythonRuntime.port)")
+                    // 先落 .py 直连地址，再升级 jsRuntime（.js 由 pyrt 转发给 drpy）
+                    writePyRuntime(url: "http://127.0.0.1:\(PythonRuntime.port)")
                     writeJsRuntime(url: "http://127.0.0.1:\(PythonRuntime.port)")
                 } else {
                     LaunchLog.write("[py] not ready; jsRuntime stays on drpy")

@@ -104,6 +104,20 @@ final class Bootstrap: ObservableObject {
         #if targetEnvironment(simulator)
         base = Self.argValue("--api-base") ?? ""
         #else
+        /*
+         * 有 .py 站点时，冷启动就把端内 CPython 拉起来并与 JVM 并行等就绪。
+         * 以前要等 NodeBridge drpy 探活完或 20s 看门狗才启动，WebView 先加载
+         * 首页请求会被宿主判成「只支持 .js」→ 误报「需要 Python 运行时 /
+         * 去安装」（2027-01 群反馈）。这里限时等待，超时也照常放行页面，
+         * 后续由看门狗 + 页面自动重试兜底。
+         */
+        var pyBootTask: Task<Bool, Never>?
+        if PythonRuntime.hasPySites() {
+            pyBootTask = Task.detached(priority: .userInitiated) {
+                PythonRuntime.startIfPossible()
+                return PythonRuntime.waitHealthy(timeout: 8)
+            }
+        }
         // ★ JVM 不可用时**不要 return**：界面（网页）照常加载，只是本地网关不可用。
         //   之前这里 return 会让 webURL 永远是 nil → 用户只看到转圈 + 一句提示，
         //   连首页/设置页都进不去（C 包实测）。
@@ -111,28 +125,37 @@ final class Bootstrap: ObservableObject {
             let javaHome = Bundle.main.resourceURL!.appendingPathComponent("openjdk").path
             let classPath = Self.hostClassPath()
             LaunchLog.write("jvm start (classpath \(classPath.count) chars)")
-            let ok: Bool = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                JvmBridge.start(withJavaHome: javaHome,
-                                classPath: classPath,
-                                dataDir: dataDir.path,
-                                port: 9978) { started, why in
-                    LaunchLog.write("jvm start returned ok=\(started) why=\(why ?? "-")")
-                    continuation.resume(returning: started)
-                }
+            base = "http://127.0.0.1:9978"
+            /*
+             * 不阻塞等 JvmBridge.start 回调：宿主 `ApiServer` 启动时会同步挂载
+             * jar（远端下载单请求可等 60s+），以前一直等到 VM 起来才设 webURL，
+             * 坏源/大配置会卡死在开屏页（2027-01 群反馈）。这里改成先让页面
+             * 加载，最多等 10s 健康检查；JVM 晚到后页面自身恢复逻辑会重连。
+             */
+            JvmBridge.start(withJavaHome: javaHome,
+                            classPath: classPath,
+                            dataDir: dataDir.path,
+                            port: 9978) { started, why in
+                LaunchLog.write("jvm start returned ok=\(started) why=\(why ?? "-")")
             }
-            if ok {
-                base = "http://127.0.0.1:9978"
-                if !(await Self.waitHealth(base: base, attempts: 120)) {
-                    // 不算致命：网页照样能进，首页自己会显示「后端未连接」并提供刷新
-                    LaunchLog.write("health wait failed" + Self.logTailHint())
-                } else {
-                    LaunchLog.write("health ok")
-                }
+            if await Self.waitHealth(base: base, timeout: 10) {
+                LaunchLog.write("health ok")
             } else {
-                LaunchLog.write("jvm start failed" + Self.logTailHint())
+                // 不算致命：网页照样能进，首页自己会显示「后端未连接」并自动重连
+                LaunchLog.write("health wait timeout (10s); loading web while jvm warms" + Self.logTailHint())
             }
         } else {
             LaunchLog.write("jvm resources missing; loading web without backend")
+        }
+        if let pyTask = pyBootTask {
+            let pyOK = await pyTask.value
+            if pyOK {
+                NodeBridge.writePyRuntime(url: "http://127.0.0.1:\(PythonRuntime.port)")
+                NodeBridge.writeJsRuntime(url: "http://127.0.0.1:\(PythonRuntime.port)")
+                LaunchLog.write("py boot healthy; pointers -> pyrt \(PythonRuntime.port)")
+            } else {
+                LaunchLog.write("py boot not ready in time; web will retry")
+            }
         }
         #endif
 
@@ -157,6 +180,8 @@ final class Bootstrap: ObservableObject {
         startStaticWatchdog()
         // 运行时观测/指针修正：15s 一轮 + 回前台立刻一轮（挂起期间 Timer 不跑）
         RuntimeSupervisor.shared.start()
+        // 启动即探一轮：pyrt 若已就绪立刻落 pyRuntimeAddr/jsRuntime，不等首个 15s tick
+        RuntimeSupervisor.shared.refresh(reason: "boot")
         // 内存诊断：写 gateway/mem.json，宿主 /api/health 与 AI 工具直接读
         MemoryProbe.start()
 
@@ -185,7 +210,7 @@ final class Bootstrap: ObservableObject {
 
     /// Python 看门狗：20s 一次。没有 `.py` 站点时 ensureRunning 直接返回，
     /// 因此「只用 jar/js 的用户」不会被强行拉起源码解释器；导入含 py 的配置后
-    /// 下一次 tick 就会启动，不需要重启 App。
+    /// 下一次 tick 会补起，首页等待期间也会通过 ensureRuntime 立即催起。
     private func startPythonWatchdog() {
         #if !targetEnvironment(simulator)
         pyWatchdog?.invalidate()
@@ -333,6 +358,10 @@ final class Bootstrap: ObservableObject {
         js.append("window.meowIos.setApiBackend=function(u){try{"
                   + "window.webkit.messageHandlers.meowIos.postMessage({op:'apiBackend',value:String(u||'')});"
                   + "return true}catch(e){return false}}")
+        /* 首页冷启动误报「需要 Python 运行时」时，让页面主动催一次端内运行时启动 */
+        js.append("window.meowIos.ensureRuntime=function(){try{"
+                  + "window.webkit.messageHandlers.meowIos.postMessage({op:'ensureRuntime'})"
+                  + "}catch(e){}}")
         /*
          * 原生兜底播放桥（2026-11-27）：web 的 <video> 播不了 MKV/AVI/FLV/DTS
          * 时交给端内 VLCKit。`nativeVlc` 是**同步的 feature detect** ——
@@ -509,13 +538,16 @@ final class Bootstrap: ObservableObject {
         return nil
     }
 
-    private static func waitHealth(base: String, attempts: Int) async -> Bool {
+    /// 限时探活 `/api/health`。超时返回 false，由调用方放行页面并依赖自动重连。
+    private static func waitHealth(base: String, timeout: TimeInterval) async -> Bool {
         guard let url = URL(string: base + "/api/health") else { return false }
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 2
+        cfg.timeoutIntervalForRequest = 1.5
         cfg.timeoutIntervalForResource = 2
         let session = URLSession(configuration: cfg)
-        for _ in 0..<attempts {
+        defer { session.invalidateAndCancel() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
             do {
                 let (data, resp) = try await session.data(from: url)
                 if let http = resp as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty {
@@ -524,7 +556,8 @@ final class Bootstrap: ObservableObject {
             } catch {
                 // JVM 还没监听：继续等
             }
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Date() >= deadline { break }
+            try? await Task.sleep(nanoseconds: 400_000_000)
         }
         return false
     }

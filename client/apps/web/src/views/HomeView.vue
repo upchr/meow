@@ -1006,8 +1006,21 @@ async function loadHome(retry = 0, silent = false) {
         return
       }
       if (runtimeNeed) {
+        /*
+         * iOS 端内 Node/CPython 都是内置的，冷启动（或刚导入 .py 源包）时
+         * 可能还在拉起/探活：这里主动催一次运行时并给足退避窗口，避免把
+         * 「还没就绪」误报成「需要去设置安装」。
+         */
+        const shellNow = currentShell()
+        if (shellNow === 'ios' && retry < 10) {
+          ;(window as unknown as { meowIos?: { ensureRuntime?: () => void } }).meowIos?.ensureRuntime?.()
+          const wait = [300, 500, 800, 1000, 1200, 1500, 1800, 2000, 2500, 3000][retry] ?? 3000
+          await sleep(wait)
+          if (seq !== homeSeq || site.value !== siteAtStart) return
+          return loadHome(retry + 1, silent)
+        }
         // 内置 B 站/红果源随 APK 启动，Node 可能还在解压/拉起：保留冷启动重试窗口，
-        // 但最终仍缺运行时就把后端原因转成可操作的安装提示，而不是"源失效"。
+        // 但最终仍缺运行时就把后端原因转成可操作的提示，而不是"源失效"。
         if ((isBiliSite.value || isHongguoKey(siteAtStart)) && retry < 5) {
           const wait = [300, 500, 700, 900, 1200][retry] ?? 1200
           await sleep(wait)
@@ -1015,7 +1028,11 @@ async function loadHome(retry = 0, silent = false) {
           return loadHome(retry + 1, silent)
         }
         runtimeIssue.value = runtimeNeed
-        error.value = runtimeNeed === 'python' ? '需要 Python 运行时' : '需要 Node 运行时'
+        if (shellNow === 'ios') {
+          error.value = runtimeNeed === 'python' ? 'Python 运行时未就绪' : 'Node 运行时未就绪'
+        } else {
+          error.value = runtimeNeed === 'python' ? '需要 Python 运行时' : '需要 Node 运行时'
+        }
         return
       }
       runtimeIssue.value = null

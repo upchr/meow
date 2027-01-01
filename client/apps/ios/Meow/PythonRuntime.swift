@@ -213,18 +213,46 @@ enum PythonRuntime {
             lock.lock()
             let running = started
             lock.unlock()
-            // 已经在跑：自愈交给 pyrt 内部 supervisor；探活/指针由 RuntimeSupervisor 统一做
-            if running { return }
+            // 已经在跑：自愈交给 pyrt 内部 supervisor；这里探活顺便补齐指针，
+            // 让页面重试期间不必干等 RuntimeSupervisor 的 15s tick。
+            if running {
+                if isServing() {
+                    NodeBridge.writePyRuntime(url: "http://127.0.0.1:\(port)")
+                    NodeBridge.writeJsRuntime(url: "http://127.0.0.1:\(port)")
+                }
+                return
+            }
             startIfPossible()
-            _ = waitHealthy(timeout: 12)
+            if waitHealthy(timeout: 12) {
+                // 补起成功后立刻把 .py 路由地址落盘，不等 RuntimeSupervisor 下一轮
+                NodeBridge.writePyRuntime(url: "http://127.0.0.1:\(port)")
+                NodeBridge.writeJsRuntime(url: "http://127.0.0.1:\(port)")
+                LaunchLog.write("[py] watchdog healthy; pointers -> pyrt \(port)")
+            }
         }
+    }
+
+    /// 非落盘的轻量探活（NodeBridge 决定要不要写 jsRuntime 时用，不污染 policy 状态）。
+    static func isServing() -> Bool {
+        guard isStarted() else { return false }
+        guard let u = URL(string: "http://127.0.0.1:\(port)/health") else { return false }
+        var req = URLRequest(url: u)
+        req.timeoutInterval = 1.5
+        var ok = false
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            if let http = resp as? HTTPURLResponse { ok = http.statusCode == 200 }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 2)
+        return ok
     }
 
     /// 当前配置里有没有 `.py` 站点（决定要不要启动/保活 CPython）。
     ///
     /// <p>直接读 `gateway/config.sites.json`：导入写的就是这个文件，
     /// 比问宿主再解析一遍省一次 HTTP，也能在宿主还没起来时使用。
-    private static func hasPySites() -> Bool {
+    static func hasPySites() -> Bool {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let f = docs.appendingPathComponent("gateway/config.sites.json")
         guard let data = try? Data(contentsOf: f),
@@ -232,7 +260,8 @@ enum PythonRuntime {
               let sites = root["sites"] as? [[String: Any]]
         else { return false }
         for s in sites {
-            let api = String(describing: s["api"] ?? "")
+            let raw = s["api"] as? String ?? ""
+            let api = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             let bare = api.split(separator: "?").first.map(String.init) ?? api
             if bare.hasSuffix(".py") || bare.hasPrefix("py:") { return true }
         }

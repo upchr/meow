@@ -482,24 +482,23 @@ public final class Jars {
                 }
                 URLClassLoader loader = main;
                 if (!jar.isEmpty() && !sameSpec(jar, mainSpec)) {
-                    if (!Transcode.isIos()) {
-                        String lk = jar + "|" + packKey;
-                        LazyJar lj = LAZY_JARS.get(lk);
-                        if (lj == null) {
-                            lj = new LazyJar(jar, packKey, main, mountGen);
-                            LAZY_JARS.put(lk, lj);
-                        }
-                        SITE_LAZY.put(siteKey, lj);
-                        lazyFreq.merge(lj, 1, Integer::sum);
-                        continue;
+                    /*
+                     * iOS 也必须走站点级懒加载：以前这里对 iOS 特判回退 eager，
+                     * 大配置/远端站点 jar 会在 `Jars.reload()`（JVM 启动关键路径）
+                     * 里同步逐个下载 + 解壳，开屏要等 JVM 回调才放行 → 坏源或
+                     * 网络慢时直接卡开屏（2027-01 群反馈）。iOS 的 `mount`
+                     * 本来就不会在启动时做 dex→jar 转换，懒加载只推迟下载，
+                     * 不改变站点能力；首访由 `ensureLazyMounted` 同步挂载。
+                     */
+                    String lk = jar + "|" + packKey;
+                    LazyJar lj = LAZY_JARS.get(lk);
+                    if (lj == null) {
+                        lj = new LazyJar(jar, packKey, main, mountGen);
+                        LAZY_JARS.put(lk, lj);
                     }
-                    String key = jar + "|" + packKey;
-                    loader = EXT_LOADERS.get(key);
-                    if (loader == null) {
-                        loader = mount(jar, main == null ? Jars.class.getClassLoader() : main, packKey);
-                        if (loader != null) EXT_LOADERS.put(key, loader);
-                    }
-                    if (loader == null) loader = main;
+                    SITE_LAZY.put(siteKey, lj);
+                    lazyFreq.merge(lj, 1, Integer::sum);
+                    continue;
                 }
                 if (loader != null) SITE_LOADERS.put(siteKey, loader);
             }

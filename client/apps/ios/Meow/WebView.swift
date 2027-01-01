@@ -197,6 +197,12 @@ struct WebView: UIViewRepresentable {
                     case "keepAwake":
                         // 远程调试必须让屏幕别自动锁：息屏 = App 挂起 = 网关端口消失
                         ScreenAwake.apply(dict["value"] as? Bool ?? false)
+                    case "ensureRuntime":
+                        // 首页冷启动遇到「运行时未就绪」时兜底催一次（节流由 PythonRuntime 负责）
+                        #if !targetEnvironment(simulator)
+                        PythonRuntime.ensureRunning()
+                        #endif
+                        break
                     case "volume":
                         // 网页改不了 iOS 系统音量，交给 MPVolumeView（SystemVolume）
                         SystemVolume.set((dict["value"] as? NSNumber)?.intValue ?? 0)

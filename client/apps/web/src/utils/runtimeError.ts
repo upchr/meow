@@ -52,7 +52,15 @@ export function runtimeSetupForShell(
       section: 'runtime',
     }
   }
-  if (shell === 'ios' || shell === 'fpk') {
+  if (shell === 'ios') {
+    return {
+      title: `${runtime}未就绪`,
+      hint: `端内已内置 ${runtime}，无需下载安装；首次启动或刚导入源包时通常几秒内就绪，请稍后刷新。若长时间未恢复，可到「设置 → 运行时」查看状态。`,
+      actionLabel: '查看运行时',
+      section: 'runtime',
+    }
+  }
+  if (shell === 'fpk') {
     return {
       title,
       hint: `到「设置 → 运行时」检查并安装 ${runtime}，装好后回首页刷新`,

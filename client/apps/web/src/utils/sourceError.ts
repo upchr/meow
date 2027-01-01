@@ -1,4 +1,5 @@
 import { showToast } from '@/stores/toast'
+import { currentShell } from '@/compat/shell'
 
 /**
  * 源站 / 源包异常的统一文案与轻提示。
@@ -184,11 +185,26 @@ export function normalizeSourceError(raw: unknown, opts: SourceErrorOptions = {}
   if (/登录/.test(s) && /(解锁|账号|账号|会员|权限)/.test(s)) {
     return '该源需要登录后才能使用'
   }
-  for (const r of RULES) {
+  if (RULES[0].re.test(s)) return runtimeMissingText(s)
+  for (const r of RULES.slice(1)) {
     if (r.re.test(s)) return r.text
   }
   if (looksTechnical(s)) return fallback
   return truncate(s, 64)
+}
+
+/**
+ * 缺运行时提示按端区分：iOS 的 Node/CPython 都内置在 App 里，
+ * 冷启动/刚导入源时是「还没就绪」而不是「没安装」，不能叫用户去下载安装。
+ */
+function runtimeMissingText(s: string): string {
+  if (currentShell() === 'ios') {
+    if (/python|pyrt|cpython|\.py\s*源|\bpy\s*runtime\b/i.test(s)) {
+      return '端内 Python 运行时尚未就绪，请稍后重试'
+    }
+    return '端内 Node 运行时尚未就绪，请稍后重试'
+  }
+  return RULES[0].text
 }
 
 /** 规范化并弹全局 Toast，返回规范化后的文案（调用方也可复用到页面错误区）。 */

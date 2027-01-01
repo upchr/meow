@@ -40,9 +40,12 @@ describe('缺运行时首页提示', () => {
       section: 'runtime',
     })
     expect(runtimeSetupForShell('python', 'ios')).toMatchObject({
-      title: '需要 Python 运行时',
+      title: 'Python 运行时未就绪',
+      actionLabel: '查看运行时',
       section: 'runtime',
     })
+    expect(runtimeSetupForShell('python', 'ios').hint).toContain('内置')
+    expect(runtimeSetupForShell('python', 'ios').hint).toContain('无需下载安装')
     expect(runtimeSetupForShell('node', 'tauri')).toMatchObject({
       actionLabel: '去本机插件',
       section: 'plugin',

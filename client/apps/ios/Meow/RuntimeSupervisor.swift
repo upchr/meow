@@ -142,6 +142,7 @@ final class RuntimeSupervisor {
          * writeJsRuntime 内部会保留非 loopback 的自定义地址。
          */
         if py == .up || py == .busy {
+            NodeBridge.writePyRuntime(url: "http://127.0.0.1:\(PythonRuntime.port)")
             NodeBridge.writeJsRuntime(url: "http://127.0.0.1:\(PythonRuntime.port)")
         } else if drpy == .up || drpy == .busy {
             NodeBridge.writeJsRuntime(url: "http://127.0.0.1:\(NodeBridge.drpyPort)")
