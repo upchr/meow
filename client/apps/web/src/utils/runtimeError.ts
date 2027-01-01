@@ -11,20 +11,43 @@ export interface RuntimeSetupGuide {
   section: string
 }
 
+/*
+ * 只匹配明确的「缺 / 未配置 / 未启动 / 未就绪 / 连不上」文案，不能把运行时名字
+ * 本身当成缺运行时信号：drpy task timeout、js runtime SocketTimeoutException、
+ * HTTP 5xx 都是运行时活着但本次调用失败，曾被首页误显示成「需要 Node 运行时」。
+ */
+const PYTHON_MISSING = [
+  /需要\s*python\s*运行时/,
+  /需要\s*pyrt/,
+  /(?:未安装|缺少|缺)\s*(?:python|pyrt)(?:\s*运行时)?/,
+  /(?:python|py)\s*运行时\s*(?:未|尚未)/,
+  /pyrt\s*(?:未配置|未启动|未就绪|不可达)/,
+  /(?:python|py)\s*runtime\s+connection refused/,
+]
+
+const NODE_MISSING = [
+  /需要\s*(?:node|js)\s*运行时/,
+  /需要先启动\s*(?:node|js)\s*运行时/,
+  /jsruntime\s*未配置/,
+  /(?:未安装|缺少|缺)\s*(?:node|js)\s*运行时/,
+  /(?:node|js)\s*运行时\s*(?:未|尚未)/,
+  /(?:猫源|b站引擎)运行时\s*(?:未|尚未)\s*启动/,
+  /脚本运行时\s*(?:未|尚未)\s*(?:就绪|启动|配置)/,
+  /(?:js|bili|cat|park|hgx)\s*runtime\s+connection refused/,
+  /node\s*runtime\s+(?:missing|not\s+found|not\s+installed|not\s+ready|not\s+started|unavailable|connection refused)/,
+]
+
 /**
  * 从后端错误文案判断是不是「缺运行时」。
- * 后端各处的措辞不完全一致（Node 运行时 / drpy / B站引擎 / jsRuntime / pyrt / CPython），这里统一收口。
+ * 后端各处的措辞不完全一致（Node 运行时 / B站引擎 / jsRuntime / pyrt / CPython），
+ * 这里只在明确表达运行时不可用时收口。
  */
 export function missingRuntimeFromMessage(msg: string | null | undefined): MissingRuntime | null {
   const s = String(msg || '').trim().toLowerCase()
   if (!s) return null
   // .py 的报错也会带 jsRuntime（「jsRuntime 只支持 .js：.py 源需要 pyrt」），必须先判 Python
-  if (/python|pyrt|cpython|\.py\s*源|\bpy\s*runtime\b/.test(s)) return 'python'
-  if (
-    /node\s*运行时|node\s*runtime|b站引擎|bili\s*runtime|drpy|park\s*runtime|hgx\s*runtime|cat\s*runtime|jsruntime|js\s*runtime|quickjs|脚本运行时|需要\s*node|需要\s*js/.test(s)
-  ) {
-    return 'node'
-  }
+  if (PYTHON_MISSING.some((re) => re.test(s))) return 'python'
+  if (NODE_MISSING.some((re) => re.test(s))) return 'node'
   return null
 }
 

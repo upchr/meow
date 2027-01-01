@@ -33,6 +33,55 @@ describe('缺运行时首页提示', () => {
     expect(missingRuntimeFromMessage('该站点返回空数据（源可能已失效）')).toBeNull()
   })
 
+  it('普通运行时调用失败不误判成缺运行时', () => {
+    for (const msg of [
+      'drpy task timeout after 6000ms',
+      'drpy task timeout (worker killed)',
+      'drpy overloaded: queue full',
+      'drpy: unauthorized',
+      'js runtime SocketTimeoutException: Read timed out',
+      'py runtime SocketTimeoutException: Read timed out',
+      'cat runtime SocketTimeoutException: Read timed out',
+      'bili runtime SocketTimeoutException: Read timed out',
+      'park runtime SocketTimeoutException: Read timed out',
+      'hgx runtime SocketTimeoutException: Read timed out',
+      'js runtime HTTP 500: internal error',
+      'js runtime HTTP 503: worker busy',
+      'QuickJS 执行异常：TypeError: x is undefined',
+      '源脚本异常：python 执行失败',
+      'B站引擎请求超时',
+      'Node 运行时已就绪 v22.24.0',
+      'Python 运行时已就绪',
+    ]) {
+      expect(missingRuntimeFromMessage(msg), msg).toBeNull()
+    }
+  })
+
+  it('明确缺运行时的其它后端文案仍按类型识别', () => {
+    for (const msg of [
+      '该源需要 Node 运行时（Park 引擎）；请到 设置 → 运行时 / 本机插件 安装并启动 Node 运行时',
+      '该源需要 Node 运行时（HGhubX 引擎）；请到 设置 → 运行时 / 本机插件 安装并启动 Node 运行时',
+      '该源需要 Node 运行时（Park/HGhubX 引擎）；请先启动 Node 运行时',
+      '该源需要 Node 运行时，但 drpy 不可达（http://127.0.0.1:9330）；请到 设置 → 运行时 / 本机插件 检查 Node 运行时',
+      'B站引擎运行时未启动（需要 Node 运行时）',
+      '猫源运行时未启动',
+      '需要 JS 运行时（Node 或 QuickJS）',
+      '脚本运行时未就绪',
+      '洛雪源需要 Node 运行时（设置 → 本机插件）',
+      'js runtime Connection refused: Connection refused',
+      'cat runtime Connection refused: Connection refused',
+    ]) {
+      expect(missingRuntimeFromMessage(msg), msg).toBe('node')
+    }
+    for (const msg of [
+      '缺少 Python 运行时',
+      'Python 运行时未就绪',
+      'py runtime Connection refused: Connection refused',
+    ]) {
+      expect(missingRuntimeFromMessage(msg), msg).toBe('python')
+    }
+  })
+
   it('按端给出安装入口：TV/iOS/fpk 运行时，PC 本机插件，Web 无安装入口', () => {
     expect(runtimeSetupForShell('node', 'tv', true)).toMatchObject({
       title: '需要 Node 运行时',
