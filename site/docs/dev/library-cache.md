@@ -115,16 +115,16 @@
 
 | Provider | 我们的 Driver | OpenList 上游路径 | 关键上游符号 | 备注 / 验证 |
 |---|---|---|---|---|
-| `baidu` | `BaiduDriver` | `drivers/baidu_netdisk` | `List` / `Link` / `linkOfficial` | 另保留 Cookie 网页版（`loginStatus` / `api/list` / `filemetas`），与上游 token 版有差异；TV 真机目录已验证 |
-| `quark` / `uc` | `QuarkDriver` | `drivers/quark_uc` | `QuarkOrUC.List` / `Link` / `getDownloadLink` | 在线播放用 `/file/v2/play`（上游 `/file/v2/play/project` 实测报 `plf_invalid`）；夸克真机目录已验证，UC 待账号 |
-| `quark`（OpenList Token） | `QuarkOpenDriver` | `drivers/quark_open` | `QuarkOpen.List` / `Link` / `request` | `open-api-drive.quark.cn` + `x-pan-*` 签名；刷新走 `api.oplist.org/quarkyun/renewapi`；真实 OpenList token 已验证目录、Range 206、刷新，缺省参数自动补 OpenList 默认 AppID/SignKey |
-| `aliyun` | `AliyunDriver` | `drivers/aliyundrive_open` | `List` / `Link` / `getDriveInfo` | Token 刷新在 `PanAccounts`；仅 mock 刷新成功 + 真实失败验证，列表/直链待账号 |
-| `pan123` | `Pan123Driver` | `drivers/123_open` | `List` / `Link` / `getDownloadInfo` | OpenAPI 端点与上游一致；列表/直链待账号 |
-| `pan115` | `Pan115Driver` | `drivers/115`、`drivers/115_open` | `Pan115.List` / `Link`；`Open115.List` / `Link` | Cookie 端用 `proapi.115.com/app/chrome/downurl` + `Pan115Crypto` 加解密并透传 `Set-Cookie`；TV 真机目录已验证，播放待账号 |
-| `tianyi` | `TianyiDriver` | `drivers/189` | `Cloud189.List` / `Link` | 网页 Cookie + `listFiles.action` / `getFileInfo.action`；登录密码换 Cookie 已按 `newLogin` 对齐，待账号真机验证 |
-| `mobile139` | `Mobile139Driver` | `drivers/139` | `Yun139.List` / `Link` / `getLink` / `requestRoute` | 签名头与路由策略对齐上游；账号密码 + 风控短信登录已对齐，待账号真机验证 |
-| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` | `api-pan.xunlei.com/drive/v1`；账号密码 / token / 刷新已对齐，待账号真机验证 |
-| `guangya` | `GuangyaDriver` | `drivers/guangyapan` | `GuangYaPan.List` / `Link` / `requestVerificationID` | `api.guangyapan.com`；两段式短信 + token / 刷新已对齐，待账号真机验证 |
+| `baidu` | `BaiduDriver` | `drivers/baidu_netdisk` | `List` / `Link` / `linkOfficial` | 另保留 Cookie 网页版（`loginStatus` / `api/list` / `filemetas`），与上游 token 版有差异；最终直链请求头统一 `User-Agent: pan.baidu.com`（官方大文件要求）；无独立视频转码链，非 SVIP 下载直链会限速；TV 真机目录已验证 |
+| `quark` / `uc` | `QuarkDriver` | `drivers/quark_uc` | `QuarkOrUC.List` / `Link` / `getDownloadLink` | 在线播放用 `/file/v2/play`（上游 `/file/v2/play/project` 实测报 `plf_invalid`）；≥100MB 视频优先转码流、小视频先走下载直链再兜底转码；夸克真机目录已验证，UC 待账号 |
+| `quark`（OpenList Token） | `QuarkOpenDriver` | `drivers/quark_open` | `QuarkOpen.List` / `Link` / `request` | `open-api-drive.quark.cn` + `x-pan-*` 签名；刷新走 `api.oplist.org/quarkyun/renewapi`；但上游 `Link` 也只有 `get_download_url`，无独立播放转码分支；真实 OpenList token 已验证目录、Range 206、刷新，缺省参数自动补 OpenList 默认 AppID/SignKey |
+| `aliyun` | `AliyunDriver` | `drivers/aliyundrive_open` | `List` / `Link` / `getDriveInfo` | Token 刷新在 `PanAccounts`；OpenAPI 走 `getDownloadUrl`，网页 token 无 url 时走 `get_video_preview_play_info` 的 quick_video m3u8；仅 mock 刷新成功 + 真实失败验证，列表/直链待账号 |
+| `pan123` | `Pan123Driver` | `drivers/123_open` | `List` / `Link` / `getDownloadInfo` | OpenAPI 端点与上游一致，下载接口无独立播放分支（官方称不限速）；列表/直链待账号 |
+| `pan115` | `Pan115Driver` | `drivers/115`、`drivers/115_open` | `Pan115.List` / `Link`；`Open115.List` / `Link` | Cookie 端用 `proapi.115.com/app/chrome/downurl` + `Pan115Crypto` 加解密并透传 `Set-Cookie`；与上游一致只有下载地址、无独立播放转码链，原石用户链路受账号限速；TV 真机目录已验证，播放待账号 |
+| `tianyi` | `TianyiDriver` | `drivers/189` | `Cloud189.List` / `Link` | 网页 Cookie + `listFiles.action` / `getFileInfo.action`，用 `downloadUrl`（上游同为下载直链，无独立播放分支）；登录密码换 Cookie 已按 `newLogin` 对齐，待账号真机验证 |
+| `mobile139` | `Mobile139Driver` | `drivers/139` | `Yun139.List` / `Link` / `getLink` / `requestRoute` | 签名头与路由策略对齐上游，播放用 `getDownloadUrl` 的 `cdnUrl`（上游 `videoPreview` 仅在 Other，不作为播放链）；账号密码 + 风控短信登录已对齐，待账号真机验证 |
+| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` | `api-pan.xunlei.com/drive/v1`；账号密码 / token / 刷新已对齐；播放优先用 `medias[].link.url`（非会员下载直链会限速），取不到再回退 `web_content_link`，待账号真机验证 |
+| `guangya` | `GuangyaDriver` | `drivers/guangyapan` | `GuangYaPan.List` / `Link` / `requestVerificationID` | `api.guangyapan.com`；播放用 `get_res_download_url` 的 `signedURL`，上游相同无独立播放分支；两段式短信 + token / 刷新已对齐，待账号真机验证 |
 
 **无账号对齐自测**：`server/host/test-fixtures/PanDriversSelfTest.java` 用本地 mock server 覆盖
 10 家 Provider 的列目录、直链解析、关键请求头/鉴权头与错误码映射。`PanLibrary` 只在设置

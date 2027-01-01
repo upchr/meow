@@ -129,6 +129,11 @@ public final class PanDriversSelfTest {
         PanLibrary.Link link = PanLibrary.link(lib, "Video.mp4");
         check(provider + " link url", expectedUrl(provider).equals(link.url));
         checkHeaders(provider, link);
+        if ("thunder".equals(provider)) {
+            PanLibrary.Link fallback = PanLibrary.link(lib, "OnlyDownload.mp4");
+            check("thunder media fallback",
+                    "http://cdn/thunder-download.mp4".equals(fallback.url));
+        }
     }
 
     private static void checkHeaders(String provider, PanLibrary.Link link) {
@@ -136,7 +141,7 @@ public final class PanDriversSelfTest {
         switch (provider) {
             case "baidu":
                 check("baidu link cookie", contains(h.get("Cookie"), "BDUSS="));
-                check("baidu link ua", contains(h.get("User-Agent"), "Mozilla/"));
+                check("baidu link ua", "pan.baidu.com".equals(h.get("User-Agent")));
                 check("baidu link referer", contains(h.get("Referer"), "pan.baidu.com"));
                 break;
             case "quark":
@@ -178,7 +183,7 @@ public final class PanDriversSelfTest {
             case "pan115": return "http://cdn/115-web.mp4";
             case "tianyi": return base("/tianyi/final.mp4");
             case "mobile139": return "http://cdn/139-video.mp4";
-            case "thunder": return "http://cdn/thunder-video.mp4";
+            case "thunder": return "http://cdn/thunder-media.mp4";
             case "guangya": return "http://cdn/guangya-video.mp4";
             default: return "";
         }
@@ -510,10 +515,15 @@ public final class PanDriversSelfTest {
             JSONArray files = new JSONArray()
                     .put(new JSONObject().put("id", "d1").put("name", "FolderA").put("kind", "drive#folder"))
                     .put(new JSONObject().put("id", "f1").put("name", "Video.mp4")
-                            .put("kind", "drive#file").put("size", "1234"));
+                            .put("kind", "drive#file").put("size", "1234"))
+                    .put(new JSONObject().put("id", "f2").put("name", "OnlyDownload.mp4")
+                            .put("kind", "drive#file").put("size", "2345"));
             sendJson(ex, 200, new JSONObject().put("files", files).put("next_page_token", "").toString());
         } else if (rest.equals("/drive/v1/files/f1")) {
-            sendJson(ex, 200, "{\"web_content_link\":\"http://cdn/thunder-video.mp4\"}");
+            sendJson(ex, 200, "{\"web_content_link\":\"http://cdn/thunder-download.mp4\","
+                    + "\"medias\":[{\"link\":{\"url\":\"http://cdn/thunder-media.mp4\"}}]}");
+        } else if (rest.equals("/drive/v1/files/f2")) {
+            sendJson(ex, 200, "{\"web_content_link\":\"http://cdn/thunder-download.mp4\"}");
         } else {
             sendJson(ex, 404, "{\"error_code\":404,\"error\":\"unknown\"}");
         }

@@ -618,7 +618,11 @@ public final class PanLibrary {
                 }
                 Link l = new Link();
                 l.url = dlink;
-                l.headers.put("User-Agent", BROWSER_UA);
+                /*
+                 * 最终 CDN 直链必须用 pan.baidu.com 这个 UA（官方限制，>20MB 尤其明显）；
+                 * 前面调用 loginStatus / api/download 仍用浏览器 UA，这里只改播放请求头。
+                 */
+                l.headers.put("User-Agent", "pan.baidu.com");
                 l.headers.put("Cookie", cookie(lib));
                 l.headers.put("Referer", "https://pan.baidu.com/disk/home");
                 return l;
@@ -2168,15 +2172,22 @@ public final class PanLibrary {
             String url = "https://api-pan.xunlei.com/drive/v1/files/" + enc(file.id)
                     + "?space=" + enc(trim(lib.optString("space", "")));
             JSONObject j = driveJson(lib, url, "GET:/drive/v1/files/" + file.id);
-            String u = j.optString("web_content_link", "");
-            if (u.isEmpty()) {
-                JSONArray medias = j.optJSONArray("medias");
-                if (medias != null) for (int i = 0; i < medias.length(); i++) {
-                    JSONObject m = medias.optJSONObject(i);
-                    JSONObject lk = m == null ? null : m.optJSONObject("link");
-                    if (lk != null && !lk.optString("url", "").isEmpty()) { u = lk.optString("url"); break; }
+            /*
+             * 优先用媒体直链（OpenList「视频URL / use_video_url」同款）：
+             * 迅雷对非会员的下载直链 web_content_link 限速，但在线播放的
+             * medias[].link.url 不限速；取不到媒体链再回退下载直链。
+             */
+            String u = "";
+            JSONArray medias = j.optJSONArray("medias");
+            if (medias != null) for (int i = 0; i < medias.length(); i++) {
+                JSONObject m = medias.optJSONObject(i);
+                JSONObject lk = m == null ? null : m.optJSONObject("link");
+                if (lk != null && !lk.optString("url", "").isEmpty()) {
+                    u = lk.optString("url");
+                    break;
                 }
             }
+            if (u.isEmpty()) u = j.optString("web_content_link", "");
             if (u.isEmpty()) throw new IOException("迅雷云盘未返回下载地址");
             Link l = new Link();
             l.url = u;
