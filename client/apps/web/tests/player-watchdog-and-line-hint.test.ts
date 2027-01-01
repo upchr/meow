@@ -96,9 +96,59 @@ describe('假死看门狗：已有 metadata 但 currentTime 恒 0', () => {
     expect(body).toContain('12_000')
     // 下限 2s：调用方传 0/垃圾值必须退回默认，不能被配成"立刻超时"
     expect(body).toContain('2_000')
-    // HLS 首片至少 20s，必须盖过 hls.js 的 15s 分片 TTFB，否则抢先报无分片
+    // HLS 首片至少 30s（≈ 2 倍 hls.js 单步 TTFB），否则慢网/首片重试仍会抢先报无分片
     expect(body).toContain('HLS_STALL_FLOOR_MS')
-    expect(code).toMatch(/HLS_STALL_FLOOR_MS\s*=\s*20_000/)
+    expect(code).toMatch(/HLS_STALL_FLOOR_MS\s*=\s*30_000/)
+    expect(code).toMatch(/HLS_WATCHDOG_MAX_MS\s*=\s*90_000/)
+    expect(code).toMatch(/HLS_FIRST_FRAME_GRACE_MS\s*=\s*20_000/)
+  })
+
+  it('HLS 建立后撤掉原生 startupTimer，避免 20s/35s 抢在 hls.js 清单/档位/首片超时前误报', () => {
+    const code = codeOnly(PLAYER)
+    const at = code.indexOf('hls.value = h')
+    expect(at).toBeGreaterThan(-1)
+    const body = code.slice(at, at + 900)
+    expect(body).toContain('clearTimeout(startupTimer)')
+    expect(body).toContain('startupTimer = null')
+    // MANIFEST_PARSED 不能再把 startupTimer 挂回来
+    const fn = code.indexOf('function extendStartupForManifest')
+    const fnBody = code.slice(fn, fn + 900)
+    expect(fnBody).toContain('if (hls.value)')
+    expect(fnBody).toContain('clearTimeout(startupTimer)')
+    expect(fnBody).toContain('return')
+  })
+
+  it('HLS 清单/档位/音轨/密钥/分片加载与缓冲等活动都要续假死窗口', () => {
+    const code = codeOnly(PLAYER)
+    for (const ev of [
+      'MANIFEST_LOADING',
+      'MANIFEST_LOADED',
+      'LEVEL_LOADING',
+      'LEVEL_LOADED',
+      'AUDIO_TRACK_LOADING',
+      'AUDIO_TRACK_LOADED',
+      'KEY_LOADING',
+      'KEY_LOADED',
+      'FRAG_BUFFERED',
+    ]) {
+      expect(code).toContain(`Hls.Events.${ev}`)
+    }
+    const at = code.indexOf('const onHlsStartupActivity')
+    expect(at).toBeGreaterThan(-1)
+    // 活动监听要挂在 loadSource 之前，避免漏掉同步/极早事件
+    expect(at).toBeLessThan(code.indexOf('h.loadSource(url)'))
+  })
+
+  it('首个分片加载成功但未出画 → 挂 20s 出画宽限，不让假死看门狗空转', () => {
+    const code = codeOnly(PLAYER)
+    const at = code.indexOf('h.on(Hls.Events.FRAG_LOADED')
+    expect(at).toBeGreaterThan(-1)
+    const body = code.slice(at, at + 1800)
+    expect(body).toContain('fragLoadedCount === 1')
+    expect(body).toContain('armHlsFirstFrameGrace()')
+    const fn = code.indexOf('function armHlsFirstFrameGrace')
+    expect(fn).toBeGreaterThan(-1)
+    expect(code.slice(fn, fn + 400)).toContain('HLS_FIRST_FRAME_GRACE_MS')
   })
 
   it('HLS 清单解析/发分片请求时续假死窗口（避免 12s 看门狗抢跑）', () => {

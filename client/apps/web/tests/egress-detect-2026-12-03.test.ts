@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import {
+  computeEgressPortStats,
+  computeEgressBlockedPorts,
+  countEgressDeadTimeouts,
+  egressHintText,
+} from '../src/utils/egressDiagnosis'
 
 /**
  * 2026-12-03 出站体检（飞牛论坛反馈）回归门禁。
@@ -23,6 +29,7 @@ const cms = read('server', 'host', 'src', 'shared', 'sources', 'CmsSource.java')
 const sourcesTxt = read('server', 'host', 'sources.txt')
 const apiIndex = read('client', 'apps', 'web', 'src', 'api', 'index.ts')
 const settings = read('client', 'apps', 'web', 'src', 'views', 'SettingsView.vue')
+const egressDiag = read('client', 'apps', 'web', 'src', 'utils', 'egressDiagnosis.ts')
 
 describe('后端：出站体检路由与探活', () => {
   it('/api/egress 两条路由必须显式注册且在站点分派之前', () => {
@@ -115,8 +122,93 @@ describe('前端：设置页出站体检 + 导入后提示', () => {
   })
 
   it('超时提示要写到"去哪个防火墙放行"', () => {
-    expect(settings).toContain('防火墙 → 出站规则')
-    expect(settings).toContain('放行这些 TCP 端口后重试')
+    expect(egressDiag).toContain('防火墙 → 出站规则')
+    expect(egressDiag).toContain('放行这些 TCP 端口后重试')
+  })
+
+  it('端口归因不能只看 ok：同端口有 refused/tls 等响应说明端口通，归为源站失效（2027-01-01 #1）', () => {
+    // refused/dns/tls 等非超时结果都算 other，不能把"端口有响应但目标超时"误判成防火墙拦端口
+    expect(egressDiag).toContain('s.other === 0')
+    expect(egressDiag).toContain('else s.other++')
+    expect(egressDiag).toContain('s.ok > 0 || s.other > 0')
+    // 同端口有响应的超时也要给出导入后提示，不能只有端口被拦才提示
+    expect(settings).toContain('blocked.length || egressDeadCount.value ? egressHint.value')
+  })
+
+  it('TV 本地网关的出站提示：说明导入已成功、多半是当前仓只走 HTTP 80，并给出换 HTTPS 仓/代理出口', () => {
+    expect(egressDiag).toContain('电视当前网络到这些源站的 TCP 端口不通')
+    expect(egressDiag).toContain('当前仓站点只走 HTTP 80')
+    expect(egressDiag).toContain('导入本身已成功')
+    expect(egressDiag).toContain('若其他仓能正常加载，说明电视和本机网关正常')
+    expect(egressDiag).toContain('换用带 HTTPS 线路的源仓')
+  })
+
+  it('同端口有其他响应的超时文案不再说"同端口可达"，避免把 refused 等误写成可达', () => {
+    expect(settings).toContain('超时（同端口有响应，疑似源站失效）')
+    expect(settings).not.toContain('超时（同端口可达，疑似源站失效）')
+  })
+
+  it('诊断算法：只有全超时才判端口被拦；refused/tls 等其他响应归为源站失效', () => {
+    // 端口 80 全部 timeout（用户反馈场景）→ 疑似被拦
+    const allTimeout = [
+      { port: 80, kind: 'timeout' },
+      { port: 80, kind: 'timeout' },
+      { port: 443, kind: 'ok' },
+    ]
+    const s1 = computeEgressPortStats(allTimeout)
+    expect(computeEgressBlockedPorts(s1)).toEqual([80])
+    expect(countEgressDeadTimeouts(allTimeout, s1)).toBe(0)
+
+    // 同端口有 refused：端口本身可达，是源站没监听 → 不判端口被拦
+    const withRefused = [
+      { port: 80, kind: 'timeout' },
+      { port: 80, kind: 'refused' },
+    ]
+    const s2 = computeEgressPortStats(withRefused)
+    expect(computeEgressBlockedPorts(s2)).toEqual([])
+    expect(countEgressDeadTimeouts(withRefused, s2)).toBe(1)
+
+    // 同端口有 TLS 失败（TCP 已经连上）同样不判端口被拦
+    const withTls = [
+      { port: 443, kind: 'timeout' },
+      { port: 443, kind: 'tls' },
+    ]
+    const s3 = computeEgressPortStats(withTls)
+    expect(computeEgressBlockedPorts(s3)).toEqual([])
+    expect(countEgressDeadTimeouts(withTls, s3)).toBe(1)
+
+    // 同端口有 ok 时，超时算死时长尾，不算被拦
+    const withOk = [
+      { port: 80, kind: 'timeout' },
+      { port: 80, kind: 'ok' },
+      { port: 443, kind: 'timeout' },
+    ]
+    const s4 = computeEgressPortStats(withOk)
+    expect(computeEgressBlockedPorts(s4)).toEqual([443])
+    expect(countEgressDeadTimeouts(withOk, s4)).toBe(1)
+
+    // 没 kind（未探活）不参与统计
+    expect(computeEgressPortStats([{ port: 80 }]).size).toBe(0)
+  })
+
+  it('提示文案：TV 本地/部署机/同端口有响应三种结论各自准确且不串台', () => {
+    const tv = egressHintText({ blockedPorts: [80], deadCount: 0, tvLocal: true })
+    expect(tv).toContain('端口 80')
+    expect(tv).toContain('导入本身已成功')
+    expect(tv).toContain('换用带 HTTPS 线路的源仓')
+    expect(tv).toContain('若连接的是外部后端，请在后端机防火墙放行该端口')
+    expect(tv).not.toContain('防火墙 → 出站规则')
+
+    const nas = egressHintText({ blockedPorts: [80, 8080], deadCount: 0, tvLocal: false })
+    expect(nas).toContain('端口 80、8080')
+    expect(nas).toContain('防火墙 → 出站规则')
+    expect(nas).toContain('放行这些 TCP 端口后重试')
+    expect(nas).not.toContain('电视当前网络')
+
+    const dead = egressHintText({ blockedPorts: [], deadCount: 2, tvLocal: true })
+    expect(dead).toContain('有 2 个目标超时')
+    expect(dead).toContain('不是防火墙')
+    expect(egressHintText({ blockedPorts: [], deadCount: 0, tvLocal: true })).toBe('')
   })
 
   it('导入完成后自动体检，结果单独成行提示', () => {

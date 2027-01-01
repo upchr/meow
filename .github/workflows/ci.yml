@@ -103,6 +103,12 @@ jobs:
           mkdir -p .tmp/selftest-classes
           javac -encoding UTF-8 -cp classes -d .tmp/selftest-classes test-fixtures/LooperStubSelfTest.java
           java -Dfile.encoding=UTF-8 -cp "classes:.tmp/selftest-classes:libs/*" LooperStubSelfTest
+      - name: Guard 壳识别回归自测（完整 dex 不被误判，2027-01-01 #4）
+        working-directory: server/host
+        run: |
+          mkdir -p .tmp/selftest-classes
+          javac -encoding UTF-8 -cp "classes:libs/*" -d .tmp/selftest-classes test-fixtures/JarsGuardSelfTest.java
+          java -Dfile.encoding=UTF-8 -cp "classes:.tmp/selftest-classes:libs/*" core.JarsGuardSelfTest
 
   # dex2jar 被裁到 13 个 jar（见 deploy/scripts/fetch-dex2jar.sh 的注释）。裁剪判据是
   # "Dex2jarCmd 可达性"，静态判断可能漏；这里用真实 dex 夹具真跑一次转换：

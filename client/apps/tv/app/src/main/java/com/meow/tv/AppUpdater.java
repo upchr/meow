@@ -1,12 +1,19 @@
 package com.meow.tv;
 
 import android.app.Activity;
+import android.content.ContentValues;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -618,34 +625,142 @@ public final class AppUpdater {
         if (apk.length() < 1024) return "安装包过小，可能下载失败";
 
         try {
-            Intent it = new Intent(Intent.ACTION_VIEW);
-            it.setDataAndType(
-                    androidx.core.content.FileProvider.getUriForFile(
-                            a, a.getPackageName() + ".updates", apk),
-                    "application/vnd.android.package-archive");
-            it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            Uri contentUri = androidx.core.content.FileProvider.getUriForFile(
+                    a, a.getPackageName() + ".updates", apk);
             /*
-             * 先确认真的有人接这个 Intent。
+             * 先试标准 VIEW，再退到旧式 ACTION_INSTALL_PACKAGE。
              *
-             * 踩过（MuMu）：startActivity 不抛异常、安装器进程也起来了，
-             * 但没有任何 Activity 进栈——用户看到的是"点了没反应"。
-             * 部分定制 ROM / 模拟器把 apk 安装器藏起来。这里显式判一下，
-             * 把路径回给前端提示，让用户能自己去找那个文件。
+             * 踩过（MuMu / 部分定制 ROM）：安装器把 ACTION_VIEW 的入口藏起来，
+             * resolveActivity 返回 null；但系统 PackageInstaller 仍能处理
+             * ACTION_INSTALL_PACKAGE。只走 VIEW 会把"系统其实能装"误判成
+             * "没有可用的安装器"，用户只能看到一句失败。
              */
-            android.content.pm.ResolveInfo ri =
-                    a.getPackageManager().resolveActivity(it, 0);
-            if (ri == null) {
+            String[] actions = new String[]{Intent.ACTION_VIEW, Intent.ACTION_INSTALL_PACKAGE};
+            Intent installed = null;
+            for (String action : actions) {
+                Intent it = new Intent(action);
+                it.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_ACTIVITY_NEW_TASK);
+                android.content.pm.ResolveInfo ri =
+                        a.getPackageManager().resolveActivity(it, 0);
+                if (ri != null) {
+                    installed = it;
+                    break;
+                }
+            }
+            if (installed == null) {
                 log(a, "error", "没有可用的系统安装器，安装包保留在 " + apk.getName());
                 return "没有可用的安装器；安装包已保存到 " + apk.getAbsolutePath();
             }
-            a.startActivity(it);
+            a.startActivity(installed);
             log(a, "info", "已拉起系统安装器：" + apk.getName());
             return "ok";
         } catch (Throwable t) {
             log(a, "error", "拉起安装器失败：" + t.getClass().getSimpleName()
                     + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）"));
             return "安装失败：" + t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）");
+        }
+    }
+
+    /**
+     * 取可导出的 apk：优先本次下载的 {@code lastPath}；应用重启后 lastPath 丢失，
+     * 但 cache/updates 里的包还在，按修改时间取最新的一个，避免用户再下一遍。
+     */
+    private static File resolveExportableApk(Activity a) {
+        if (lastPath != null && !lastPath.isEmpty()) return new File(lastPath);
+        File dir = new File(a.getCacheDir(), "updates");
+        File[] files = dir.listFiles();
+        if (files == null) return null;
+        File best = null;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String n = f.getName().toLowerCase(java.util.Locale.ROOT);
+            if (!n.endsWith(".apk") || f.length() < 1024) continue;
+            if (best == null || f.lastModified() > best.lastModified()) best = f;
+        }
+        return best;
+    }
+
+    /**
+     * 把已下载并校验通过的安装包复制到公共「下载」目录，返回可读失败原因。
+     *
+     * <p>为什么需要：部分电视/盒子把系统安装器 Activity 藏了，或者用户想用
+     * U 盘/文件管理器手动安装；缓存目录（cache/updates）普通文件管理器看不到，
+     * 只给一个缓存路径用户拿不到包。导出到公共下载目录后，系统文件管理器、
+     * U 盘拷贝、第三方安装器都能直接用。
+     *
+     * @return "ok|下载/文件名" 表示成功；其他字符串是错误原因
+     */
+    public static String exportApk(Activity a) {
+        File apk = resolveExportableApk(a);
+        if (apk == null) return "还没有下载好的安装包";
+        try {
+            String cacheRoot = a.getCacheDir().getCanonicalPath();
+            if (!apk.getCanonicalPath().startsWith(cacheRoot)) {
+                return "只允许导出下载缓存里的包";
+            }
+        } catch (Throwable ignored) {
+            return "无法校验安装包路径";
+        }
+        if (!apk.isFile()) return "安装包不存在";
+        if (apk.length() < 1024) return "安装包过小，可能下载失败";
+        String name = apk.getName();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                v.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+                v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                Uri uri = a.getContentResolver()
+                        .insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) return "导出失败：无法在下载目录创建文件";
+                try (InputStream in = new FileInputStream(apk);
+                     OutputStream out = a.getContentResolver().openOutputStream(uri)) {
+                    if (out == null) throw new java.io.IOException("无法打开下载文件");
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                } catch (Throwable t) {
+                    try {
+                        a.getContentResolver().delete(uri, null, null);
+                    } catch (Throwable ignored) {
+                    }
+                    log(a, "error", "导出安装包失败：" + t.getClass().getSimpleName()
+                            + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）"));
+                    return "导出失败：" + t.getClass().getSimpleName()
+                            + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）");
+                }
+                String shown = name;
+                try (Cursor c = a.getContentResolver().query(
+                        uri, new String[]{MediaStore.Downloads.DISPLAY_NAME},
+                        null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        String got = c.getString(0);
+                        if (got != null && !got.isEmpty()) shown = got;
+                    }
+                } catch (Throwable ignored) {
+                }
+                log(a, "info", "已导出安装包到下载目录：" + shown);
+                return "ok|" + Environment.DIRECTORY_DOWNLOADS + "/" + shown;
+            }
+            File dir = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS);
+            if (!dir.exists() && !dir.mkdirs()) return "导出失败：无法创建下载目录";
+            File dst = new File(dir, name);
+            try (InputStream in = new FileInputStream(apk);
+                 OutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            }
+            log(a, "info", "已导出安装包到下载目录：" + dst.getAbsolutePath());
+            return "ok|" + dst.getAbsolutePath();
+        } catch (Throwable t) {
+            log(a, "error", "导出安装包失败：" + t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）"));
+            return "导出失败：" + t.getClass().getSimpleName()
                     + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）");
         }
     }

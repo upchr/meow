@@ -1825,6 +1825,12 @@ public class TvBridge {
         return AppUpdater.install(activity);
     }
 
+    /** 把已下载并校验通过的 apk 导出到公共「下载」目录，供安装器拉不起时手动安装。 */
+    @JavascriptInterface
+    public String appUpdateExport() {
+        return AppUpdater.exportApk(activity);
+    }
+
     /** 清掉更新下载缓存，返回释放的字节数。 */
     @JavascriptInterface
     public long appUpdateClearCache() {

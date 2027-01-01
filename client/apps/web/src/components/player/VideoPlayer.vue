@@ -2905,10 +2905,21 @@ let startupExtended = false
  * 看门狗总硬上限。
  *
  * <p>续期只解决"慢"，不能解决"死"：源站真挂了必须报错，
- * 否则界面永远转圈（比报错更糟）。45s ≈ 35s 起播 + 10s 余量，
- * 而实测 4K 冷起首帧 10~14s，正常源不会碰到这个上限。
+ * 否则界面永远转圈（比报错更糟）。原生路径 45s ≈ 35s 起播 + 10s 余量，
+ * 而实测 4K 冷起首帧 10~14s，正常源不会碰到这个上限；
+ * HLS 路径多段串行等待更长，使用独立的 {@link HLS_WATCHDOG_MAX_MS}。
  */
 const WATCHDOG_MAX_MS = 45_000
+/**
+ * HLS 启动期总硬上限。
+ *
+ * <p>HLS 首片前有 清单(20s TTFB) → 档位清单(15s) → 分片(15s) 多段串行等待，
+ * 每段之间还有 hls.js 自己的重试；45s 会在一路慢但仍在推进的源上提前判死。
+ * 单段静默仍由 {@link stallBudgetMs} 的假死窗口卡住，这里只防"一直有活动但永远起不来"。
+ */
+const HLS_WATCHDOG_MAX_MS = 90_000
+/** HLS 第一个分片加载成功后的出画宽限：还要 append/decode/起播，不能马上判死。 */
+const HLS_FIRST_FRAME_GRACE_MS = 20_000
 
 /**
  * 起播预算（#16）：父组件按线路健康传值，0/缺省 = 历史默认 20s。
@@ -2920,13 +2931,16 @@ function startupBudgetMs(): number {
 }
 
 /**
- * HLS 首片假死下限：hls.js 自己给分片 TTFB 15s（fragLoadPolicy），
- * 清单/子清单也各有 15~20s；看门狗若仍按原生默认 12s 判死，会在
- * hls.js 还没来得及重试/报错前抢先报 PLAY_HLS_NO_FRAGMENT。
+ * HLS 假死下限。
+ *
+ * <p>hls.js 自己给分片 TTFB 15s（fragLoadPolicy）、清单 TTFB 20s、档位清单
+ * TTFB 15s；20s 只比单个步骤宽 0~5s，慢网/首片重试时仍会抢先报
+ * PLAY_HLS_NO_FRAGMENT。取 30s（≈ 2 倍单步 TTFB），并在每个 HLS 活动事件上
+ * 重置计时，只有连续 30s 完全没进展才判死。
  */
-const HLS_STALL_FLOOR_MS = 20_000
+const HLS_STALL_FLOOR_MS = 30_000
 
-/** 假死预算（#16）：0/缺省 = 历史默认 12s；HLS 路径至少 20s 覆盖 hls.js 超时。 */
+/** 假死预算（#16）：0/缺省 = 历史默认 12s；HLS 路径至少 30s 覆盖 hls.js 超时与重试。 */
 function stallBudgetMs(isHls = false): number {
   const v = props.stallTimeoutMs
   const base = typeof v === 'number' && v >= 2_000 ? v : 12_000
@@ -2934,35 +2948,56 @@ function stallBudgetMs(isHls = false): number {
 }
 
 /**
- * 清单已拿到（MANIFEST_PARSED）→ 起播预算放宽到 35s。
+ * 清单已拿到（MANIFEST_PARSED）→ 起播预算放宽到 35s（原生回退路径）。
  *
- * <p>原来只有 20s 的固定预算：源站冷启动慢一点（4K 实测 10~14s）
- * 加上代理一跳，就会被判死；而同一时刻原生播放器等 30s 照样能起播——
- * 用户看到的就是"报错，但用原生播放器能放"。
- *
- * <p>#16 短预算线路也放宽：清单都打开了说明线路活着，剩下的首帧慢
- * 交给假死看门狗（短预算仍在），不在这里把慢源误杀。
+ * <p>HLS 路径在建立 hls 实例时已经撤掉原生 startupTimer：manifest 自身有
+ * 20s TTFB + 重试、档位清单还有 15s，35s 总预算仍可能抢在 hls.js 报错前触发
+ * PLAY_STARTUP_TIMEOUT。HLS 起播改由"HLS 活动事件续期的假死看门狗 + 首片加载后
+ * 的出画宽限"接管，这里只负责确保原生的 startupTimer 不会在 MANIFEST_PARSED
+ * 之后又被挂回来。
  */
 function extendStartupForManifest() {
   if (startupExtended) return
+  startupExtended = true
+  if (hls.value) {
+    if (startupTimer !== null) {
+      clearTimeout(startupTimer)
+      startupTimer = null
+    }
+    return
+  }
   const target = Math.max(35_000, startupBudgetMs())
   const rest = target - (performance.now() - loadStartedAt.value)
   if (rest <= 5_000) return
-  startupExtended = true
   if (startupTimer !== null) clearTimeout(startupTimer)
   startupTimer = window.setTimeout(onStartupTimeout, rest)
 }
 
 /**
- * 有进展（清单解析 / 发出分片请求 / 分片完成）→ 假死窗口重新计。
- * HLS 用不少于 20s 的预算，原生按线路预算；总时长仍受 WATCHDOG_MAX_MS 约束。
+ * 有进展（清单解析 / 档位清单 / 发出分片请求 / 分片字节 / 分片完成）→ 假死窗口重新计。
+ * HLS 用不少于 30s 的预算并受 90s 总上限约束；原生按线路预算，仍受 45s 上限约束。
  */
 function extendStallForFragment() {
-  const budget = hls.value ? stallBudgetMs(true) : stallBudgetMs()
-  const rest = Math.min(budget, loadStartedAt.value + WATCHDOG_MAX_MS - performance.now())
+  const isHls = !!hls.value
+  const budget = isHls ? stallBudgetMs(true) : stallBudgetMs()
+  const maxMs = isHls ? HLS_WATCHDOG_MAX_MS : WATCHDOG_MAX_MS
+  const rest = Math.min(budget, loadStartedAt.value + maxMs - performance.now())
   if (rest <= 2_000) return
   if (stallTimer !== null) clearTimeout(stallTimer)
   stallTimer = window.setTimeout(onStallTimeout, rest)
+}
+
+/** HLS 启动期活动心跳：只要还没起播（currentTime=0），每次 HLS 活动都重新计假死窗口。 */
+function noteHlsStartupActivity() {
+  const v = video.value
+  if (v && v.currentTime === 0) extendStallForFragment()
+}
+
+/** 第一个分片已加载成功：改等"出画"宽限，避免假死看门狗因 fragLoadedCount>0 空转。 */
+function armHlsFirstFrameGrace() {
+  if (startupTimer !== null) clearTimeout(startupTimer)
+  startupExtended = true
+  startupTimer = window.setTimeout(onStartupTimeout, HLS_FIRST_FRAME_GRACE_MS)
 }
 
 /* ------------------------------------------------------------------
@@ -3531,7 +3566,8 @@ function onStartupTimeout() {
 }
 
 /** 假死超时：分片一个都没进来（或原生直链拿到 metadata 但不出画面） */
-function onStallTimeout() {  stallTimer = null
+function onStallTimeout() {
+  stallTimer = null
   const v = video.value
   if (!v) return
   if (v.currentTime > 0 || v.readyState >= 3) return
@@ -3561,7 +3597,7 @@ function onStallTimeout() {  stallTimer = null
       stage: 'hls_fragment',
       source: 'origin',
       retryable: true,
-      userMessage: `这条线路 ${stallSec} 秒内一个分片都没加载成功，换一条试试`,
+      userMessage: `这条线路 ${stallSec} 秒内没有加载出可播分片，换一条试试`,
       detail: `no fragment loaded within ${stallSec}s stall watchdog`,
     })
     failPlay(f.userMessage, f.kind, f)
@@ -3891,16 +3927,40 @@ function setupSource(url: string) {
     })
     hlsLib = Hls
     hls.value = h
-    // HLS 首片预算至少 20s，必须盖过 hls.js 自己的 15s 分片 TTFB
+    /*
+     * HLS 实例建立后撤掉原生起播计时器。
+     * 原生 startupTimer 是 20s（或按线路预算），会抢在 hls.js 自己的
+     * manifest TTFB 20s + 重试 / 档位清单 15s / 首片 TTFB 15s 前面报
+     * PLAY_STARTUP_TIMEOUT；HLS 起播改由活动事件续期的假死看门狗接管。
+     */
+    if (startupTimer !== null) {
+      clearTimeout(startupTimer)
+      startupTimer = null
+    }
+    // HLS 首片预算至少 30s，必须盖过 hls.js 自己的分片 TTFB 与重试间隔
     if (v.currentTime === 0) extendStallForFragment()
-    // 清单已到手 → 起播预算放宽（20s → 35s）。注册在 loadSource 之前，
-    // 不依赖事件时序（事件本身是异步的，但先挂上更稳）。
+    // 清单已到手 → 原起播预算放宽（原生回退路径使用）；HLS 路径在函数内清掉 startupTimer
     h.on(Hls.Events.MANIFEST_PARSED, () => {
       extendStartupForManifest()
       // 清单到手只是开始：子清单/首片还可能各等 15s，假死窗口要一起续
       if (v.currentTime === 0) extendStallForFragment()
       applyBufferTarget(true)
     })
+    /*
+     * HLS 启动期活动事件：清单/档位/音轨/密钥/分片任一环节有进展就续假死窗口。
+     * 这些监听必须在 loadSource 之前挂上，否则 MANIFEST_LOADING/LEVEL_LOADING
+     * 这些同步或极早的事件会漏掉。
+     */
+    const onHlsStartupActivity = () => noteHlsStartupActivity()
+    h.on(Hls.Events.MANIFEST_LOADING, onHlsStartupActivity)
+    h.on(Hls.Events.MANIFEST_LOADED, onHlsStartupActivity)
+    h.on(Hls.Events.LEVEL_LOADING, onHlsStartupActivity)
+    h.on(Hls.Events.LEVEL_LOADED, onHlsStartupActivity)
+    h.on(Hls.Events.AUDIO_TRACK_LOADING, onHlsStartupActivity)
+    h.on(Hls.Events.AUDIO_TRACK_LOADED, onHlsStartupActivity)
+    h.on(Hls.Events.KEY_LOADING, onHlsStartupActivity)
+    h.on(Hls.Events.KEY_LOADED, onHlsStartupActivity)
+    h.on(Hls.Events.FRAG_BUFFERED, onHlsStartupActivity)
     /*
      * 记录 hls.js 当前选中的变体地址（2026-11-24）。
      *
@@ -3942,7 +4002,12 @@ function setupSource(url: string) {
       noteBytes()
       // 有分片进来 → 假死窗口续期（起播阶段 currentTime 还是 0）。
       // 必须写在下面的 `return` 之前：ms 取不到时也要续期。
-      if (v.currentTime === 0) extendStallForFragment()
+      if (v.currentTime === 0) {
+        extendStallForFragment()
+        // 首个分片已到手但画面还没出来：假死看门狗会因为 fragLoadedCount>0 空转，
+        // 改挂出画宽限，等 append/decode/起播；超时由 onStartupTimeout 给出结论。
+        if (fragLoadedCount === 1) armHlsFirstFrameGrace()
+      }
       // 带宽估计一直在变：1x 以上时每秒重算一次档位上限（节流，避免频繁换档）
       if (v.playbackRate > 1.01) {
         const at = performance.now()

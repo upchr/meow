@@ -74,7 +74,9 @@ adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
   ABI 的 GitHub Release 资产；也可到 [Releases](https://github.com/upchr/meow/releases/latest) 按上表资产名下载。
 - 下载的是 APK，不需要与主应用同签名；传到电视（U 盘 / 局域网传文件）后用系统文件管理器或安装器打开安装。
 - 如果应用内点「下载并安装」后提示「拉起安装器失败」或「没有可用的安装器」，设置页会直接把原生原因显示出来；
-  常见原因是系统砍掉了安装器 Activity 或禁止未知来源安装，可在系统设置里允许后重试，或走上面的手动安装。
+  常见原因是系统砍掉了安装器 Activity 或禁止未知来源安装，可在系统设置里允许后重试，或走上面的手动下载。
+  应用内还会依次尝试 `ACTION_VIEW` 和旧式 `ACTION_INSTALL_PACKAGE` 两个系统安装入口；都不行时可点同行的「导出安装包」，
+  把已下载并校验过的 APK 直接复制到系统「下载」目录（应用重启后也会从下载缓存里找最新的 APK），再用文件管理器或 U 盘安装，不用重新下载。
 - 模块 APK 的 `min_sdk` 当前为 26（Android 8.0）；低于该版本的设备系统本身会拒装。
 
 ## 清单字段

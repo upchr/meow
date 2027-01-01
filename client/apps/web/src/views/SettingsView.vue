@@ -263,6 +263,12 @@ import { clearSearchHistory, listSearchHistory } from '@/stores/searchHistory'
 import { iosNotify, tvInlineInput } from '@/api/nativeBridge'
 import { qrSvg } from '@/utils/qr'
 import { buildDiagnosticSnapshot, formatDiagnosticEnvText } from '@/utils/diagnosticEnv'
+import {
+  computeEgressPortStats,
+  computeEgressBlockedPorts,
+  countEgressDeadTimeouts,
+  egressHintText,
+} from '@/utils/egressDiagnosis'
 import FpkUpgradePanel from '@/components/common/FpkUpgradePanel.vue'
 import UpdateCenter from '@/components/common/UpdateCenter.vue'
 import GitAccelPanel from '@/components/common/GitAccelPanel.vue'
@@ -2422,61 +2428,28 @@ const egressBad = computed(() =>
 )
 
 /**
- * 按端口统计 timeout vs 可达。
- *
- * ★ 不能把所有 timeout 都当成"防火墙拦了"：一个死域名也会 timeout，
- *   而 80/443 是标准端口，很少被整体拦。判据是**同端口有没有可达目标**：
- *   只有"这个端口所有目标都超时"才值得提示去放行；同端口有可达的，
- *   说明端口通、是那几个域名/源站失效。
+ * 按端口统计 timeout vs 可达/其他响应。判据收口在 utils/egressDiagnosis.ts，
+ * 这里只做响应式封装。
  */
-const egressPortStats = computed(() => {
-  const m = new Map<number, { ok: number; bad: number }>()
-  for (const t of egressTargets.value) {
-    if (!t.kind) continue
-    const s = m.get(t.port) || { ok: 0, bad: 0 }
-    if (t.kind === 'ok') s.ok++
-    else if (t.kind === 'timeout') s.bad++
-    m.set(t.port, s)
-  }
-  return m
-})
+const egressPortStats = computed(() => computeEgressPortStats(egressTargets.value))
 
-/** 需要放行的候选端口：有超时且同端口没有任何可达目标。 */
-const egressBlockedPorts = computed(() =>
-  [...egressPortStats.value.entries()]
-    .filter(([, s]) => s.bad > 0 && s.ok === 0)
-    .map(([p]) => p)
-    .sort((a, b) => a - b),
+/** 需要放行的候选端口：该端口有超时，且同端口没有任何非超时结果（全是超时）。 */
+const egressBlockedPorts = computed(() => computeEgressBlockedPorts(egressPortStats.value))
+
+/** 同端口有其他结果（可达/拒绝/TLS/DNS 等）的超时数：多半是死域名，不是端口被拦。 */
+const egressDeadCount = computed(() =>
+  countEgressDeadTimeouts(egressTargets.value, egressPortStats.value),
 )
 
-/** 同端口有可达目标的超时数：多半是死域名，不是防火墙。 */
-const egressDeadCount = computed(() => {
-  let n = 0
-  for (const t of egressBad.value) {
-    if (t.kind !== 'timeout') continue
-    const s = egressPortStats.value.get(t.port)
-    if (s && s.ok > 0) n++
-  }
-  return n
-})
-
-const egressHint = computed(() => {
-  if (egressBlockedPorts.value.length) {
-    const ports = egressBlockedPorts.value.join('、')
-    // TV 本地网关的"出站"是电视自己的网络，没有"部署机防火墙"可改
-    if (tvMode && localGw.value) {
-      return `端口 ${ports} 连接超时且同端口没有可达目标：` +
-        `电视当前网络到这些源站的 TCP 端口不通（常见于路由器/宽带限制该端口，或源站仅支持 IPv6）。` +
-        `请换用 HTTPS 源/线路，或给电视网络配置代理后重试；若连接的是外部后端，请在后端机防火墙放行`
-    }
-    return `端口 ${ports} 连接超时且同端口没有可达目标：` +
-      `若部署机（如飞牛）限制了出站，请在「防火墙 → 出站规则」放行这些 TCP 端口后重试`
-  }
-  if (egressDeadCount.value) {
-    return `有 ${egressDeadCount.value} 个目标超时，但同端口还有可达目标：多为域名/源站失效，不是防火墙`
-  }
-  return ''
-})
+// 配置已导入、其他仓正常、只有当前仓脚本源全走 80 时，用户最容易误判成"电视坏了"。
+// 提示直接区分"配置/应用正常"与"当前仓站点只走 80 或源站不可达"，并给出换仓/换 HTTPS/代理的出口。
+const egressHint = computed(() =>
+  egressHintText({
+    blockedPorts: egressBlockedPorts.value,
+    deadCount: egressDeadCount.value,
+    tvLocal: tvMode && !!localGw.value,
+  }),
+)
 
 /** 导入完成后的提示（在导入结果下面单独一行，不改写成功文案）。 */
 const cfgEgressHint = ref('')
@@ -2495,7 +2468,7 @@ const EGRESS_KIND_LABEL: Record<string, string> = {
 function egressKindLabel(k?: string, port?: number): string {
   if (k === 'timeout' && port) {
     const s = egressPortStats.value.get(port)
-    if (s && s.ok > 0) return '超时（同端口可达，疑似源站失效）'
+    if (s && (s.ok > 0 || s.other > 0)) return '超时（同端口有响应，疑似源站失效）'
   }
   return EGRESS_KIND_LABEL[k || 'other'] || k || '未知'
 }
@@ -2513,11 +2486,13 @@ async function runEgressAudit(opts: { silent?: boolean } = {}) {
     egressPools.value = r.pools || []
     const blocked = egressBlockedPorts.value
     egressMsg.value = blocked.length
-      ? `检测 ${r.total ?? 0} 个目标：${blocked.length} 个端口疑似被出站拦截，其余 ${r.okCount ?? 0} 个可达`
+      ? `检测 ${r.total ?? 0} 个目标：${blocked.length} 个端口全部超时，其余 ${r.okCount ?? 0} 个可达`
       : egressDeadCount.value
-        ? `检测 ${r.total ?? 0} 个目标：${egressDeadCount.value} 个超时（同端口可达，疑似源站失效），其余 ${r.okCount ?? 0} 个可达`
+        ? `检测 ${r.total ?? 0} 个目标：${egressDeadCount.value} 个超时（同端口其他目标有响应，疑似源站失效），其余 ${r.okCount ?? 0} 个可达`
         : `检测 ${r.total ?? 0} 个目标：全部可达`
-    cfgEgressHint.value = blocked.length ? egressHint.value : ''
+    // 同端口有其他响应的超时也要提示（可能是源站失效），不能只在“端口被拦”时提示；
+    // 否则导入后 7/9 仓能用、当前仓全超时时用户看不到任何可行动结论。
+    cfgEgressHint.value = blocked.length || egressDeadCount.value ? egressHint.value : ''
   } catch (e: any) {
     if (!opts.silent) egressMsg.value = `检测失败：${e?.message || e}`
   } finally {
@@ -6036,6 +6011,33 @@ const modMsg = ref('')
 const modManualUrl = computed(() => moduleLatest.value?.url || '')
 const modBusy = ref(false)
 
+/**
+ * 把原生缓存里已校验的安装包复制到公共「下载」目录。
+ *
+ * <p>为什么需要：部分电视/盒子把系统安装器藏了（或用户想用 U 盘装），
+ * 缓存目录普通文件管理器看不到；导出后可直接在「下载」里找到。
+ */
+function exportDownloadedApkText(): string {
+  const b = bridge() as any
+  if (!b || typeof b.appUpdateExport !== 'function') {
+    return '当前版本不支持导出安装包，请用「手动下载 APK」'
+  }
+  try {
+    const raw = String(b.appUpdateExport() ?? '')
+    if (raw.startsWith('ok|')) {
+      return `安装包已导出到「${raw.slice(3)}」（系统「下载」目录），可用文件管理器/U盘手动安装`
+    }
+    return raw || '导出安装包失败'
+  } catch (e) {
+    return '导出安装包失败：' + String(e)
+  }
+}
+function modExportApk() {
+  const msg = exportDownloadedApkText()
+  modMsg.value = msg
+  logEvent(msg.includes('已导出') ? 'info' : 'error', 'installer', `Node 运行时导出安装包：${msg}`)
+}
+
 // ---------------------------------------------------------------- Python 模块（TV）
 //
 // 与 node 模块完全独立：另一个 APK（com.meow.runtime.python）、另一条版本线，
@@ -6045,6 +6047,11 @@ const pyModState = ref<Record<string, any>>({})
 const pyModMsg = ref('')
 const pyManualUrl = computed(() => pythonLatest.value?.url || '')
 const pyModBusy = ref(false)
+function pyModExportApk() {
+  const msg = exportDownloadedApkText()
+  pyModMsg.value = msg
+  logEvent(msg.includes('已导出') ? 'info' : 'error', 'installer', `Python 运行时导出安装包：${msg}`)
+}
 
 function refreshPyModule() {
   const b = bridge()
@@ -6151,7 +6158,10 @@ async function pyModInstall() {
         logEvent('info', 'installer', 'Python 运行时下载校验完成，调起系统安装器')
         const installRes = String(b.appUpdateInstall() ?? '')
         if (installRes && installRes !== 'ok') {
-          pyModMsg.value = '拉起安装器失败：' + installRes
+          pyModMsg.value =
+            '拉起安装器失败：' +
+            installRes +
+            '；可点「导出安装包」保存到下载目录后手动安装'
           logEvent('error', 'installer', `Python 运行时拉起安装器失败：${installRes}`)
         } else {
           pyModMsg.value = '已拉起安装器，请在系统弹窗确认安装'
@@ -6463,7 +6473,10 @@ async function modInstall() {
         logEvent('info', 'installer', 'Node 运行时下载校验完成，调起系统安装器')
         const installRes = String(b.appUpdateInstall() ?? '')
         if (installRes && installRes !== 'ok') {
-          modMsg.value = '拉起安装器失败：' + installRes
+          modMsg.value =
+            '拉起安装器失败：' +
+            installRes +
+            '；可点「导出安装包」保存到下载目录后手动安装'
           logEvent('error', 'installer', `Node 运行时拉起安装器失败：${installRes}`)
         } else {
           modMsg.value = '已拉起安装器，请在系统弹窗确认安装'
@@ -10101,6 +10114,15 @@ onBeforeUnmount(() => {
         >
           卸载
         </button>
+        <button
+          v-if="modManualUrl || modState.installed"
+          class="rounded-md bg-card px-3 py-1.5 text-xs hover:bg-card-hover disabled:opacity-40"
+          :disabled="modBusy"
+          title="把已下载的安装包保存到系统「下载」目录，供文件管理器/U盘手动安装"
+          @click="modExportApk()"
+        >
+          导出安装包
+        </button>
         <span v-if="modMsg" class="text-[11px] text-accent">{{ modMsg }}</span>
         <a
           v-if="modManualUrl"
@@ -10160,6 +10182,15 @@ onBeforeUnmount(() => {
             @click="pyModUninstall()"
           >
             卸载
+          </button>
+          <button
+            v-if="pyManualUrl || pyModState.installed"
+            class="rounded-md bg-card px-3 py-1.5 text-xs font-medium text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+            :disabled="pyModBusy"
+            title="把已下载的安装包保存到系统「下载」目录，供文件管理器/U盘手动安装"
+            @click="pyModExportApk()"
+          >
+            导出安装包
           </button>
           <span v-if="pyModMsg" class="text-[11px] text-accent">{{ pyModMsg }}</span>
           <a
