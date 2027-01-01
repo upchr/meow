@@ -506,11 +506,17 @@ public final class PanLogin {
             JSONObject j = parseBody(r);
             String err = j.optString("error", "");
             int code = j.optInt("error_code", 0);
+            String reviewUrl = firstNonEmpty(j, "reviewurl", "url");
+            String initialCredit = firstNonEmpty(j, "creditkey");
+            /*
+             * 上游实际返回可能是 error=review_panel，也可能把说明放在
+             * error_description（如 Pull verification page）；只要响应带了
+             * reviewurl + creditkey 就按人机验证处理，别当普通登录失败丢掉。
+             */
             boolean reviewPanel = "review_panel".equalsIgnoreCase(err.trim())
-                    || "review_panel".equalsIgnoreCase(j.optString("errorCode", "").trim());
+                    || "review_panel".equalsIgnoreCase(j.optString("errorCode", "").trim())
+                    || (!reviewUrl.isEmpty() && !initialCredit.isEmpty());
             if (reviewPanel) {
-                String reviewUrl = firstNonEmpty(j, "reviewurl", "url");
-                String initialCredit = firstNonEmpty(j, "creditkey");
                 if (!reviewUrl.isEmpty() || !initialCredit.isEmpty()) {
                     String sign = deviceSign();
                     String url = reviewUrl;

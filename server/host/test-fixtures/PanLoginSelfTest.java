@@ -139,6 +139,18 @@ public final class PanLoginSelfTest {
         } catch (Exception e) {
             check("xunlei retry with creditkey logs in: " + e, false);
         }
+        boolean pullReview = false;
+        JSONObject pull = null;
+        try {
+            PanLogin.loginThunder("pull@example.com", "p@ss");
+        } catch (PanLogin.VerificationRequiredException e) {
+            pullReview = true;
+            pull = e.review;
+        } catch (Exception e) {
+            check("xunlei Pull verification page unexpected error: " + e, false);
+        }
+        check("xunlei Pull verification page becomes needVerify",
+                pullReview && pull != null && "ck-pull".equals(pull.optString("creditkey")));
     }
 
     private static void testXunleiPostLoginCaptcha() {
@@ -220,7 +232,8 @@ public final class PanLoginSelfTest {
             } else if (path.equals("/xunlei/xluser.core.login/v3/login")) {
                 JSONObject req = new JSONObject(body);
                 String user = req.optString("userName");
-                check("xunlei login username", "13800138000".equals(user) || "review@example.com".equals(user));
+                check("xunlei login username", "13800138000".equals(user)
+                        || "review@example.com".equals(user) || "pull@example.com".equals(user));
                 check("xunlei device sign", req.optString("devicesign").startsWith("div101."));
                 if ("review@example.com".equals(user) && req.optString("creditkey", "").isEmpty()) {
                     reviewDeviceSign.set(req.optString("devicesign"));
@@ -229,6 +242,14 @@ public final class PanLoginSelfTest {
                             .put("creditkey", "ck-init")
                             .put("reviewurl", "https://i.xunlei.com/xlcaptcha/android.html?state=abc")
                             .put("userID", "u-review");
+                    json(ex, 200, rev.toString());
+                } else if ("pull@example.com".equals(user) && req.optString("creditkey", "").isEmpty()) {
+                    JSONObject rev = new JSONObject()
+                            .put("error", "Pull verification page")
+                            .put("error_description", "Pull verification page")
+                            .put("creditkey", "ck-pull")
+                            .put("reviewurl", "https://i.xunlei.com/xlcaptcha/android.html?state=pull")
+                            .put("userID", "u-pull");
                     json(ex, 200, rev.toString());
                 } else if ("review@example.com".equals(user)) {
                     check("xunlei creditkey passed back", "ck-resolved".equals(req.optString("creditkey")));
