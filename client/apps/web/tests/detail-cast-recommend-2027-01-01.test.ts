@@ -230,6 +230,80 @@ describe('详情页升级：小窗加载信息 / 误关恢复 / 竖屏滚动收�
   })
 })
 
+describe('详情页升级：进度细条 / 全部演员 / 本地 SWR 缓存', () => {
+  const detail = read('views/DetailView.vue')
+  const css = read('styles/tokens.css')
+  const swr = read('utils/doubanSwr.ts')
+
+  it('选集货架 / 单集 / 全部剧集给上次观看那一集画进度细条', () => {
+    expect(detail).toContain('function epWatchPct')
+    expect(detail).toContain('pct: epWatchPct(index)')
+    expect(detail).toContain('v-if="pct > 0" class="detail-ep-progress"')
+    expect(detail).toContain('v-if="singleEp.pct > 0" class="detail-single-ep-progress"')
+    expect(detail).toContain('class="detail-ep-grid-progress"')
+    expect(detail).toContain('dur: typeof own.dur')
+    expect(detail).toContain('dur: typeof it.dur')
+    expect(css).toContain('.detail-ep-progress,')
+    expect(css).toContain('.detail-ep-grid-progress {')
+    expect(css).toContain('.detail-ep-card {')
+  })
+
+  it('主按钮 / 竖屏底部继续看条的集名统一为「第 N 集」', () => {
+    expect(detail).toContain('继续看 ${inlineEpDisplayName(lastWatched.value.label)}')
+    expect(detail).not.toContain('继续看 ${lastWatched.value.label}')
+  })
+
+  it('演员超过 5 位提供「全部 N 位」网格弹层，原生 button、可返回/Esc 关闭', () => {
+    expect(detail).toContain('data-all-cast-trigger')
+    expect(detail).toContain('data-all-cast-sheet')
+    expect(detail).toContain('const allCastOpen = ref(false)')
+    expect(detail).toContain('function openAllCast')
+    expect(detail).toContain('function closeAllCast')
+    expect(detail).toContain('function openActorFromAllCast')
+    expect(detail).toContain('v-if="allCastOpen"')
+    expect(detail).toContain('class="detail-cast-card detail-cast-card--grid"')
+    expect(detail).toMatch(/<button\s+v-if="!creditsLoading && actorCards\.length > 5"[\s\S]*?data-all-cast-trigger/)
+    expect(css).toContain('.detail-cast-grid')
+    expect(css).toContain('grid-template-columns: repeat(4, minmax(0, 1fr))')
+    expect(css).toContain('grid-template-columns: repeat(6, minmax(0, 1fr))')
+    // 全部演员不是被排除的控件
+    expect(detail).not.toMatch(/detail-cast-card--grid[^>]*data-tv-skip/)
+  })
+
+  it('演员首开没有名字兜底时显示骨架，拉取结束后收起，不再晚几秒突然顶出内容', () => {
+    expect(detail).toContain('v-if="actorCards.length || creditsLoading"')
+    expect(detail).toContain('creditActors.length ? \'豆瓣资料\' : \'主演\'')
+    expect(detail).toContain('detail-cast-card--ghost')
+    expect(detail).toContain('class="detail-cast-avatar skeleton"')
+    expect(detail).toContain('creditsLoading.value = true')
+    expect(detail).toContain('if (seq === creditSeq) creditsLoading.value = false')
+    expect(css).toContain('.detail-cast-card--ghost')
+  })
+
+  it('豆瓣资料走 localStorage SWR：新鲜期直接命中，过期先展示再后台刷新', () => {
+    expect(detail).toContain("import { readDoubanSwr, writeDoubanSwr } from '@/utils/doubanSwr'")
+    expect(detail).toContain('CREDITS_SWR_TTL_MS')
+    expect(detail).toContain('RECOMMEND_SWR_TTL_MS')
+    expect(detail).toContain('PERSON_SWR_TTL_MS')
+    expect(detail).toContain('readDoubanSwr<DoubanCredits>')
+    expect(detail).toContain('readDoubanSwr<{ items?: VodItem[] }>')
+    expect(detail).toContain('readDoubanSwr<DoubanPerson>')
+    expect(detail).toContain('writeDoubanSwr(cacheKey, r)')
+    expect(detail).toContain('writeDoubanSwr(cacheKey, { items })')
+    expect(detail).toContain('writeDoubanSwr(cacheKey, p)')
+    expect(swr).toContain("const PREFIX = 'meow.douban.swr.v1:'")
+    expect(detail).toContain('Date.now() - cached.at')
+    expect(swr).toContain('try {')
+    expect(swr).toContain('} catch {')
+  })
+
+  it('横向轨道开启滚动吸附/边界收敛，且不引老内核不认的属性', () => {
+    expect(css).toContain('scroll-snap-type: x proximity')
+    expect(css).toContain('scroll-snap-align: start')
+    expect(css).toContain('overscroll-behavior-x: contain')
+  })
+})
+
 describe('详情页升级：低内核安全约束', () => {
   it('新增样式全部使用老内核可识别属性（不引 aspect-ratio / color-mix / inset 简写）', () => {
     const css = read('styles/tokens.css')

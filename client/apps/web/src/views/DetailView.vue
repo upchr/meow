@@ -9,6 +9,8 @@ import {
   fetchDoubanPerson,
   fetchDoubanRecommend,
   type DoubanCreditActor,
+  type DoubanCredits,
+  type DoubanPerson,
   fetchParse,
   fetchPlay,
   fetchSearchSnapshot,
@@ -66,6 +68,7 @@ import VideoPlayer from '@/components/player/VideoPlayer.vue'
 import { cleanIntro, cleanLine, pickVodName } from '@/utils/introText'
 import { haptic } from '@/utils/haptic'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
+import { readDoubanSwr, writeDoubanSwr } from '@/utils/doubanSwr'
 import { currentSeasonNo, hasMultipleSeasons, sortedSeasons } from '@/utils/seriesQueue'
 import { isFnosAppWebView, isTvEnv } from '@/compat/shell'
 import { showToast } from '@/stores/toast'
@@ -1059,6 +1062,12 @@ function onBiliReplyEscape(e: KeyboardEvent): void {
     e.preventDefault()
     e.stopPropagation()
     closeActorSheet()
+    return
+  }
+  if (allCastOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeAllCast()
     return
   }
   if (allEpOpen.value) {
@@ -2188,6 +2197,12 @@ const creditMeta = ref<{ genre: string; duration: string; language: string }>({
 })
 /** 豆瓣 /credits 返回的演员卡数据（真实头像 + 角色 + id）；其他源退回 vod_actor 名字卡 */
 const creditActors = ref<DoubanCreditActor[]>([])
+/** 正在拉豆瓣演员资料（首开且没有 vod_actor 名字兜底时显示骨架，避免演员区晚几秒突然顶出来） */
+const creditsLoading = ref(false)
+/** 演员 / 推荐 / 资料本地 SWR 新鲜期：与宿主内存缓存口径一致，过期仍先展示旧值再静默刷新 */
+const CREDITS_SWR_TTL_MS = 10 * 60 * 1000
+const RECOMMEND_SWR_TTL_MS = 30 * 60 * 1000
+const PERSON_SWR_TTL_MS = 12 * 60 * 60 * 1000
 
 type ActorCard = {
   key: string
@@ -2216,7 +2231,7 @@ const actorCards = computed<ActorCard[]>(() => {
   if (creditActors.value.length) {
     return creditActors.value
       .filter((a) => a && a.name)
-      .slice(0, 16)
+      .slice(0, 24)
       .map((a, i) => ({
         key: a.id ? `id:${a.id}` : `name:${a.name}:${i}`,
         id: a.id || '',
@@ -2243,38 +2258,58 @@ let creditSeq = 0
  * 按片名 + 年份在豆瓣匹配条目再取——否则只有 vod_actor 名字串，卡片永远是一排
  * 首字灰圈，既没有头像也没有角色。匹配不到时仍保留首字名字卡兜底。
  */
+function applyCreditsData(r: DoubanCredits): void {
+  creditMeta.value = {
+    genre: String(r.genre || ''),
+    duration: String(r.duration || ''),
+    language: String(r.language || ''),
+  }
+  if (Array.isArray(r.actors)) {
+    creditActors.value = r.actors
+      .filter((a) => a && String(a.name || '').trim())
+      .map((a) => ({
+        id: a.id ? String(a.id) : '',
+        name: String(a.name).trim(),
+        avatar: String(a.avatar || ''),
+        role: String(a.role || ''),
+      }))
+  }
+}
+
 async function loadCredits() {
   const seq = ++creditSeq
   creditActors.value = []
   creditMeta.value = { genre: '', duration: '', language: '' }
+  creditsLoading.value = false
   if (isBiliSite.value) return
   const vid = String(item.value?.vod_id || id || '').trim()
   const title = String(item.value?.vod_name || '').trim()
   const year = String(item.value?.vod_year || item.value?.vod_pubdate || '').slice(0, 4)
   const isDoubanId = site === 'Douban' && /^\d{4,12}$/.test(vid)
   if (!isDoubanId && !title) return
+  const cacheKey = isDoubanId ? `credits:id:${vid}` : `credits:title:${title}|${year}`
+  const cached = readDoubanSwr<DoubanCredits>(cacheKey)
+  if (cached && cached.data && cached.data.ok) {
+    applyCreditsData(cached.data)
+    if (Date.now() - cached.at < CREDITS_SWR_TTL_MS) return
+  } else {
+    creditsLoading.value = true
+  }
   try {
     const r = isDoubanId
       ? await fetchDoubanCredits(vid)
       : await fetchDoubanCredits({ title, year })
     if (seq !== creditSeq || !r) return
-    creditMeta.value = {
-      genre: String(r.genre || ''),
-      duration: String(r.duration || ''),
-      language: String(r.language || ''),
-    }
-    if (Array.isArray(r.actors)) {
-      creditActors.value = r.actors
-        .filter((a) => a && String(a.name || '').trim())
-        .map((a) => ({
-          id: a.id ? String(a.id) : '',
-          name: String(a.name).trim(),
-          avatar: String(a.avatar || ''),
-          role: String(a.role || ''),
-        }))
+    if (r.ok) {
+      applyCreditsData(r)
+      writeDoubanSwr(cacheKey, r)
+    } else if (!cached) {
+      applyCreditsData(r)
     }
   } catch {
-    /* 拉不到就保持文本/名字卡形态，不影响详情页 */
+    /* 拉不到就保持已有缓存/文本/名字卡形态，不影响详情页 */
+  } finally {
+    if (seq === creditSeq) creditsLoading.value = false
   }
 }
 
@@ -2308,18 +2343,32 @@ async function loadRecommend() {
   if (recLoadedFor === key) return
   recLoadedFor = key
   const seq = ++recSeq
-  recItems.value = []
-  recLoading.value = true
+  const year = String(v.vod_year || v.vod_pubdate || '').slice(0, 4)
+  const directId = site === 'Douban' && /^\d{4,12}$/.test(vid)
+  const cacheKey = directId ? `recommend:id:${vid}` : `recommend:title:${title}|${year}`
+  const cached = readDoubanSwr<{ items?: VodItem[] }>(cacheKey)
+  if (cached && cached.data && Array.isArray(cached.data.items)) {
+    recItems.value = cached.data.items.slice(0, 12)
+    recLoading.value = false
+    if (Date.now() - cached.at < RECOMMEND_SWR_TTL_MS) return
+  } else {
+    recItems.value = []
+    recLoading.value = true
+  }
   try {
-    const year = String(v.vod_year || v.vod_pubdate || '').slice(0, 4)
-    const r =
-      site === 'Douban' && /^\d{4,12}$/.test(vid)
-        ? await fetchDoubanRecommend({ id: vid })
-        : await fetchDoubanRecommend({ title, year })
+    const r = directId
+      ? await fetchDoubanRecommend({ id: vid })
+      : await fetchDoubanRecommend({ title, year })
     if (seq !== recSeq) return
-    recItems.value = (r?.items || []).slice(0, 12)
+    if (r && r.ok && Array.isArray(r.items)) {
+      const items = r.items.slice(0, 12)
+      recItems.value = items
+      writeDoubanSwr(cacheKey, { items })
+    } else if (!cached) {
+      recItems.value = []
+    }
   } catch {
-    if (seq === recSeq) recItems.value = []
+    if (seq === recSeq && !cached) recItems.value = []
   } finally {
     if (seq === recSeq) recLoading.value = false
   }
@@ -2376,11 +2425,25 @@ function openActorSheet(a: ActorCard): void {
   const seq = ++actorSheetSeq
   pushModalBack(actorSheetBackHandler)
   if (a.id) {
-    actorSheetLoading.value = true
+    const cacheKey = `person:${a.id}`
+    const cached = readDoubanSwr<DoubanPerson>(cacheKey)
+    const cacheOk = !!(cached && cached.data && cached.data.ok)
+    if (cacheOk && cached) {
+      actorSheetPerson.value = cached.data
+      if (Date.now() - cached.at < PERSON_SWR_TTL_MS) {
+        focusTvSelector('[data-detail-sheet-first]', 80)
+        return
+      }
+    } else {
+      actorSheetLoading.value = true
+    }
     void fetchDoubanPerson(a.id)
       .then((p) => {
         if (seq !== actorSheetSeq || !actorSheet.value) return
-        if (p && p.ok) actorSheetPerson.value = p
+        if (p && p.ok) {
+          actorSheetPerson.value = p
+          writeDoubanSwr(cacheKey, p)
+        }
       })
       .catch(() => {
         /* 拿不到详细资料时仍展示卡片上已有的头像/姓名 */
@@ -2401,6 +2464,32 @@ function closeActorSheet(restoreFocus = true): void {
   actorSheetLoading.value = false
   popModalBack(actorSheetBackHandler)
   if (restoreFocus) focusTvSelector(`[data-cast-key="${key.replace(/"/g, '\\"')}"]`, 80)
+}
+
+/** 全部演员弹层（2027-01-01）：演员多时横向栏只露出前几位，给一个完整网格出口 */
+const allCastOpen = ref(false)
+const allCastBackHandler = (): boolean => {
+  closeAllCast()
+  return true
+}
+
+function openAllCast(): void {
+  if (!actorCards.value.length) return
+  allCastOpen.value = true
+  pushModalBack(allCastBackHandler)
+  focusTvSelector('[data-all-cast-sheet] [data-actor-key]', 80)
+}
+
+function closeAllCast(restoreFocus = true): void {
+  if (!allCastOpen.value) return
+  allCastOpen.value = false
+  popModalBack(allCastBackHandler)
+  if (restoreFocus) focusTvSelector('[data-all-cast-trigger]', 80)
+}
+
+function openActorFromAllCast(a: ActorCard): void {
+  closeAllCast(false)
+  openActorSheet(a)
 }
 
 function searchActorWorks(): void {
@@ -2626,7 +2715,7 @@ const lastWatched = computed(() => {
     const ep =
       (own.ep ? eps.find((e) => e.name === own.ep) : undefined) ||
       eps.find((e) => e.url === own.ep_url)
-    if (ep) return { ep, pos: own.pos, label: own.ep || ep.name, flag: own.flag || '', from: '' }
+    if (ep) return { ep, pos: own.pos, dur: typeof own.dur === 'number' ? own.dur : 0, label: own.ep || ep.name, flag: own.flag || '', from: '' }
   }
 
   // ② 跨源兜底：片名归一化相等 + 集号对得上
@@ -2638,7 +2727,7 @@ const lastWatched = computed(() => {
     const ep = eps.find((e) => episodeNumber(e.name) === want)
     if (!ep) continue
     // flag 留空：B 源用自己的线路，套 A 源的线路名没有意义
-    return { ep, pos: it.pos, label: ep.name, flag: '', from: it.siteName || it.site }
+    return { ep, pos: it.pos, dur: typeof it.dur === 'number' ? it.dur : 0, label: ep.name, flag: '', from: it.siteName || it.site }
   }
   return null
 })
@@ -2652,7 +2741,7 @@ function playResume() {
 // ---------------------------------------------------------------- 竖屏底部「继续看」常驻条（2027-01-01）
 // 手机/竖屏往下滑到演员、推荐、评论时，主按钮早已滚出视口；
 // 复用 showCompact（片名滚出顶栏）作为触发条件，只在竖屏且未内嵌播放时由 CSS 显示。
-const mobileResumeTitle = computed(() => (lastWatched.value ? `继续看 ${lastWatched.value.label}` : '立即播放'))
+const mobileResumeTitle = computed(() => (lastWatched.value ? `继续看 ${inlineEpDisplayName(lastWatched.value.label)}` : '立即播放'))
 const mobileResumeSub = computed(() => {
   const lw = lastWatched.value
   if (lw) {
@@ -2683,7 +2772,7 @@ const primaryPlayLabel = computed(() => {
     if (inlineError.value) return '重试播放'
     return '全屏播放'
   }
-  if (lastWatched.value) return `继续看 ${lastWatched.value.label}`
+  if (lastWatched.value) return `继续看 ${inlineEpDisplayName(lastWatched.value.label)}`
   return '立即播放'
 })
 const primaryPlayDisabled = computed(() => inlineActive.value && inlineLoading.value)
@@ -2819,14 +2908,28 @@ const shelfAnchorIndex = computed(() => {
   return 0
 })
 
+/** 某一集已看百分比（0~100）：只给「上次看到/正在看」的那一集画进度细条，其他集返回 0 */
+function epWatchPct(index: number): number {
+  const eps = lines.value[activeLine.value]?.episodes || []
+  const ep = eps[index]
+  const lw = lastWatched.value
+  if (!ep || !lw) return 0
+  if (lw.ep.url !== ep.url || lw.ep.name !== ep.name) return 0
+  if (lw.pos <= 0 || !lw.dur || lw.dur <= 0) return 0
+  const pct = Math.round((lw.pos / lw.dur) * 100)
+  if (pct >= 100) return 100
+  return Math.max(2, Math.min(99, pct))
+}
+
 const shelfItems = computed(() => {
   const eps = lines.value[activeLine.value]?.episodes || []
   const total = eps.length
   if (!total) return []
-  if (total <= SHELF_MAX) return eps.map((ep, index) => ({ ep, index }))
+  const withPct = (ep: { name: string; url: string }, index: number) => ({ ep, index, pct: epWatchPct(index) })
+  if (total <= SHELF_MAX) return eps.map((ep, index) => withPct(ep, index))
   const anchor = shelfAnchorIndex.value
   const start = Math.max(0, Math.min(anchor - Math.floor(SHELF_MAX / 2), total - SHELF_MAX))
-  return eps.slice(start, start + SHELF_MAX).map((ep, i) => ({ ep, index: start + i }))
+  return eps.slice(start, start + SHELF_MAX).map((ep, i) => withPct(ep, start + i))
 })
 
 /** 单集影片只展示一枚紧凑的正片入口；多集才铺横向货架 */
@@ -3842,6 +3945,9 @@ onBeforeUnmount(() => {
               </svg>
               <span class="detail-single-ep-name">{{ singleEp.ep.name || '正片' }}</span>
               <span v-if="shelfTag(singleEp.index)" class="detail-single-ep-tag">{{ shelfTag(singleEp.index) }}</span>
+              <span v-if="singleEp.pct > 0" class="detail-single-ep-progress" aria-hidden="true">
+                <i :style="{ width: singleEp.pct + '%' }"></i>
+              </span>
             </button>
             <button
               type="button"
@@ -3862,7 +3968,7 @@ onBeforeUnmount(() => {
           <div v-if="epCount > 1 && shelfItems.length" class="detail-ep-shelf-wrap">
             <div ref="shelfEl" class="detail-ep-shelf no-scrollbar" role="list" aria-label="附近剧集">
               <button
-                v-for="{ ep, index } in shelfItems"
+                v-for="{ ep, index, pct } in shelfItems"
                 :key="ep.name + ep.url"
                 type="button"
                 role="listitem"
@@ -3883,6 +3989,9 @@ onBeforeUnmount(() => {
                 </span>
                 <span v-if="shelfTag(index)" class="detail-ep-card-tag">{{ shelfTag(index) }}</span>
                 <span v-else-if="epTileSub(ep.name)" class="detail-ep-card-name">{{ ep.name }}</span>
+                <span v-if="pct > 0" class="detail-ep-progress" aria-hidden="true">
+                  <i :style="{ width: pct + '%' }"></i>
+                </span>
               </button>
             </div>
             <div v-if="epCount > SHELF_MAX" class="detail-ep-shelf-hint">
@@ -3955,15 +4064,23 @@ onBeforeUnmount(() => {
         不出现一排空圈。点卡片打开资料弹层（豆瓣演员懒加载生日/简介，其他源可去搜作品）。
       -->
       <section
-        v-if="actorCards.length"
+        v-if="actorCards.length || creditsLoading"
         class="detail-cast-section mt-6"
         data-tv-section="detail-cast"
       >
         <div class="detail-section-head">
           <h2 class="detail-section-title">演员阵容</h2>
           <span class="detail-section-sub">{{ creditActors.length ? '豆瓣资料' : '主演' }}</span>
+          <button
+            v-if="!creditsLoading && actorCards.length > 5"
+            type="button"
+            data-all-cast-trigger
+            class="detail-section-more"
+            :title="`查看全部 ${actorCards.length} 位演员`"
+            @click="openAllCast"
+          >全部 {{ actorCards.length }} 位</button>
         </div>
-        <div class="detail-cast-rail no-scrollbar">
+        <div v-if="actorCards.length" class="detail-cast-rail no-scrollbar">
           <button
             v-for="a in actorCards"
             :key="a.key"
@@ -3989,6 +4106,12 @@ onBeforeUnmount(() => {
             <span class="detail-cast-name">{{ a.name }}</span>
             <span v-if="a.role" class="detail-cast-role">{{ a.role }}</span>
           </button>
+        </div>
+        <div v-else class="detail-cast-rail" aria-hidden="true">
+          <div v-for="i in 5" :key="i" class="detail-cast-card detail-cast-card--ghost">
+            <span class="detail-cast-avatar skeleton"></span>
+            <span class="detail-cast-ghost-line skeleton"></span>
+          </div>
         </div>
       </section>
 
@@ -5147,12 +5270,72 @@ onBeforeUnmount(() => {
                 v-if="isNewEp(epOriginalIndex(epIdx))"
                 class="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
               />
+              <span
+                v-if="epWatchPct(epOriginalIndex(epIdx)) > 0"
+                class="detail-ep-grid-progress"
+                aria-hidden="true"
+              >
+                <i :style="{ width: epWatchPct(epOriginalIndex(epIdx)) + '%' }"></i>
+              </span>
             </button>
           </div>
         </div>
         <div class="detail-sheet-foot">
           <span>共 {{ epCount }} 集</span>
           <span v-if="epPages > 1">第 {{ epPage + 1 }} / {{ epPages }} 段</span>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
+  <!-- 全部演员弹层（2027-01-01）：角标「全部 N 位」打开完整网格，点卡片继续进演员资料 -->
+  <Teleport to="body">
+    <div
+      v-if="allCastOpen"
+      data-tv-scope
+      data-tv-keep-open
+      class="detail-sheet-backdrop detail-sheet-backdrop--actor"
+      @click.self="closeAllCast()"
+    >
+      <div data-all-cast-sheet class="detail-sheet detail-cast-sheet" role="dialog" aria-modal="true" aria-label="全部演员">
+        <div class="detail-sheet-head">
+          <div class="min-w-0 flex-1">
+            <h3 class="detail-sheet-title">全部演员</h3>
+            <p class="detail-sheet-sub">共 {{ actorCards.length }} 位 · 点卡片看资料</p>
+          </div>
+          <button
+            type="button"
+            data-detail-sheet-first
+            class="detail-sheet-close"
+            @click="closeAllCast()"
+          >关闭</button>
+        </div>
+        <div class="detail-cast-grid">
+          <button
+            v-for="a in actorCards"
+            :key="'all:' + a.key"
+            type="button"
+            class="detail-cast-card detail-cast-card--grid"
+            :data-actor-key="a.key"
+            :title="a.role ? `${a.name} · ${a.role}` : a.name"
+            @click="openActorFromAllCast(a)"
+          >
+            <span class="detail-cast-avatar">
+              <span class="detail-cast-initial" aria-hidden="true">{{ a.name.slice(0, 1) }}</span>
+              <img
+                v-if="a.avatar"
+                :src="proxyImage(a.avatar)"
+                alt=""
+                class="detail-cast-img"
+                loading="lazy"
+                decoding="async"
+                referrerpolicy="no-referrer"
+                @error="onCastAvatarError"
+              />
+            </span>
+            <span class="detail-cast-name">{{ a.name }}</span>
+            <span v-if="a.role" class="detail-cast-role">{{ a.role }}</span>
+          </button>
         </div>
       </div>
     </div>

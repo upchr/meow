@@ -3506,6 +3506,8 @@ html[data-mode='light'] .detail-control-panel {
   margin: 0 -0.15rem;
   padding: 0.15rem 0.15rem 0.4rem;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
 }
 .detail-ep-card {
   position: relative;
@@ -3518,12 +3520,14 @@ html[data-mode='light'] .detail-control-panel {
   min-height: 3.25rem;
   margin-right: 0.5rem;
   padding: 0.4rem 0.45rem;
+  overflow: hidden;
   border: 1px solid var(--color-line);
   border-radius: 0.8rem;
   background-color: var(--color-card);
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0));
   color: var(--color-ink-2);
   text-align: center;
+  scroll-snap-align: start;
   transition: transform 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
 .detail-ep-card:last-child {
@@ -3606,6 +3610,28 @@ html[data-mode='light'] .detail-control-panel {
 .detail-ep-card.is-current .detail-ep-card-name {
   color: var(--color-ink-2);
 }
+/* 已看进度细条（2027-01-01）：只画在「上次看到 / 正在看」的那张选集卡底部 */
+.detail-ep-progress,
+.detail-single-ep-progress,
+.detail-ep-grid-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: block;
+  height: 2px;
+  background-color: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+}
+.detail-ep-progress i,
+.detail-single-ep-progress i,
+.detail-ep-grid-progress i {
+  display: block;
+  height: 100%;
+  max-width: 100%;
+  border-radius: 0 999px 999px 0;
+  background-color: var(--color-accent);
+}
 .detail-ep-shelf-hint {
   margin-top: 0.25rem;
   color: var(--color-ink-3);
@@ -3622,11 +3648,13 @@ html[data-mode='light'] .detail-control-panel {
   margin-top: 0.9rem;
 }
 .detail-single-ep-main {
+  position: relative;
   display: inline-flex;
   align-items: center;
   min-height: 2.55rem;
   max-width: 100%;
   padding: 0.42rem 0.85rem;
+  overflow: hidden;
   border: 1px solid var(--color-line);
   border-radius: 0.85rem;
   background-color: var(--color-card);
@@ -3715,6 +3743,28 @@ html[data-mode='light'] .detail-rec-section {
   font-size: 0.72rem;
   line-height: 1.3;
 }
+.detail-section-more {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0.28rem 0.65rem;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background-color: var(--color-card);
+  color: var(--color-ink-2);
+  font-size: 0.7rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+.detail-section-more:hover {
+  border-color: var(--color-line-hover);
+  background-color: var(--color-card-hover);
+  color: var(--color-ink);
+}
+.detail-section-more:active {
+  transform: scale(0.96);
+}
 .detail-cast-rail,
 .detail-rec-rail {
   display: flex;
@@ -3723,6 +3773,8 @@ html[data-mode='light'] .detail-rec-section {
   margin: 0 -0.15rem;
   padding: 0.2rem 0.15rem 0.3rem;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
 }
 .detail-cast-card {
   display: flex;
@@ -3736,6 +3788,7 @@ html[data-mode='light'] .detail-rec-section {
   background: transparent;
   color: var(--color-ink-2);
   text-align: center;
+  scroll-snap-align: start;
   transition: color 0.16s ease, transform 0.16s ease;
 }
 .detail-cast-card:last-child {
@@ -3821,6 +3874,7 @@ html[data-mode='light'] .detail-rec-section {
   background: transparent;
   color: var(--color-ink-2);
   text-align: left;
+  scroll-snap-align: start;
   transition: color 0.16s ease, transform 0.16s ease;
 }
 .detail-rec-card:last-child {
@@ -3890,6 +3944,40 @@ html[data-mode='light'] .detail-rec-section {
 }
 .detail-rec-card--ghost {
   pointer-events: none;
+}
+.detail-cast-card--ghost {
+  pointer-events: none;
+}
+.detail-cast-ghost-line {
+  display: block;
+  width: 2.5rem;
+  height: 0.55rem;
+  margin-top: 0.5rem;
+  border-radius: 0.3rem;
+}
+/* 全部演员弹层：固定列宽网格，横竖屏都能一眼扫完；TV 焦点环沿用全局 .meow-tv-focus */
+.detail-cast-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-gap: 0.9rem 0.4rem;
+  gap: 0.9rem 0.4rem;
+  padding: 0.15rem 0.1rem 0.25rem;
+}
+.detail-cast-card--grid {
+  width: auto;
+  margin-right: 0;
+  padding: 0.35rem 0.15rem;
+  border-radius: 0.75rem;
+}
+@media (min-width: 640px) {
+  .detail-cast-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+@media (max-width: 359px) {
+  .detail-cast-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 .detail-rec-ghost-line {
   display: block;
@@ -3990,6 +4078,10 @@ html[data-mode='light'] .detail-rec-section {
   background-color: var(--color-accent);
   color: var(--color-on-accent);
   font-weight: 600;
+}
+.detail-ep-grid-btn {
+  position: relative;
+  overflow: hidden;
 }
 .detail-ep-grid-btn.is-current {
   color: var(--color-accent);
@@ -4097,6 +4189,9 @@ html[data-mode='light'] .detail-rec-section {
   .detail-sheet {
     max-width: 32rem;
     border-radius: 1.25rem;
+  }
+  .detail-sheet.detail-cast-sheet {
+    max-width: 38rem;
   }
 }
 
