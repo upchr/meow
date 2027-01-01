@@ -2919,10 +2919,18 @@ function startupBudgetMs(): number {
   return typeof v === 'number' && v >= 3_000 ? v : 20_000
 }
 
-/** 假死预算（#16）：0/缺省 = 历史默认 12s。 */
-function stallBudgetMs(): number {
+/**
+ * HLS 首片假死下限：hls.js 自己给分片 TTFB 15s（fragLoadPolicy），
+ * 清单/子清单也各有 15~20s；看门狗若仍按原生默认 12s 判死，会在
+ * hls.js 还没来得及重试/报错前抢先报 PLAY_HLS_NO_FRAGMENT。
+ */
+const HLS_STALL_FLOOR_MS = 20_000
+
+/** 假死预算（#16）：0/缺省 = 历史默认 12s；HLS 路径至少 20s 覆盖 hls.js 超时。 */
+function stallBudgetMs(isHls = false): number {
   const v = props.stallTimeoutMs
-  return typeof v === 'number' && v >= 2_000 ? v : 12_000
+  const base = typeof v === 'number' && v >= 2_000 ? v : 12_000
+  return isHls ? Math.max(base, HLS_STALL_FLOOR_MS) : base
 }
 
 /**
@@ -2945,9 +2953,13 @@ function extendStartupForManifest() {
   startupTimer = window.setTimeout(onStartupTimeout, rest)
 }
 
-/** 有分片进来 → 假死窗口重新计（默认 12s，短预算线路 8s）；总时长仍受 WATCHDOG_MAX_MS 约束 */
+/**
+ * 有进展（清单解析 / 发出分片请求 / 分片完成）→ 假死窗口重新计。
+ * HLS 用不少于 20s 的预算，原生按线路预算；总时长仍受 WATCHDOG_MAX_MS 约束。
+ */
 function extendStallForFragment() {
-  const rest = Math.min(stallBudgetMs(), loadStartedAt.value + WATCHDOG_MAX_MS - performance.now())
+  const budget = hls.value ? stallBudgetMs(true) : stallBudgetMs()
+  const rest = Math.min(budget, loadStartedAt.value + WATCHDOG_MAX_MS - performance.now())
   if (rest <= 2_000) return
   if (stallTimer !== null) clearTimeout(stallTimer)
   stallTimer = window.setTimeout(onStallTimeout, rest)
@@ -3539,6 +3551,7 @@ function onStallTimeout() {  stallTimer = null
         }))
     : null
 
+  const stallSec = Math.round(stallBudgetMs(!!hls.value) / 1000)
   // HLS 路径：readyState 恒 0，只能看分片计数
   if (hls.value) {
     if (fragLoadedCount > 0) return
@@ -3548,8 +3561,8 @@ function onStallTimeout() {  stallTimer = null
       stage: 'hls_fragment',
       source: 'origin',
       retryable: true,
-      userMessage: '这条线路 12 秒内一个分片都没加载成功，换一条试试',
-      detail: 'no fragment loaded within stall watchdog',
+      userMessage: `这条线路 ${stallSec} 秒内一个分片都没加载成功，换一条试试`,
+      detail: `no fragment loaded within ${stallSec}s stall watchdog`,
     })
     failPlay(f.userMessage, f.kind, f)
     return
@@ -3562,7 +3575,7 @@ function onStallTimeout() {  stallTimer = null
     stage: 'native',
     source: 'native',
     retryable: true,
-    userMessage: '这条线路拿到信息但一直没画面（12 秒无进展），换一条试试',
+    userMessage: `这条线路拿到信息但一直没画面（${stallSec} 秒无进展），换一条试试`,
     detail: 'metadata ready but no frame within stall watchdog',
   })
   failPlay(f.userMessage, f.kind, f)
@@ -3689,8 +3702,6 @@ function setupSource(url: string) {
   //
   // 判据/续期逻辑在 onStartupTimeout / onStallTimeout 里：清单已到会放宽到 35s，
   // 有分片进来会重置假死窗口（总上限 45s）。详见那两个函数的注释。
-  armWatchdogs()
-
   const lower = url.toLowerCase()
   /*
    * 不能只看 `.m3u8`：很多源给的是 `wmm.php?...` / `api.php?...`，
@@ -3699,6 +3710,9 @@ function setupSource(url: string) {
    */
   const nativeHls = hasNativeHls(v)
   const isM3u8 = looksLikeHls(url, nativeHls)
+  // HLS 首片预算在 HLS 实例真正建起来后再放宽到 20s（见下方 hls.value = h），
+  // 否则 hls.js 不可用回退原生播放时也会被抬到 20s，原生假死检测变慢。
+  armWatchdogs()
   /*
    * 猫源的「虎牙|直播 / 斗鱼|直播」是 CMS 站点，播放接口返回的是 FLV
    * （play.format = video/x-flv，或地址里带 /flv）；Chromium <video> 不解 FLV。
@@ -3876,10 +3890,15 @@ function setupSource(url: string) {
       lowLatencyMode: false,
     })
     hlsLib = Hls
+    hls.value = h
+    // HLS 首片预算至少 20s，必须盖过 hls.js 自己的 15s 分片 TTFB
+    if (v.currentTime === 0) extendStallForFragment()
     // 清单已到手 → 起播预算放宽（20s → 35s）。注册在 loadSource 之前，
     // 不依赖事件时序（事件本身是异步的，但先挂上更稳）。
     h.on(Hls.Events.MANIFEST_PARSED, () => {
       extendStartupForManifest()
+      // 清单到手只是开始：子清单/首片还可能各等 15s，假死窗口要一起续
+      if (v.currentTime === 0) extendStallForFragment()
       applyBufferTarget(true)
     })
     /*
@@ -3959,7 +3978,11 @@ function setupSource(url: string) {
      * 1.7 没有 FRAG_LOAD_PROGRESS；FRAG_LOADING 在每次（重）发请求时触发，
      * TTFB 超时被 hls.js abort 后重试会再触发 —— 相当于"还在活动"的心跳。
      */
-    h.on(Hls.Events.FRAG_LOADING, () => noteBytes())
+    h.on(Hls.Events.FRAG_LOADING, () => {
+      noteBytes()
+      // hls.js 发出（或超时重试）分片请求时续假死窗口，避免 12s 看门狗抢在 15s TTFB 前判死
+      if (v.currentTime === 0) extendStallForFragment()
+    })
     h.on(Hls.Events.LEVEL_LOADED, () => {
       noteBytes()
       applyBufferTarget(true)
@@ -4119,7 +4142,6 @@ function setupSource(url: string) {
       }
       failPlay(hlsFail.userMessage, hlsFail.kind, hlsFail)
     })
-    hls.value = h
     })()
   } else {
     v.src = url

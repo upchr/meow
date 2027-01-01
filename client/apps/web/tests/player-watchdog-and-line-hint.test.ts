@@ -92,10 +92,25 @@ describe('假死看门狗：已有 metadata 但 currentTime 恒 0', () => {
     expect(code).toMatch(/onStallTimeout,\s*stallBudgetMs\(\)/)
     const f = code.indexOf('function stallBudgetMs')
     expect(f).toBeGreaterThan(-1)
-    const body = code.slice(f, f + 260)
+    const body = code.slice(f, f + 420)
     expect(body).toContain('12_000')
     // 下限 2s：调用方传 0/垃圾值必须退回默认，不能被配成"立刻超时"
     expect(body).toContain('2_000')
+    // HLS 首片至少 20s，必须盖过 hls.js 的 15s 分片 TTFB，否则抢先报无分片
+    expect(body).toContain('HLS_STALL_FLOOR_MS')
+    expect(code).toMatch(/HLS_STALL_FLOOR_MS\s*=\s*20_000/)
+  })
+
+  it('HLS 清单解析/发分片请求时续假死窗口（避免 12s 看门狗抢跑）', () => {
+    const code = codeOnly(PLAYER)
+    const i = code.indexOf('h.on(Hls.Events.MANIFEST_PARSED')
+    expect(i).toBeGreaterThan(-1)
+    const body = code.slice(i, i + 600)
+    expect(body).toContain('extendStallForFragment()')
+    const j = code.indexOf('h.on(Hls.Events.FRAG_LOADING')
+    expect(j).toBeGreaterThan(-1)
+    const body2 = code.slice(j, j + 500)
+    expect(body2).toContain('extendStallForFragment()')
   })
 
   it('clearStartupWatchdog 要同时清两个定时器', () => {
