@@ -883,7 +883,7 @@ export async function setOutput(device: SpeakerDevice | null, opts: { attachOnly
     } catch (e) {
       musicPlayer.loading = false
       musicPlayer.playing = false
-      musicPlayer.error = e instanceof Error ? e.message : String(e)
+      musicPlayer.error = friendlyPlayError(e)
     }
     return
   }
@@ -931,6 +931,17 @@ export async function setOutput(device: SpeakerDevice | null, opts: { attachOnly
 }
 
 // ------------------------------------------------------------ 播放控制
+
+function friendlyPlayError(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e ?? '')
+  if (/no supported source|NotSupportedError|DEMUXER_ERROR|format.*not supported/i.test(raw)) {
+    return '音频加载失败：当前设备不支持该格式或链接已过期，请重试或换一首'
+  }
+  if (/NotAllowedError|user didn't interact|play\(\) failed because/i.test(raw)) {
+    return '请点击播放按钮开始播放'
+  }
+  return raw || '音频播放失败'
+}
 
 export async function playTrack(track: PlayableTrack, queue?: PlayableTrack[], index?: number) {
   const a = ensureAudio()
@@ -1000,7 +1011,7 @@ export async function playTrack(track: PlayableTrack, queue?: PlayableTrack[], i
     musicPlayer.loading = false
     musicPlayer.playing = false
     if (musicPlayer.output) musicPlayer.outputState = 'error'
-    musicPlayer.error = e instanceof Error ? e.message : String(e)
+    musicPlayer.error = friendlyPlayError(e)
     // 首次自动播放被浏览器拦截时仍加载歌词/封面，用户点播放后无需重新打开播放台
     if (musicPlayer.current?.id === track.id) void loadLyricsFor(musicPlayer.current)
   }
@@ -1067,7 +1078,7 @@ export async function togglePlay() {
     a.playbackRate = musicPlayer.playbackRate
     a.volume = 0
     await a.play().catch((e) => {
-      musicPlayer.error = e instanceof Error ? e.message : String(e)
+      musicPlayer.error = friendlyPlayError(e)
     })
     fadeAudioTo(musicPlayer.volume, 220)
   } else {

@@ -213,22 +213,37 @@ public final class MusicBuiltin {
                     return ok(link, "内置源 · 酷狗", "", "");
                 }));
             } else if ("tx".equals(platform)) {
+                // 先并发跑可用的直链源；HYW 只作为兜底串行尝试。
+                // 它返回较慢且是 decrypt 跳转链接，若与直链聚合并发竞速
+                // 会在约 0.4s 抢先胜出，导致浏览器拿到 502/无扩展名地址。
                 jobs.add(new Job("内置源·QQ(直链聚合)", () -> {
                     String u = "http://music.xn--q35am7h.site/?api=get_song_with_source&id=" + enc(rid)
                             + "&source=" + enc("QQ音乐");
                     JSONObject j = parseJson(http("GET", u, null, headers("", ""), 5000));
                     JSONArray arr = j == null ? null : j.optJSONArray("data");
                     if (arr == null) return null;
+                    // 优先返回浏览器/老 WebView 能直接解码的容器（m4a/mp3/aac）。
+                    // QQ 直链聚合把 FLAC 排第一，但上游对 FLAC 回的是错误的
+                    // Content-Type（audio/x-ogg），Chrome/WebView 会按 Ogg 解 FLAC 失败，
+                    // 报 "no supported source was found"。FLAC 只作为兼容格式兜底。
+                    String lossless = "";
+                    String compatible = "";
                     String fallback = "";
                     for (int i = 0; i < arr.length(); i++) {
                         JSONObject d = arr.optJSONObject(i);
                         if (d == null) continue;
                         String link = d.optString("url", "").trim();
                         if (!isHttp(link)) continue;
-                        if ("flac".equalsIgnoreCase(d.optString("type", ""))) return ok(link, "内置源 · QQ音乐", "", "");
+                        String type = d.optString("type", "").trim().toLowerCase(Locale.ROOT);
                         if (fallback.isEmpty()) fallback = link;
+                        if ("flac".equals(type) || "ape".equals(type) || "wav".equals(type)) {
+                            if (lossless.isEmpty()) lossless = link;
+                        } else if (compatible.isEmpty()) {
+                            compatible = link;
+                        }
                     }
-                    return fallback.isEmpty() ? null : ok(fallback, "内置源 · QQ音乐", "", "");
+                    String pick = !compatible.isEmpty() ? compatible : (!lossless.isEmpty() ? lossless : fallback);
+                    return pick.isEmpty() ? null : ok(pick, "内置源 · QQ音乐", "", "");
                 }));
                 for (int q : new int[]{10, 6, 4}) {
                     final int quality = q;
@@ -242,15 +257,39 @@ public final class MusicBuiltin {
                         return ok(link, "内置源 · QQ音乐", "", "");
                     }));
                 }
-                jobs.add(new Job("内置源·QQ(HYW)", () -> {
-                    String u = "http://103.79.184.97/api/music/url?source=tx&songId=" + enc(rid)
-                            + "&quality=flac&key=" + HYW_KEY;
-                    JSONObject j = parseJson(http("GET", u, null, headers("", ""), 5500));
-                    JSONObject d = j == null ? null : j.optJSONObject("data");
-                    String link = d == null ? "" : d.optString("url", "").trim();
-                    if (!isHttp(link)) return null;
-                    return ok(link, "内置源 · QQ音乐", "", "");
-                }));
+                JSONObject txResult = race(jobs, 8000L);
+                if (!txResult.optBoolean("ok", false)) {
+                    List<Job> hywJobs = new ArrayList<>();
+                    hywJobs.add(new Job("内置源·QQ(HYW)", () -> {
+                        String u = "http://103.79.184.97/api/music/url?source=tx&songId=" + enc(rid)
+                                + "&quality=flac&key=" + HYW_KEY;
+                        JSONObject j = parseJson(http("GET", u, null, headers("", ""), 5500));
+                        JSONObject d = j == null ? null : j.optJSONObject("data");
+                        String link = d == null ? "" : d.optString("url", "").trim();
+                        if (!isHttp(link)) return null;
+                        return ok(link, "内置源 · QQ音乐", "", "");
+                    }));
+                    JSONObject hyw = race(hywJobs, 6000L);
+                    if (hyw.optBoolean("ok", false)) {
+                        txResult = hyw;
+                    } else {
+                        JSONArray merged = new JSONArray();
+                        JSONArray a1 = txResult.optJSONArray("attempts");
+                        if (a1 != null) for (int i = 0; i < a1.length(); i++) merged.put(a1.opt(i));
+                        JSONArray a2 = hyw.optJSONArray("attempts");
+                        if (a2 != null) for (int i = 0; i < a2.length(); i++) merged.put(a2.opt(i));
+                        txResult.put("attempts", merged);
+                    }
+                }
+                if (txResult.optBoolean("ok", false)) {
+                    txResult.put("resolvedBy", "builtin");
+                    MusicLog.count("music.builtin.resolve", true);
+                    MusicLog.info("music", "resolve ok platform=tx id=" + rid
+                            + " source=" + txResult.optString("sourceLabel", ""));
+                    return txResult;
+                }
+                MusicLog.count("music.builtin.resolve", false);
+                return txResult;
             }
             JSONObject r = race(jobs, 8000L);
             if (r.optBoolean("ok", false)) {

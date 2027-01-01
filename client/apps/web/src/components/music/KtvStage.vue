@@ -53,6 +53,9 @@ const notesSeenAt = ref(0)
 
 const audioEl = ref<HTMLAudioElement | null>(null)
 const videoEl = ref<HTMLVideoElement | null>(null)
+/** 在线去人声使用 Web Audio 后会永久接管媒体元素；退出/切换时换新元素才能彻底解绑 */
+const audioElKey = ref(0)
+const videoElKey = ref(0)
 const mediaKind = ref<'audio' | 'mv'>('audio')
 const currentEntryId = ref('')
 const currentDetail = ref<MusicTrack | null>(null)
@@ -209,6 +212,7 @@ let danmakuSeenSeq = 0
 let danmakuBootstrapped = false
 
 let pollFails = 0
+let pollFailSince = 0
 let pollBusy = false
 let pollTimer: number | undefined
 let reportTimer: number | undefined
@@ -216,6 +220,7 @@ let toastTimer: number | undefined
 let lastSeekNonce = -1
 let lastReportAt = 0
 let loadToken = 0
+let mediaSwitching = false
 let dashPlayer: any = null
 let dashLoadToken = 0
 let hlsPlayer: any = null
@@ -295,7 +300,13 @@ function reportState(stateOverride?: string) {
   }).catch(() => {})
 }
 
-function onMediaTime() {
+function isActiveMediaEvent(e?: Event): boolean {
+  const t = e?.target as HTMLMediaElement | null | undefined
+  return !t || t === mediaEl()
+}
+
+function onMediaTime(e?: Event) {
+  if (!isActiveMediaEvent(e)) return
   const a = mediaEl()
   if (!a) return
   positionMs.value = Math.round((a.currentTime || 0) * 1000)
@@ -304,29 +315,37 @@ function onMediaTime() {
   if (room.value && current.value && Date.now() - lastReportAt > 1500) reportState()
 }
 
-function onLoadedMeta() {
+function onLoadedMeta(e?: Event) {
+  if (!isActiveMediaEvent(e)) return
   const a = mediaEl()
   if (!a) return
   if (Number.isFinite(a.duration) && a.duration > 0) durationMs.value = Math.round(a.duration * 1000)
   needsTap.value = false
 }
 
-function onMediaPlaying() {
+function onMediaPlaying(e?: Event) {
+  if (!isActiveMediaEvent(e)) return
   needsTap.value = false
   mediaError.value = ''
   reportState('playing')
 }
 
-function onMediaPaused() {
-  if (mediaError.value || needsTap.value) return
+function onMediaPaused(e?: Event) {
+  if (!isActiveMediaEvent(e)) return
+  if (mediaError.value || needsTap.value || mediaSwitching) return
   if (room.value?.playback?.state === 'paused') reportState('paused')
 }
 
-function onMediaEnded() {
+function onMediaEnded(e?: Event) {
+  if (!isActiveMediaEvent(e) || mediaSwitching) return
   reportState('ended')
 }
 
-function onMediaError() {
+function onMediaError(e?: Event) {
+  if (!isActiveMediaEvent(e) || mediaSwitching) return
+  const t = e?.target as HTMLMediaElement | null | undefined
+  // stopMedia/换源时会清空 src 再 load()，空源触发的 error 不能当成当前曲目失败。
+  if (t && !t.currentSrc && !t.getAttribute('src')) return
   if (mediaError.value === 'media') return
   mediaError.value = 'media'
   needsTap.value = false
@@ -385,24 +404,49 @@ async function handleMediaFailure() {
 }
 let fallbackSwitching = false
 
-function applyVocalReduction() {
+/**
+ * 彻底断开 Web Audio 路由并换一对新的 <audio>/<video> 元素。
+ * createMediaElementSource() 一旦调用就无法解绑：AudioContext 被挂起或关闭时，
+ * 旧元素会永久无声，单纯把 gain 切回原唱也救不回来（老 WebView 上实测）。
+ */
+function resetVocalRouting() {
+  const ctx = vocalCtx
+  vocalCtx = null
+  vocalNodes.forEach((n) => {
+    for (const node of [n.bypass, n.left, n.right, n.sum, n.split, n.merge]) {
+      try { node.disconnect() } catch { /* ignore */ }
+    }
+  })
+  vocalNodes.clear()
+  if (ctx) {
+    try { void ctx.close().catch(() => {}) } catch { /* ignore */ }
+  }
+  audioElKey.value += 1
+  videoElKey.value += 1
+}
+
+async function applyVocalReduction(): Promise<boolean> {
   const el = mediaEl() as HTMLMediaElement | null
-  if (!el) return
+  if (!el) return false
   try {
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!AC) return
-    if (!vocalCtx) vocalCtx = new AC()
+    if (!AC) return false
+    if (!vocalCtx || vocalCtx.state === 'closed') {
+      vocalCtx = new AC()
+      vocalNodes.clear()
+    }
+    const ctx = vocalCtx
     if (!vocalNodes.has(el)) {
-      const src = vocalCtx.createMediaElementSource(el)
-      const bypass = vocalCtx.createGain()
+      const src = ctx.createMediaElementSource(el)
+      const bypass = ctx.createGain()
       bypass.gain.value = 1
       src.connect(bypass)
-      bypass.connect(vocalCtx.destination)
-      const split = vocalCtx.createChannelSplitter(2)
-      const merge = vocalCtx.createChannelMerger(2)
-      const left = vocalCtx.createGain()
-      const right = vocalCtx.createGain()
-      const sum = vocalCtx.createGain()
+      bypass.connect(ctx.destination)
+      const split = ctx.createChannelSplitter(2)
+      const merge = ctx.createChannelMerger(2)
+      const left = ctx.createGain()
+      const right = ctx.createGain()
+      const sum = ctx.createGain()
       left.gain.value = 0
       right.gain.value = 0
       sum.gain.value = 0
@@ -413,7 +457,7 @@ function applyVocalReduction() {
       right.connect(sum)
       sum.connect(merge, 0, 0)
       sum.connect(merge, 0, 1)
-      merge.connect(vocalCtx.destination)
+      merge.connect(ctx.destination)
       vocalNodes.set(el, { bypass, left, right, sum, split, merge })
     }
     const n = vocalNodes.get(el)!
@@ -422,22 +466,66 @@ function applyVocalReduction() {
     n.left.gain.value = on ? 1 : 0
     n.right.gain.value = on ? -1 : 0
     n.sum.gain.value = on ? 0.85 : 0
-    if (vocalCtx.state === 'suspended') void vocalCtx.resume().catch(() => {})
+    if (ctx.state === 'suspended') {
+      try { await ctx.resume() } catch { return false }
+    }
+    return ctx.state === 'running'
   } catch {
-    toast('当前浏览器不支持在线去人声')
-    onlineVocalOff.value = false
+    return false
   }
 }
 
-function toggleOnlineVocal() {
+function pauseAllMedia() {
+  for (const el of [audioEl.value, videoEl.value]) {
+    if (!el) continue
+    try { el.pause() } catch { /* ignore */ }
+  }
+}
+
+async function reloadMediaPreserving(posMs: number, wasPlaying: boolean) {
+  const mode = appliedVocal.value
+  const oldAudio = audioEl.value
+  const oldVideo = videoEl.value
+  pauseAllMedia()
+  resetVocalRouting()
+  await nextTick()
+  // 旧元素被卸载后 iOS/部分 WebView 仍可能保留播放句柄，明确清空一次。
+  for (const el of [oldAudio, oldVideo]) {
+    if (!el) continue
+    try {
+      el.removeAttribute('src')
+      el.load()
+    } catch { /* ignore */ }
+  }
+  await setMediaSource(mode, posMs, wasPlaying)
+  reportState(wasPlaying ? 'playing' : 'paused')
+}
+
+async function toggleOnlineVocal() {
   if (canAccompaniment.value) {
     void tvControl('vocal', { mode: vocalMode.value === 'accompaniment' ? 'original' : 'accompaniment' })
     return
   }
   if (!current.value) return
-  onlineVocalOff.value = !onlineVocalOff.value
-  applyVocalReduction()
-  toast(onlineVocalOff.value ? '已切伴唱（在线去人声）' : '已切回原唱')
+  const a = mediaEl()
+  const pos = Math.round((a?.currentTime || 0) * 1000)
+  const wasPlaying = !!a && !a.paused
+  if (onlineVocalOff.value) {
+    onlineVocalOff.value = false
+    // 关闭去人声直接重建直连媒体元素，不再依赖可能已挂起的 AudioContext。
+    await reloadMediaPreserving(pos, wasPlaying)
+    toast('已切回原唱')
+    return
+  }
+  onlineVocalOff.value = true
+  const ok = await applyVocalReduction()
+  if (!ok) {
+    onlineVocalOff.value = false
+    await reloadMediaPreserving(pos, wasPlaying)
+    toast('当前设备不支持在线去人声，已保持原唱')
+    return
+  }
+  toast('已切伴唱（在线去人声）')
 }
 
 function changeLyricOffset(delta: number) {
@@ -604,6 +692,7 @@ function destroyDash() {
 
 function stopMedia() {
   destroyDash()
+  mediaSwitching = true
   for (const el of [audioEl.value, videoEl.value]) {
     if (!el) continue
     try {
@@ -614,6 +703,7 @@ function stopMedia() {
       /* ignore */
     }
   }
+  mediaSwitching = false
   positionMs.value = 0
   durationMs.value = 0
   activeLine.value = -1
@@ -642,6 +732,20 @@ async function setMediaSource(mode: 'original' | 'accompaniment', startAtMs = 0,
   const target = kind === 'mv' ? videoEl.value : audioEl.value
   if (!target) return
   const token = ++dashLoadToken
+  mediaSwitching = true
+  // 换源/换类型（MV ↔ 音频）时旧元素必须停掉清空，否则会继续在后台出声，
+  // 或旧元素的 pause/error/ended 事件把新曲目状态带偏。
+  for (const el of [audioEl.value, videoEl.value]) {
+    if (!el) continue
+    try { el.pause() } catch { /* ignore */ }
+    if (el !== target) {
+      try {
+        el.removeAttribute('src')
+        el.load()
+      } catch { /* ignore */ }
+    }
+  }
+  try { target.removeAttribute('src') } catch { /* ignore */ }
   target.volume = Math.max(0, Math.min(1, room.value?.playback?.volume ?? 1))
   needsTap.value = false
   mediaError.value = ''
@@ -670,12 +774,15 @@ async function setMediaSource(mode: 'original' | 'accompaniment', startAtMs = 0,
         target.src = url
         if (autoplay) void target.play().catch(() => { needsTap.value = true })
       } else {
+        mediaSwitching = false
         mediaError.value = '当前内核不支持 TS 视频播放'
         return
       }
-      if (onlineVocalOff.value && !canAccompaniment.value) applyVocalReduction()
+      mediaSwitching = false
+      if (onlineVocalOff.value && !canAccompaniment.value) void applyVocalReduction()
       return
     } catch (e) {
+      mediaSwitching = false
       needsTap.value = true
       mediaError.value = `TS 视频播放器初始化失败：${e instanceof Error ? e.message : String(e)}`
       return
@@ -702,10 +809,12 @@ async function setMediaSource(mode: 'original' | 'accompaniment', startAtMs = 0,
         }
         player.on('playbackMetaDataLoaded', seekOnce)
       }
+      mediaSwitching = false
       player.initialize(target, url, autoplay)
       if (!autoplay) target.pause()
       return
     } catch (e) {
+      mediaSwitching = false
       needsTap.value = true
       mediaError.value = `视频播放器初始化失败：${e instanceof Error ? e.message : String(e)}`
       return
@@ -725,14 +834,17 @@ async function setMediaSource(mode: 'original' | 'accompaniment', startAtMs = 0,
     }
     target.addEventListener('loadedmetadata', restore)
   }
+  mediaSwitching = false
+  if (onlineVocalOff.value && !canAccompaniment.value) void applyVocalReduction()
   if (autoplay) {
     try {
       await target.play()
-    } catch {
-      needsTap.value = true
+    } catch (e) {
+      const name = e instanceof Error ? e.name : ''
+      if (name === 'NotAllowedError') needsTap.value = true
+      else mediaError.value = 'media'
     }
   }
-  if (onlineVocalOff.value && !canAccompaniment.value) applyVocalReduction()
 }
 
 /** 画质/线路切换：B 站走已返回的清晰度阶梯；点歌机 Muse 重新按分辨率解析 */
@@ -794,20 +906,22 @@ function qualityLabel() {
 
 async function loadEntry(entry: KtvQueueEntry | null) {
   const token = ++loadToken
+  // 新曲目一律回到直连音频：清掉上一首可能残留的 Web Audio 去人声路由。
+  onlineVocalOff.value = false
+  stopMedia()
+  resetVocalRouting()
+  await nextTick()
   if (!entry) {
     currentEntryId.value = ''
     currentDetail.value = null
     originalTrack.value = null
     accompanimentTrack.value = null
-    stopMedia()
     return
   }
   currentEntryId.value = entry.id
-  stopMedia()
   scoreValue.value = 0
   mediaError.value = ''
   fallbackTried.value = false
-  onlineVocalOff.value = false
   resolvedQualities.value = []
   skipSegments.value = []
   activeQualityName.value = ''
@@ -929,6 +1043,12 @@ async function switchVocal(mode: 'original' | 'accompaniment') {
   const a = mediaEl()
   const pos = Math.round((a?.currentTime || 0) * 1000)
   const wasPlaying = !!a && !a.paused
+  if (onlineVocalOff.value || vocalCtx || vocalNodes.size) {
+    onlineVocalOff.value = false
+    pauseAllMedia()
+    resetVocalRouting()
+    await nextTick()
+  }
   await setMediaSource(mode, pos, wasPlaying)
   await loadLyricsFor(pickMediaTrack(mode))
   reportState(wasPlaying ? 'playing' : 'paused')
@@ -1168,9 +1288,13 @@ async function poll() {
     res = await getKtvRoom(r.id, t)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
-    if (/不存在|已关闭/.test(msg)) {
+    if (/房间不存在|已关闭|room_not_found/i.test(msg)) {
       pollFails += 1
-      if (pollFails >= 3) leaveLocal('房间已关闭')
+      if (!pollFailSince) pollFailSince = Date.now()
+      // 800ms 轮询连续 3 次（2.4s）就退房太激进：后端短暂重启/网关 404 会直接打断包间。
+      // 给 6 次且至少 5 秒观察窗，期间保留现场并提示重连。
+      if (pollFails >= 6 && Date.now() - pollFailSince >= 5000) leaveLocal('房间已关闭')
+      else error.value = '房间连接中断，正在重连…'
     } else {
       error.value = `连接房间失败：${msg}（自动重试中）`
     }
@@ -1178,6 +1302,7 @@ async function poll() {
     return
   }
   pollFails = 0
+  pollFailSince = 0
   error.value = ''
   try {
     if (res.ok && res.room) await applyRoom(res.room)
@@ -1345,6 +1470,8 @@ function leaveLocal(msg = '') {
   stopTimers()
   stopScoring()
   stopMedia()
+  onlineVocalOff.value = false
+  resetVocalRouting()
   stopBridge()
   clearSession()
   resetDanmakuRuntime()
@@ -1998,6 +2125,7 @@ onBeforeUnmount(() => {
       <section v-else class="ktv-main-stage">
         <div class="ktv-media-wrap" :class="{ 'is-mv': isMv, 'is-playing': playing, 'has-lyrics': lyricWindow.length > 0 }">
           <audio
+            :key="'audio-' + audioElKey"
             ref="audioEl"
             class="ktv-audio-hidden"
             preload="metadata"
@@ -2010,6 +2138,7 @@ onBeforeUnmount(() => {
             @error="onMediaError"
           />
           <video
+            :key="'video-' + videoElKey"
             ref="videoEl"
             v-show="isMv"
             class="ktv-video"

@@ -130,7 +130,17 @@ public final class CastLan {
      */
     public static String pickIp(String peerHost) {
         String forced = configuredIp();
-        if (!forced.isEmpty()) return forced;
+        if (!forced.isEmpty()) {
+            // 手动地址必须是本机当前有效地址：DHCP 换了网段或旧网卡下线后，
+            // 继续返回旧 IP 会让二维码/音箱全部连不上。
+            try {
+                List<String> mine = localIps();
+                for (InetAddress a : InetAddress.getAllByName(forced)) {
+                    if (mine.contains(a.getHostAddress())) return forced;
+                }
+            } catch (Exception ignored) {
+            }
+        }
         List<Nic> list = nics();
         if (list.isEmpty()) return "";
         String peerPrefix = prefix24(peerHost);

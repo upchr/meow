@@ -44,7 +44,7 @@ public final class SpeakerVoice {
 
     private static final Object LOCK = new Object();
     private static boolean configLoaded = false;
-    private static boolean enabled = true;
+    private static volatile boolean enabled = true;
     private static Thread worker = null;
     private static volatile boolean running = false;
 
@@ -345,34 +345,38 @@ public final class SpeakerVoice {
                 loadConfig();
                 if (!enabled) {
                     sleep = 1000L;
-                    continue;
+                } else {
+                    JSONObject auth = SpeakerXiaomi.loadAuth();
+                    if (auth == null) {
+                        // 未登录米家：低频重试即可，不能 continue 跳过下面的 sleep，
+                        // 否则这里会 100% 空转吃满一个核（issue #36）。
+                        sleep = 3000L;
+                    } else {
+                        JSONArray devs = null;
+                        try {
+                            devs = SpeakerXiaomi.devices(false);
+                        } catch (Exception e) {
+                            lastError = "获取小爱设备失败：" + e.getMessage();
+                            sleep = 5000L;
+                        }
+                        if (devs != null) {
+                            deviceCount = devs.length();
+                            for (int i = 0; i < devs.length() && i < 6; i++) {
+                                JSONObject d = devs.optJSONObject(i);
+                                if (d == null) continue;
+                                String id = d.optString("deviceId", d.optString("id", ""));
+                                if (id.isEmpty()) continue;
+                                pollDevice(d, id);
+                            }
+                            lastPollAt = System.currentTimeMillis();
+                        }
+                    }
                 }
-                JSONObject auth = SpeakerXiaomi.loadAuth();
-                if (auth == null) {
-                    sleep = 3000L;
-                    continue;
-                }
-                JSONArray devs;
-                try {
-                    devs = SpeakerXiaomi.devices(false);
-                } catch (Exception e) {
-                    lastError = "获取小爱设备失败：" + e.getMessage();
-                    sleep = 5000L;
-                    continue;
-                }
-                deviceCount = devs.length();
-                for (int i = 0; i < devs.length() && i < 6; i++) {
-                    JSONObject d = devs.optJSONObject(i);
-                    if (d == null) continue;
-                    String id = d.optString("deviceId", d.optString("id", ""));
-                    if (id.isEmpty()) continue;
-                    pollDevice(d, id);
-                }
-                lastPollAt = System.currentTimeMillis();
             } catch (Throwable t) {
                 lastError = t.getMessage() == null ? "语音监听异常" : t.getMessage();
                 sleep = 5000L;
             }
+            if (!running) break;
             try {
                 Thread.sleep(sleep);
             } catch (InterruptedException e) {

@@ -275,6 +275,13 @@ public final class KtvRoomService {
             if (room == null) return MusicLibrary.err("room_not_found", "房间不存在或已关闭");
             JSONObject who = auth(room, token);
             if (who == null) return MusicLibrary.err("unauthorized", "房间令牌无效，请重新扫码");
+            // TV 每 800ms 轮询一次房间；活跃房间用 GET 也续期，避免长时间只播放不点歌时过期。
+            long tnow = now();
+            long expires = room.optLong("expiresAt", 0);
+            if (expires < tnow + ROOM_TTL_MS - 60000L) {
+                room.put("expiresAt", tnow + ROOM_TTL_MS);
+                saveRooms();
+            }
             boolean player = "player".equals(who.optString("role", ""));
             JSONObject out = MusicLibrary.ok("room", snapshot(room, player));
             out.put("role", who.optString("role", "controller"));
