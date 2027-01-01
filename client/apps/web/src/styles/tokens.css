@@ -1269,6 +1269,18 @@ html[data-tv='1'] .app-header svg {
   width: 1.375rem;
   height: 1.375rem;
 }
+/* 900–1023 横屏 TV / 投影仪（960×540 一类）：顶栏右侧搜索/设置是绝对定位浮层，
+   全量导航文字在 956 宽时会从 AI 项下面压进搜索框（实测右边界 790 压到 718 起
+   的搜索框）。这里只收紧间距与导航左右内边距，保留全部文字和入口。 */
+@media (orientation: landscape) and (min-width: 900px) and (max-width: 1023px) {
+  html[data-tv='1'] .app-header {
+    gap: 0.5rem;
+  }
+  html[data-tv='1'] .app-header .px-2\.5 {
+    padding-right: 0.35rem;
+    padding-left: 0.35rem;
+  }
+}
 
 /*
  * ── 电视上的合成/滚动优化（"WebView 尽量接近原生"）───────────────
@@ -3180,9 +3192,11 @@ html[data-tv='1'] .ambient-poster {
 /*
  * TV 详情页内嵌播放（原型 feat/tv-detail-inline-m0cw）。
  * 竖屏：顶部全宽 16:9 预览，并吸顶跟随（滚动详情时播放器不滚走）；
- * 横屏（与 lg 两栏同断点）：左上角 420px 小窗 + 下方紧凑信息；
+ * 横屏（≥900，与详情 stage 玻璃底同断点）：左上角 420px 小窗 + 下方紧凑信息；
  * 右栏（播放源/选集）跨两行贴顶，并把选集列表高度收一点，整张详情卡
  * 尽量在 640 高的电视 CSS 视口内完整显示，不再出现"半拉详情卡"。
+ * 900–1023 横屏手机/小平板也走同一网格，避免 956×440 一类视口回退成
+ * 整宽 16:9 大图把详情挤到一屏外。
  * ★ 都用 Chrome 66 可识别的属性（sticky/grid/line-clamp），不用 aspect-ratio。
  */
 .detail-inline-player {
@@ -3196,7 +3210,7 @@ html[data-tv='1'] .ambient-poster {
     z-index: 15;
   }
 }
-@media (min-width: 1024px) and (orientation: landscape) {
+@media (min-width: 900px) and (orientation: landscape) {
   .detail-cols.detail-cols--inline {
     display: grid;
     grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
