@@ -203,4 +203,48 @@ describe('HLS 慢网首片：看门狗不抢跑、不死等', () => {
     expect(emittedFailure(w)).toBeNull()
     w.unmount()
   }, 20_000)
+
+  it('非致命且无 HTTP 码的 HLS 抖动不覆盖 PLAY_HLS_NO_FRAGMENT，只进技术详情', async () => {
+    const { w, h } = await mountHls()
+    h.emit('ERROR', { details: 'fragLoadTimeOut', fatal: false, type: 'NETWORK_ERROR' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    const payload = emittedFailure(w)
+    expect(payload?.failure?.code).toBe('PLAY_HLS_NO_FRAGMENT')
+    expect(String(payload?.failure?.userMessage)).toContain('没有加载出可播分片')
+    expect(String(payload?.failure?.detail)).toContain('no fragment loaded within 30s stall watchdog')
+    expect(String(payload?.failure?.detail)).toContain('fragLoadTimeOut')
+    w.unmount()
+  }, 20_000)
+
+  it('最近一次非致命 403 证据保留在 httpStatus/detail，但主错误码仍是 PLAY_HLS_NO_FRAGMENT', async () => {
+    const { w, h } = await mountHls()
+    h.emit('ERROR', {
+      details: 'manifestLoadError',
+      fatal: false,
+      type: 'NETWORK_ERROR',
+      response: { code: 403 },
+    })
+    await vi.advanceTimersByTimeAsync(30_000)
+    const payload = emittedFailure(w)
+    expect(payload?.failure?.code).toBe('PLAY_HLS_NO_FRAGMENT')
+    expect(payload?.failure?.httpStatus).toBe(403)
+    expect(String(payload?.failure?.detail)).toContain('manifestLoadError (403)')
+    w.unmount()
+  }, 20_000)
+
+  it('首帧宽限超时同样固定 PLAY_STARTUP_TIMEOUT，最近非致命错误只进技术详情', async () => {
+    const { w, h } = await mountHls()
+    await vi.advanceTimersByTimeAsync(5_000)
+    h.emit('MANIFEST_PARSED', { levels: h.levels, audioTracks: [] })
+    h.emit('ERROR', { details: 'levelLoadTimeOut', fatal: false, type: 'NETWORK_ERROR' })
+    h.emit('FRAG_LOADED', {
+      frag: { sn: 1, duration: 6, stats: { loaded: 1000, loading: { start: 0, end: 500 } } },
+    })
+    await vi.advanceTimersByTimeAsync(21_000)
+    const payload = emittedFailure(w)
+    expect(payload?.failure?.code).toBe('PLAY_STARTUP_TIMEOUT')
+    expect(String(payload?.failure?.detail)).toContain('startup watchdog timeout')
+    expect(String(payload?.failure?.detail)).toContain('levelLoadTimeOut')
+    w.unmount()
+  }, 20_000)
 })

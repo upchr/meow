@@ -12,6 +12,7 @@ import android.provider.MediaStore;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
@@ -665,22 +666,57 @@ public final class AppUpdater {
     }
 
     /**
-     * 取可导出的 apk：优先本次下载的 {@code lastPath}；应用重启后 lastPath 丢失，
-     * 但 cache/updates 里的包还在，按修改时间取最新的一个，避免用户再下一遍。
+     * 导出时按运行时类型过滤文件名，避免重启后缓存里同时有 Node/Python/应用更新包时导错。
+     * 文件名约定来自 TvBridge：meow-node-<abi>.apk / meow-python-<abi>.apk。
      */
-    private static File resolveExportableApk(Activity a) {
-        if (lastPath != null && !lastPath.isEmpty()) return new File(lastPath);
+    private static String exportFilePrefix(String kind) {
+        if (kind == null) return "";
+        String k = kind.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("node".equals(k)) return "meow-node-";
+        if ("python".equals(k) || "py".equals(k)) return "meow-python-";
+        return "";
+    }
+
+    private static boolean isExportableApk(File f, String prefix) {
+        if (f == null || !f.isFile() || f.length() < 1024) return false;
+        String n = f.getName().toLowerCase(java.util.Locale.ROOT);
+        if (!n.endsWith(".apk")) return false;
+        return prefix == null || prefix.isEmpty() || n.startsWith(prefix);
+    }
+
+    /**
+     * 取可导出的 apk：优先本次下载的 {@code lastPath}（且文件名匹配请求的运行时类型）；
+     * 应用重启后 lastPath 丢失，再从 cache/updates 里按修改时间取同类型最新一个，
+     * 避免 Node/Python/应用更新包混在一起时导错包。
+     */
+    private static File resolveExportableApk(Activity a, String kind) {
+        String prefix = exportFilePrefix(kind);
+        if (lastPath != null && !lastPath.isEmpty()) {
+            File current = new File(lastPath);
+            if (isExportableApk(current, prefix)) return current;
+        }
         File dir = new File(a.getCacheDir(), "updates");
         File[] files = dir.listFiles();
         if (files == null) return null;
         File best = null;
         for (File f : files) {
-            if (!f.isFile()) continue;
-            String n = f.getName().toLowerCase(java.util.Locale.ROOT);
-            if (!n.endsWith(".apk") || f.length() < 1024) continue;
+            if (!isExportableApk(f, prefix)) continue;
             if (best == null || f.lastModified() > best.lastModified()) best = f;
         }
         return best;
+    }
+
+    private static void copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+    }
+
+    private static void copyToFile(File src, File dst) throws IOException {
+        try (InputStream in = new FileInputStream(src);
+             OutputStream out = new FileOutputStream(dst)) {
+            copyStream(in, out);
+        }
     }
 
     /**
@@ -691,10 +727,11 @@ public final class AppUpdater {
      * 只给一个缓存路径用户拿不到包。导出到公共下载目录后，系统文件管理器、
      * U 盘拷贝、第三方安装器都能直接用。
      *
+     * @param kind "node" 或 "python"，只导出对应运行时的 APK；空/未知则不按类型过滤
      * @return "ok|下载/文件名" 表示成功；其他字符串是错误原因
      */
-    public static String exportApk(Activity a) {
-        File apk = resolveExportableApk(a);
+    public static String exportApk(Activity a, String kind) {
+        File apk = resolveExportableApk(a, kind);
         if (apk == null) return "还没有下载好的安装包";
         try {
             String cacheRoot = a.getCacheDir().getCanonicalPath();
@@ -718,10 +755,8 @@ public final class AppUpdater {
                 if (uri == null) return "导出失败：无法在下载目录创建文件";
                 try (InputStream in = new FileInputStream(apk);
                      OutputStream out = a.getContentResolver().openOutputStream(uri)) {
-                    if (out == null) throw new java.io.IOException("无法打开下载文件");
-                    byte[] buf = new byte[64 * 1024];
-                    int n;
-                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    if (out == null) throw new IOException("无法打开下载文件");
+                    copyStream(in, out);
                 } catch (Throwable t) {
                     try {
                         a.getContentResolver().delete(uri, null, null);
@@ -745,18 +780,33 @@ public final class AppUpdater {
                 log(a, "info", "已导出安装包到下载目录：" + shown);
                 return "ok|" + Environment.DIRECTORY_DOWNLOADS + "/" + shown;
             }
+            /*
+             * Android 8/9 没有 MediaStore.Downloads；公共 Downloads 又通常需要
+             * WRITE_EXTERNAL_STORAGE（manifest 没申请）。先尝试公共目录（部分 ROM
+             * 仍可写），失败就退到应用专属外部下载目录（无需权限，文件管理器/U 盘
+             * 通常可访问），避免旧电视上导出按钮直接报 EACCES。
+             */
             File dir = Environment.getExternalStoragePublicDirectory(
                     Environment.DIRECTORY_DOWNLOADS);
-            if (!dir.exists() && !dir.mkdirs()) return "导出失败：无法创建下载目录";
             File dst = new File(dir, name);
-            try (InputStream in = new FileInputStream(apk);
-                 OutputStream out = new FileOutputStream(dst)) {
-                byte[] buf = new byte[64 * 1024];
-                int n;
-                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            try {
+                if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法创建下载目录");
+                copyToFile(apk, dst);
+                log(a, "info", "已导出安装包到下载目录：" + dst.getAbsolutePath());
+                return "ok|" + dst.getAbsolutePath();
+            } catch (Throwable publicErr) {
+                try {
+                    if (dst.exists()) dst.delete();
+                } catch (Throwable ignored) {
+                }
+                File appDir = a.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (appDir == null) throw publicErr;
+                if (!appDir.exists() && !appDir.mkdirs()) throw publicErr;
+                File fallback = new File(appDir, name);
+                copyToFile(apk, fallback);
+                log(a, "info", "已导出安装包到应用下载目录：" + fallback.getAbsolutePath());
+                return "ok|" + fallback.getAbsolutePath();
             }
-            log(a, "info", "已导出安装包到下载目录：" + dst.getAbsolutePath());
-            return "ok|" + dst.getAbsolutePath();
         } catch (Throwable t) {
             log(a, "error", "导出安装包失败：" + t.getClass().getSimpleName()
                     + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）"));

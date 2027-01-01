@@ -37,6 +37,10 @@ describe('原生：系统安装器与导出兜底', () => {
     expect(body).toContain('FLAG_GRANT_READ_URI_PERMISSION')
     // 两个 action 都失败才返回没有安装器
     expect(body).toContain('installed == null')
+    // 正常设备必须优先走原来的 ACTION_VIEW，第二个 action 只作兜底
+    expect(body.indexOf('Intent.ACTION_VIEW')).toBeLessThan(body.indexOf('Intent.ACTION_INSTALL_PACKAGE'))
+    expect(body).toContain('if (ri != null)')
+    expect(body).toContain('return "ok"')
   })
 
   it('manifest 的 <queries> 声明了 INSTALL_PACKAGE，否则 Android 11+ 的 resolveActivity 永远 null', () => {
@@ -44,8 +48,8 @@ describe('原生：系统安装器与导出兜底', () => {
     expect(manifest).toContain('application/vnd.android.package-archive')
   })
 
-  it('exportApk 只导缓存目录内文件；Android 10+ 写 MediaStore.Downloads，返回 ok|下载/文件名', () => {
-    const at = updater.indexOf('public static String exportApk(Activity a)')
+  it('exportApk 只导缓存目录内文件；Android 10+ 写 MediaStore.Downloads，返回 ok|路径', () => {
+    const at = updater.indexOf('public static String exportApk(Activity a, String kind)')
     expect(at).toBeGreaterThan(-1)
     const body = updater.slice(at)
     expect(body).toContain('getCanonicalPath()')
@@ -54,25 +58,31 @@ describe('原生：系统安装器与导出兜底', () => {
     expect(body).toContain('Environment.DIRECTORY_DOWNLOADS')
     expect(body).toContain('"ok|"')
     expect(body).toContain('还没有下载好的安装包')
-    expect(body).toContain('resolveExportableApk')
+    expect(body).toContain('resolveExportableApk(a, kind)')
     expect(body).toContain('delete(uri, null, null)')
+    // 旧系统公共下载目录不可写时的兜底
+    expect(body).toContain('getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)')
   })
 
-  it('应用重启 lastPath 丢失后仍能从 cache/updates 找最新 apk 导出', () => {
-    const at = updater.indexOf('private static File resolveExportableApk')
+  it('导出按 Node/Python 文件名过滤，lastPath 不匹配时回退扫描最新同类型 apk', () => {
+    const at = updater.indexOf('private static String exportFilePrefix')
     expect(at).toBeGreaterThan(-1)
     const body = updater.slice(at, updater.indexOf('public static String exportApk', at))
+    expect(body).toContain('"meow-node-"')
+    expect(body).toContain('"meow-python-"')
+    expect(body).toContain('n.startsWith(prefix)')
     expect(body).toContain('new File(a.getCacheDir(), "updates")')
     expect(body).toContain('lastModified()')
-    expect(body).toContain('.apk')
+    // lastPath 存在但类型不匹配/文件已不在，不能直接导出，必须走缓存扫描
+    expect(body).toContain('isExportableApk(current, prefix)')
   })
 
-  it('TvBridge 暴露 @JavascriptInterface appUpdateExport()', () => {
-    const at = bridge.indexOf('appUpdateExport()')
+  it('TvBridge 暴露 @JavascriptInterface appUpdateExport(String kind)', () => {
+    const at = bridge.indexOf('appUpdateExport(String kind)')
     expect(at).toBeGreaterThan(-1)
     const before = bridge.slice(Math.max(0, at - 160), at)
     expect(before).toContain('@JavascriptInterface')
-    expect(bridge.slice(at, at + 200)).toContain('AppUpdater.exportApk(activity)')
+    expect(bridge.slice(at, at + 200)).toContain('AppUpdater.exportApk(activity, kind)')
   })
 })
 
@@ -94,21 +104,24 @@ describe('前端：失败原因透出 + 导出按钮', () => {
     expect(pyBody).toContain('导出安装包')
   })
 
-  it('导出方法调用原生 appUpdateExport，并把 ok| 路径转成可读提示', () => {
-    expect(settings).toContain('function exportDownloadedApkText()')
-    expect(settings).toContain("b.appUpdateExport()")
+  it('导出方法调用原生 appUpdateExport(kind)，并把 ok| 路径转成可读提示', () => {
+    expect(settings).toContain('function exportDownloadedApkText(kind:')
+    expect(settings).toContain("b.appUpdateExport(kind)")
     expect(settings).toContain("raw.startsWith('ok|')")
     expect(settings).toContain('function modExportApk()')
     expect(settings).toContain('function pyModExportApk()')
+    expect(settings).toContain("exportDownloadedApkText('node')")
+    expect(settings).toContain("exportDownloadedApkText('python')")
     // Node / Python 两处模板都有按钮
     expect(settings.match(/>\s*导出安装包\s*</g)?.length || 0).toBeGreaterThanOrEqual(2)
   })
 })
 
 describe('文档', () => {
-  it('运行时模块文档说明双 action 兜底与「导出安装包」到下载目录', () => {
+  it('运行时模块文档说明双 action 兜底与按类型「导出安装包」', () => {
     expect(docs).toContain('ACTION_INSTALL_PACKAGE')
     expect(docs).toContain('导出安装包')
-    expect(docs).toContain('下载')
+    expect(docs).toContain('Android 8/9')
+    expect(docs).toContain('按 Node/Python 文件名过滤')
   })
 })

@@ -6016,16 +6016,18 @@ const modBusy = ref(false)
  *
  * <p>为什么需要：部分电视/盒子把系统安装器藏了（或用户想用 U 盘装），
  * 缓存目录普通文件管理器看不到；导出后可直接在「下载」里找到。
+ * 必须带运行时类型：重启后缓存里可能同时有 Node/Python/应用更新包，
+ * 不按类型过滤会导错包。
  */
-function exportDownloadedApkText(): string {
+function exportDownloadedApkText(kind: 'node' | 'python'): string {
   const b = bridge() as any
   if (!b || typeof b.appUpdateExport !== 'function') {
     return '当前版本不支持导出安装包，请用「手动下载 APK」'
   }
   try {
-    const raw = String(b.appUpdateExport() ?? '')
+    const raw = String(b.appUpdateExport(kind) ?? '')
     if (raw.startsWith('ok|')) {
-      return `安装包已导出到「${raw.slice(3)}」（系统「下载」目录），可用文件管理器/U盘手动安装`
+      return `安装包已导出到「${raw.slice(3)}」，可用文件管理器/U盘手动安装`
     }
     return raw || '导出安装包失败'
   } catch (e) {
@@ -6033,7 +6035,7 @@ function exportDownloadedApkText(): string {
   }
 }
 function modExportApk() {
-  const msg = exportDownloadedApkText()
+  const msg = exportDownloadedApkText('node')
   modMsg.value = msg
   logEvent(msg.includes('已导出') ? 'info' : 'error', 'installer', `Node 运行时导出安装包：${msg}`)
 }
@@ -6048,7 +6050,7 @@ const pyModMsg = ref('')
 const pyManualUrl = computed(() => pythonLatest.value?.url || '')
 const pyModBusy = ref(false)
 function pyModExportApk() {
-  const msg = exportDownloadedApkText()
+  const msg = exportDownloadedApkText('python')
   pyModMsg.value = msg
   logEvent(msg.includes('已导出') ? 'info' : 'error', 'installer', `Python 运行时导出安装包：${msg}`)
 }

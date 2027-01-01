@@ -3519,39 +3519,33 @@ function clearProgressWatchdog() {
 }
 
 /**
+ * 看门狗超时时，把最近一次 HLS 错误只放进技术详情/诊断证据，不覆盖稳定主错误码。
+ *
+ * <p>原因：hls.js 的非致命重试错误（fragLoadTimeOut / bufferStalledError 等）
+ * 会不断刷新 lastFailure/lastHlsParsed；若拿它当代餐，看门狗超时反而报成上一次
+ * 抖动，用户和诊断都看不出真正是"没分片/起播超时"（#14 文案误导）。
+ */
+function timeoutDetail(base: string): string {
+  const raw = lastHlsError.value.trim()
+  return raw ? `${base}; last HLS error: ${raw}` : base
+}
+
+function lastHlsHttpStatus(): number | undefined {
+  const code = lastHlsParsed.value?.httpCode || 0
+  return code > 0 ? code : undefined
+}
+
+/**
  * 起播超时：连可播画面都没拿到。
  *
- * 超时不是唯一形态：把播放器记录到的首个错误带出来，用户才知道是
- * 源站拒绝（403/418）、跨域、还是真的慢。只说"超时"会让人以为网络问题。
+ * <p>主错误码/主文案固定为 PLAY_STARTUP_TIMEOUT；最近一次 HLS 错误
+ * （例如源站 403/500）只进 detail 和 httpStatus，供技术详情/诊断使用。
  */
 function onStartupTimeout() {
   startupTimer = null
   const v = video.value
   if (!v) return
   if (v.readyState >= 2 || v.currentTime > 0) return
-  /*
-   * T2（2026-12-05）：主文案 = parseHlsError 的映射结果（真实 HTTP 码说话），
-   * 删掉按看门狗位置猜的括号。妈祖案例：manifestLoadError(403) 旧文案
-   * "该地址可能已失效"是猜的，新文案"已被源站拒绝（403）"是它自己说的。
-   */
-  const parsed = lastFailure.value || lastHlsParsed.value
-  if (parsed) {
-    const f = 'userMessage' in parsed
-      ? parsed as PlayFailure
-      : createPlayFailure({
-          code: 'PLAY_HLS_ERROR',
-          kind: parsed.kind,
-          stage: parsed.stage,
-          source: parsed.source,
-          httpStatus: parsed.httpCode || undefined,
-          retryable: parsed.retryable,
-          userMessage: parsed.human,
-          detail: parsed.detail,
-        })
-    failPlay(f.userMessage, f.kind, f)
-    return
-  }
-  // 没有播放器错误：基本就是慢或断
   failPlay('起播超时：清单/首帧一直没就绪\n可能是源站太慢、地址已失效，或需要换线路',
     'timeout',
     createPlayFailure({
@@ -3559,9 +3553,10 @@ function onStartupTimeout() {
       kind: 'timeout',
       stage: 'hls_manifest',
       source: 'origin',
+      httpStatus: lastHlsHttpStatus(),
       retryable: true,
       userMessage: '起播超时：清单/首帧一直没就绪',
-      detail: 'startup watchdog timeout',
+      detail: timeoutDetail('startup watchdog timeout'),
     }))
 }
 
@@ -3571,48 +3566,33 @@ function onStallTimeout() {
   const v = video.value
   if (!v) return
   if (v.currentTime > 0 || v.readyState >= 3) return
-  const parsed = lastFailure.value || lastHlsParsed.value
-  const parsedFailure = parsed
-    ? ('userMessage' in parsed
-      ? parsed as PlayFailure
-      : createPlayFailure({
-          code: 'PLAY_HLS_ERROR',
-          kind: parsed.kind,
-          stage: parsed.stage,
-          source: parsed.source,
-          httpStatus: parsed.httpCode || undefined,
-          retryable: parsed.retryable,
-          userMessage: parsed.human,
-          detail: parsed.detail,
-        }))
-    : null
-
   const stallSec = Math.round(stallBudgetMs(!!hls.value) / 1000)
   // HLS 路径：readyState 恒 0，只能看分片计数
   if (hls.value) {
     if (fragLoadedCount > 0) return
-    const f = parsedFailure || createPlayFailure({
+    const f = createPlayFailure({
       code: 'PLAY_HLS_NO_FRAGMENT',
       kind: 'stall',
       stage: 'hls_fragment',
       source: 'origin',
+      httpStatus: lastHlsHttpStatus(),
       retryable: true,
       userMessage: `这条线路 ${stallSec} 秒内没有加载出可播分片，换一条试试`,
-      detail: `no fragment loaded within ${stallSec}s stall watchdog`,
+      detail: timeoutDetail(`no fragment loaded within ${stallSec}s stall watchdog`),
     })
     failPlay(f.userMessage, f.kind, f)
     return
   }
   // 原生路径：拿到 metadata 才算"假死"；连 metadata 都没有的交给起播那条
   if (v.readyState < 1) return
-  const f = parsedFailure || createPlayFailure({
+  const f = createPlayFailure({
     code: 'PLAY_NATIVE_NO_FRAME',
     kind: 'stall',
     stage: 'native',
     source: 'native',
     retryable: true,
     userMessage: `这条线路拿到信息但一直没画面（${stallSec} 秒无进展），换一条试试`,
-    detail: 'metadata ready but no frame within stall watchdog',
+    detail: timeoutDetail('metadata ready but no frame within stall watchdog'),
   })
   failPlay(f.userMessage, f.kind, f)
 }
