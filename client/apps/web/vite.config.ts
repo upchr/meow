@@ -97,5 +97,11 @@ export default defineConfig({
     // 实测 es2019 不够：可选 catch 绑定（`catch{}`，ES2019）在 es2019 目标下
     // 原样保留，仍会毒死 Chrome 73 之前的内核；只有 es2017 才会降级成 `catch(e)`。
     target: 'es2017',
+    // CSS 也要按老内核降级：esbuild 在 target=es2017 下会把
+    // `top/left/right/bottom:0` 合并成简写 `inset:0`（Chrome 87+ 才有），
+    // 投影仪极米 Android 9 / WebView 66 整条规则丢弃 → KTV 主舞台等
+    // position:absolute 容器塌成 0×0，舞台只剩顶栏。
+    // 对齐实测最低内核 Chrome 66，保留四边展开等老语法。
+    cssTarget: 'chrome66',
   },
 })

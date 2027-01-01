@@ -928,7 +928,8 @@ void disposed
 }
 @media (min-width: 640px) {
   .ktv-remote-panel {
-    height: min(46rem, 94vh);
+    height: 46rem;
+    max-height: 94vh;
     border-radius: 1.5rem;
     border: 1px solid rgba(255, 255, 255, 0.12);
     box-shadow: 0 30px 90px -30px #000;
@@ -1074,7 +1075,7 @@ void disposed
   background: rgba(3, 6, 12, 0.82); padding: 1rem;
 }
 .krr-qr-scan-box {
-  width: min(100%, 22rem); box-sizing: border-box; padding: 1rem; border-radius: 1.1rem;
+  width: 100%; max-width: 22rem; box-sizing: border-box; padding: 1rem; border-radius: 1.1rem;
   border: 1px solid rgba(255, 255, 255, 0.14); background: #0b1220; display: flex; flex-direction: column; align-items: center; gap: 0.65rem;
 }
 .krr-qr-scan-title { font-size: 0.9rem; font-weight: 750; color: #fff; }

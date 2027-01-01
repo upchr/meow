@@ -7390,7 +7390,8 @@ html[data-tv='1'] .music-account-current .music-btn {
   color: var(--color-ink-dim);
 }
 .music-source-modal {
-  width: min(44rem, 94vw);
+  width: 44rem;
+  max-width: 94vw;
   max-height: 88vh;
   overflow-y: auto;
 }
@@ -7493,7 +7494,8 @@ html[data-tv='1'] .music-account-current .music-btn {
   padding: 1rem;
 }
 .lyric-full-panel {
-  width: min(52rem, 94vw);
+  width: 52rem;
+  max-width: 94vw;
   max-height: 88vh;
   display: flex;
   flex-direction: column;

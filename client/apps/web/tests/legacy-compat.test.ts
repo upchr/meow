@@ -606,3 +606,52 @@ describe('legacy 层：海报角标（Chrome 66）', () => {
     )
   })
 })
+
+
+/**
+ * 2027-01-01 投影仪（极米 XGIMI TV / Android 9 / WebView 66）音乐模块复验：
+ *   1) Vite/esbuild 在默认 target 下把四边定位压成 `inset:0`（Chrome 87+），
+ *      Chrome 66 整条丢弃 → `.ktv-main-stage` 塌成 0×0、KTV 舞台空白。
+ *      构建需指定 cssTarget: 'chrome66'，产出 top/right/bottom/left 长写。
+ *   2) 音乐模块大量 SFC scoped flex gap 在 Chrome 66 恒为 0（CSS.supports
+ *      还返回 true），由 scripts/gen-legacy-css.mjs 生成 margin 降级；
+ *      TV 下 html[data-tv="1"] 的 gap 覆盖也必须生成合法合并选择器。
+ *   3) SFC scoped 的 aspect-ratio 封面与 flex 列滚动列表（全屏歌词被压缩
+ *      重叠）在 Chrome 66 需要显式兜底。
+ */
+describe('音乐模块 legacy 层（Chrome 66 投影仪）', () => {
+  const handwritten = readFileSync(
+    join(__dirname, '..', 'src', 'styles', 'legacy-css.css'),
+    'utf8',
+  )
+  const generated = readFileSync(
+    join(__dirname, '..', 'src', 'styles', 'legacy-generated.css'),
+    'utf8',
+  )
+  const musicCssFile = cssFiles().find((f) => f.startsWith('MusicView-'))
+  const musicCss = musicCssFile ? readFileSync(join(DIST, musicCssFile), 'utf8') : ''
+
+  it('MusicView 产物不含 inset 简写，KTV 主舞台退化为四边长写', () => {
+    expect(musicCss, '未找到 MusicView 产物 CSS').not.toBe('')
+    expect(musicCss).not.toMatch(/(?:^|[;{,])inset\s*:/)
+    expect(musicCss).toMatch(
+      /\.ktv-main-stage\[data-v-[0-9a-f]+\]\{[^}]*position:absolute[^}]*top:0[^}]*left:0[^}]*right:0[^}]*bottom:0/,
+    )
+  })
+
+  it('SFC scoped flex gap 生成 margin 降级（含 KTV 标题行与全屏歌词）', () => {
+    expect(generated).toContain("html[data-legacy-css='1'] .ktv-setup-title-row")
+    expect(generated).toContain("html[data-legacy-css='1'] .lyric-full-lines > * + *")
+    expect(generated).toContain("html[data-legacy-css='1'] .music-tabs")
+    // TV 前缀覆盖不能拼成 html ... html 非法嵌套，且需带 data-legacy-css 命中
+    expect(generated).toContain('html[data-tv="1"][data-legacy-css=\'1\'] .music-section')
+    expect(generated).not.toContain("data-legacy-css='1'] html")
+  })
+
+  it('全屏歌词等 flex 滚动列表子项不被 Chrome 66 压缩；聚合封面有宽高兜底', () => {
+    expect(handwritten).toContain("html[data-legacy-css='1'] .lyric-full-lines > *")
+    expect(handwritten).toContain('flex-shrink: 0;')
+    expect(handwritten).toContain("html[data-legacy-css='1'] .music-group-cover")
+    expect(handwritten).toContain('padding-top: 100%;')
+  })
+})

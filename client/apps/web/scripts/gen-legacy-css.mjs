@@ -92,6 +92,118 @@ function parseCss(src) {
 
 const rules = parseCss(css)
 
+/*
+ * ── 手写 SFC（<style scoped>）里的 flex gap ─────────────────────────────
+ *
+ * 生成器原先只处理单 class 的 utility（CLASS_RE）；音乐/KTV 页面的
+ * `gap:` 全写在 SFC scoped 样式里，产物选择器带 `[data-v-xxx]`/复合选择器，
+ * 一条也进不来 → 投影仪 Chrome 66 上所有自定义容器 gap 恒为 0
+ * （KTV 引导标题和说明粘连、列表/弹层子项贴在一起）。
+ *
+ * 这里把"自带 display:flex 且有 gap"的 scoped 规则统一解析成后代 margin，
+ * 去掉 scoped 属性（只保留类名，避免把构建 hash 写死进源文件）；限定
+ * 音乐模块类前缀，不波及全站其他 SFC。
+ */
+const MUSIC_PREFIX_RE = /(?:^|[\s>+~])\.(?:music-|ktv-|krr-|now-|speaker-|lyric-|mm-)/
+function splitSelectorList(sel) {
+  const out = []
+  let depth = 0
+  let cur = ''
+  for (const ch of sel) {
+    if (ch === '(') depth++
+    else if (ch === ')') depth = Math.max(0, depth - 1)
+    if (ch === ',' && depth === 0) { out.push(cur); cur = '' } else cur += ch
+  }
+  if (cur) out.push(cur)
+  return out
+}
+function normalizeScopedSelector(part) {
+  let s = part.trim().replace(/\[data-v-[0-9a-f]+\]/g, '')
+  s = s.replace(/\s+/g, ' ').trim()
+  return MUSIC_PREFIX_RE.test(s) ? s : null
+}
+function readFlexProps(body) {
+  const p = {}
+  if (/(?:^|;)\s*display\s*:\s*(?:inline-)?flex\b/.test(body)) p.flex = true
+  const dm = /(?:^|;)\s*flex-direction\s*:\s*([^;]+)/.exec(body)
+  if (dm) p.dir = /column/.test(dm[1]) ? 'column' : (/reverse/.test(dm[1]) ? 'reverse' : 'row')
+  if (/(?:^|;)\s*flex-wrap\s*:\s*wrap\b/.test(body) || /(?:^|;)\s*flex-flow\s*:[^;]*wrap/.test(body)) p.wrap = true
+  const gm = /(?:^|;)\s*gap\s*:\s*([^;]+)/.exec(body)
+  if (gm) {
+    const parts = gm[1].trim().split(/\s+/)
+    p.rowGap = parts[0]
+    p.colGap = parts[1] || parts[0]
+  }
+  const rg = /(?:^|;)\s*row-gap\s*:\s*([^;]+)/.exec(body)
+  if (rg) p.rowGap = rg[1].trim()
+  const cg = /(?:^|;)\s*column-gap\s*:\s*([^;]+)/.exec(body)
+  if (cg) p.colGap = cg[1].trim()
+  return p
+}
+const baseFlex = new Map()
+for (const r of rules) {
+  for (const raw of splitSelectorList(r.sel)) {
+    const sel = normalizeScopedSelector(raw)
+    if (!sel) continue
+    const fp = readFlexProps(r.body)
+    if (!r.media) {
+      baseFlex.set(sel, { ...(baseFlex.get(sel) || {}), ...fp })
+    } else if (!baseFlex.has(sel)) {
+      // 只在媒体查询里出现的复合选择器（如 .ktv-stage... .ktv-idle-hero）也可能自带 display
+      baseFlex.set(sel, { ...fp })
+    }
+  }
+}
+const musicGapRules = []
+const musicGapSeen = new Set()
+for (const r of rules) {
+  for (const raw of splitSelectorList(r.sel)) {
+    const sel = normalizeScopedSelector(raw)
+    if (!sel) continue
+    const fp = readFlexProps(r.body)
+    if (fp.rowGap === undefined && fp.colGap === undefined) continue
+    let base = baseFlex.get(sel) || {}
+    // html[data-tv="1"] .music-section 这类前缀选择器，display/flex-direction/wrap
+    // 写在基础 .music-section 上；去掉 html[...] 前缀回查基础规则。
+    if (!base.flex) {
+      const stripped = sel.replace(/^html(?:\[[^\]]+\])+\s+/, '')
+      if (stripped !== sel && baseFlex.has(stripped)) base = baseFlex.get(stripped)
+    }
+    // .ktv-stage:not(...) .ktv-topbar 这类复合选择器：尾部类名的基础规则带 display
+    if (!fp.flex && !base.flex) {
+      const tail = /\.([a-z0-9-]+)$/.exec(sel)
+      if (tail && baseFlex.has(`.${tail[1]}`)) base = baseFlex.get(`.${tail[1]}`)
+    }
+    if (!fp.flex && !base.flex) continue
+    const dir = fp.dir || base.dir || 'row'
+    if (dir === 'reverse') continue
+    const wrap = fp.wrap !== undefined ? fp.wrap : !!base.wrap
+    const rowGap = fp.rowGap || base.rowGap
+    const colGap = fp.colGap || base.colGap
+    const inert = /^(normal|inherit|initial|unset)$/
+    if (!rowGap || !colGap || inert.test(rowGap) || inert.test(colGap)) continue
+    const baseDir = base.dir || 'row'
+    const htmlPrefix = /^(html(?:\[[^\]]+\])+)\s+(.+)$/.exec(sel)
+    const legacySel = htmlPrefix
+      ? `${htmlPrefix[1]}[data-legacy-css='1'] ${htmlPrefix[2]}`
+      : `html[data-legacy-css='1'] ${sel}`
+    let decl
+    if (wrap) {
+      decl = `> * { margin-right: ${colGap}; margin-bottom: ${rowGap}; }`
+    } else if (dir === 'column') {
+      const extra = r.media && baseDir !== 'column' ? ' margin-left: 0;' : ''
+      decl = `> * + * { margin-top: ${rowGap};${extra} }`
+    } else {
+      const extra = r.media && baseDir === 'column' ? ' margin-top: 0;' : ''
+      decl = `> * + * { margin-left: ${colGap};${extra} }`
+    }
+    const key = `${r.media || ''}|${legacySel}|${decl}`
+    if (musicGapSeen.has(key)) continue
+    musicGapSeen.add(key)
+    musicGapRules.push({ media: r.media, line: `${legacySel} ${decl}` })
+  }
+}
+
 /**
  * 类名白名单：字母数字下划线横线、点、方括号、**转义冒号**、圆括号百分号。
  *
@@ -271,6 +383,10 @@ for (const it of gaps) {
 }
 
 lines.push('')
+lines.push('/* ── 音乐/KTV 等手写 SFC flex gap → 后代 margin ── */')
+for (const it of musicGapRules) emit(it.line, it.media)
+
+lines.push('')
 lines.push('/* ── gap-x / gap-y（产物是 column-gap / row-gap）──')
 lines.push(' * ★ 只按主轴补：gap-x 只给 flex-row 的 margin-left，gap-y 只给 flex-col 的 margin-top。')
 lines.push(' *   交叉轴（flex-col 的横向 gap）与换行后的行间距用 margin 表达不了，跳过。')
@@ -352,8 +468,8 @@ writeFileSync(outFile, lines.join('\n') + '\n')
 
 const withMedia = [...logical, ...gaps, ...axisGaps, ...aspects, ...spaces, ...rotates].filter((x) => x.media).length
 console.log(
-  '逻辑属性: %d, gap: %d, gap轴: %d, space: %d, aspect: %d, rotate: %d（其中响应式 %d）',
-  logical.length, gaps.length, axisGaps.length, spaces.length, aspects.length, rotates.length, withMedia,
+  '逻辑属性: %d, gap: %d, 手写 flex gap: %d, gap轴: %d, space: %d, aspect: %d, rotate: %d（其中响应式 %d）',
+  logical.length, gaps.length, musicGapRules.length, axisGaps.length, spaces.length, aspects.length, rotates.length, withMedia,
 )
 console.log('已写入 ' + outFile)
 
@@ -379,6 +495,7 @@ if (openN !== closeN) {
 const zeroWarn = []
 if (logical.length === 0) zeroWarn.push('逻辑属性')
 if (axisGaps.length === 0) zeroWarn.push('gap-x/y')
+if (musicGapRules.length === 0) zeroWarn.push('手写 flex gap')
 if (zeroWarn.length) {
   console.error(`★ 这些类别生成了 0 条规则：${zeroWarn.join('、')}（检查注释闭合与 CLASS_RE）`)
   process.exit(1)

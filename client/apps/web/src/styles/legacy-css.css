@@ -441,3 +441,40 @@ html[data-legacy-css='1'] .rounded-full {
     backdrop-filter: none;
   }
 }
+
+/* ── 15. 音乐模块 SFC scoped 样式的低内核兜底 ────────────────────
+ * flex gap 已由 gen-legacy-css.mjs 自动生成；这里补 SFC 里写在
+ * scoped 类上的 aspect-ratio 与 flex 滚动列表收缩问题：
+ *
+ * 1. aspect-ratio（Chromium 66 不支持）：封面方块高度会塌成 0。
+ *    沿用生成器 aspect-square 的 padding-top 占位思路。
+ * 2. Chrome 66 的 flex 列在固定 max-height + overflow-y:auto 时会把
+ *    子项（尤其 button）压扁到低于文字高度：全屏歌词 52 行全部叠在一起
+ *    （实测投影仪），其他滚动列表也可能受影响。给子项 flex-shrink:0。 */
+html[data-legacy-css='1'] .music-group-cover {
+  position: relative;
+  height: 0;
+  padding-top: 100%;
+}
+html[data-legacy-css='1'] .music-group-cover > img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+html[data-legacy-css='1'] .music-group-cover > b {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+html[data-legacy-css='1'] .music-rail-list > *,
+html[data-legacy-css='1'] .speaker-voice-log-list > *,
+html[data-legacy-css='1'] .music-source-lib-list > *,
+html[data-legacy-css='1'] .music-source-dir-list > *,
+html[data-legacy-css='1'] .now-comments > *,
+html[data-legacy-css='1'] .lyric-full-lines > * {
+  flex-shrink: 0;
+}
