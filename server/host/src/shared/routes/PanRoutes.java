@@ -507,9 +507,13 @@ public final class PanRoutes {
             return new JSONObject().put("ok", false)
                     .put("msg", "这不像有效的 Cookie（应形如 BDUSS=xxx; STOKEN=yyy）");
         }
+        String existingRaw = "";
+        JSONObject previous = load().optJSONObject(p.id);
+        if (previous == null) previous = load().optJSONObject(site);
+        if (previous != null) existingRaw = previous.optString("cookie", "");
         String normalized;
         try {
-            normalized = normalizeCredential(p, cookie);
+            normalized = normalizeCredential(p, cookie, existingRaw);
         } catch (IllegalArgumentException e) {
             return new JSONObject().put("ok", false).put("msg", e.getMessage());
         }
@@ -948,9 +952,9 @@ public final class PanRoutes {
      * 所以：能认出来的裸 token 就补成 jar 的形状；认不出来的整段 JSON 原样落盘
      * （用户从 Android/TV 端导出的文件就是对的形状）。
      */
-    private static String normalizeCredential(Pan p, String raw) {
+    private static String normalizeCredential(Pan p, String raw, String existingRaw) {
         try {
-            return normalizeInner(p, raw);
+            return normalizeInner(p, raw, existingRaw);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
@@ -959,13 +963,37 @@ public final class PanRoutes {
         }
     }
 
-    private static String normalizeInner(Pan p, String raw) throws Exception {
+    private static String normalizeInner(Pan p, String raw, String existingRaw) throws Exception {
         String v = raw.trim();
         boolean json = v.startsWith("{");
         if ("xunlei".equals(p.id) || "guangya".equals(p.id)) {
+            /*
+             * 更新同一网盘的 Token 时沿用已保存的设备号 / refresh_token：
+             * 迅雷会把网页登录 Token 绑定到首次使用的设备号，每次重新粘贴都随机生成新
+             * deviceid 会被判定认证失败(401)，同时也会丢掉可自动续期的 refresh_token。
+             * 只有用户明确提供新 deviceid 或本地尚无记录时才生成新的。
+             */
+            String prevDev = "";
+            String prevRt = "";
+            JSONObject eo = null;
+            JSONObject etr = null;
+            if (existingRaw != null && existingRaw.trim().startsWith("{")) {
+                eo = new JSONObject(existingRaw.trim());
+                prevDev = firstNonEmpty(eo, "deviceid", "deviceId");
+                etr = eo.optJSONObject("token_resp");
+                if (prevDev.isEmpty() && etr != null) prevDev = etr.optString("deviceid", "");
+                if (etr != null) prevRt = firstNonEmpty(etr, "refresh_token", "refreshToken");
+                if (prevRt.isEmpty()) prevRt = firstNonEmpty(eo, "refresh_token", "refreshToken");
+            }
             if (json) {
                 JSONObject o = new JSONObject(v);
-                if (o.has("token_resp")) return v;
+                if (o.has("token_resp")) {
+                    if (firstNonEmpty(o, "deviceid", "deviceId").isEmpty()) {
+                        o.put("deviceid", prevDev.isEmpty() ? randomDeviceId() : prevDev);
+                        return o.toString();
+                    }
+                    return v;
+                }
                 String at = firstNonEmpty(o, "access_token", "accessToken", "token");
                 String rt = firstNonEmpty(o, "refresh_token", "refreshToken");
                 if (at.isEmpty() && rt.isEmpty()) {
@@ -975,26 +1003,27 @@ public final class PanRoutes {
                 JSONObject tr = new JSONObject();
                 if (!at.isEmpty()) tr.put("access_token", cleanRawToken(at));
                 if (!rt.isEmpty()) tr.put("refresh_token", rt);
+                else if (!prevRt.isEmpty()) tr.put("refresh_token", prevRt);
                 String tt = firstNonEmpty(o, "token_type", "tokenType");
                 if (!tt.isEmpty()) tr.put("token_type", tt);
                 // 直接从 OpenList 导出的 token JSON：保留 deviceid / captchaToken / client_id，
                 // 否则迅雷文件接口会因缺少 X-Captcha-Token 返回 captcha_invalid。
                 JSONObject out = new JSONObject().put("token_resp", tr);
                 String dev = firstNonEmpty(o, "deviceid", "deviceId");
-                out.put("deviceid", dev.isEmpty() ? randomDeviceId() : dev);
-                for (String k : new String[]{"captchaToken", "captcha_token", "CaptchaToken",
-                        "client_id", "clientId", "clientID", "space", "tokenType"}) {
-                    if (o.has(k) && !o.optString(k, "").isEmpty()) out.put(k, o.opt(k));
-                }
+                out.put("deviceid", dev.isEmpty() ? (prevDev.isEmpty() ? randomDeviceId() : prevDev) : dev);
+                copyXunleiExtras(o, eo, out);
                 return out.toString();
             }
             // 裸 token：当成 access_token 包一层（jar 就是这么读的）
             String rawToken = cleanRawToken(v);
             if (rawToken.isEmpty()) throw new IllegalArgumentException(p.name + " 的 Token 为空");
-            return new JSONObject()
-                    .put("token_resp", new JSONObject().put("access_token", rawToken))
-                    .put("deviceid", randomDeviceId())
-                    .toString();
+            JSONObject tr = new JSONObject().put("access_token", rawToken);
+            if (!prevRt.isEmpty()) tr.put("refresh_token", prevRt);
+            JSONObject out = new JSONObject()
+                    .put("token_resp", tr)
+                    .put("deviceid", prevDev.isEmpty() ? randomDeviceId() : prevDev);
+            copyXunleiExtras(null, eo, out);
+            return out.toString();
         }
         if ("ali".equals(p.id)) {
             if (!json) {
@@ -1059,6 +1088,16 @@ public final class PanRoutes {
         }
         // UC：Cookie 串，原样写
         return v;
+    }
+
+    /** 迅雷/光鸭的附加字段：本次输入优先，输入未提供时沿用已保存凭据。 */
+    private static void copyXunleiExtras(JSONObject input, JSONObject previous, JSONObject out) throws Exception {
+        for (String k : new String[]{"captchaToken", "captcha_token", "CaptchaToken",
+                "client_id", "clientId", "clientID", "space", "tokenType"}) {
+            String val = input != null && input.has(k) ? input.optString(k, "") : "";
+            if (val.isEmpty() && previous != null) val = previous.optString(k, "");
+            if (!val.isEmpty()) out.put(k, input != null && input.has(k) ? input.opt(k) : val);
+        }
     }
 
     /** 兼容 OpenList Token（APIPages）字段命名：client_uid/client_key/secret_key → client_id/client_secret。 */

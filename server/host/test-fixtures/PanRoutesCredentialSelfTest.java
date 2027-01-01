@@ -28,6 +28,31 @@ public final class PanRoutesCredentialSelfTest {
         check("xunlei deviceId kept", xl.optString("deviceId").length() == 32);
         check("xunlei canRefresh", PanAccounts.canRefresh("xunlei", PanAccounts.rawCredential("thunder")));
 
+        // 重新粘贴 Access Token（如网页 Bearer 换新）不能更换设备号或丢掉 refresh_token，
+        // 否则迅雷会把新请求判成另一台设备并返回 401，也会失去自动续期能力。
+        store("xunlei", "Bearer xl-new-at", true);
+        JSONObject xlRe = PanAccounts.apply(xlLib);
+        check("xunlei re-paste keeps deviceId", "0123456789abcdef0123456789abcdef".equals(xlRe.optString("deviceId")));
+        check("xunlei re-paste keeps refreshToken", "xl-rt".equals(xlRe.optString("refreshToken")));
+        check("xunlei re-paste keeps captchaToken", "xl-cap".equals(xlRe.optString("captchaToken")));
+        check("xunlei re-paste updates accessToken", "xl-new-at".equals(xlRe.optString("accessToken")));
+        check("xunlei re-paste still canRefresh",
+                PanAccounts.canRefresh("xunlei", PanAccounts.rawCredential("thunder")));
+
+        store("xunlei", "{\"access_token\":\"xl-json-at\"}", true);
+        JSONObject xlJson = PanAccounts.apply(xlLib);
+        check("xunlei JSON update keeps deviceId", "0123456789abcdef0123456789abcdef".equals(xlJson.optString("deviceId")));
+        check("xunlei JSON update keeps refreshToken", "xl-rt".equals(xlJson.optString("refreshToken")));
+
+        store("xunlei", "{\"access_token\":\"xl-explicit-at\",\"deviceid\":\"fedcba9876543210fedcba9876543210\"}", true);
+        JSONObject xlExplicit = PanAccounts.apply(xlLib);
+        check("xunlei explicit new deviceId wins",
+                "fedcba9876543210fedcba9876543210".equals(xlExplicit.optString("deviceId")));
+        store("xunlei", "xl-last-at", true);
+        JSONObject xlLast = PanAccounts.apply(xlLib);
+        check("xunlei last paste keeps latest deviceId",
+                "fedcba9876543210fedcba9876543210".equals(xlLast.optString("deviceId")));
+
         store("ali", "{\"access_token\":\"ali-at\",\"refresh_token\":\"ali-rt\",\"client_id\":\"cid\",\"client_secret\":\"sec\"}", true);
         JSONObject ali = PanAccounts.apply(new JSONObject().put("id", "self-ali").put("provider", "aliyun"));
         check("ali access kept", "ali-at".equals(ali.optString("accessToken")));
