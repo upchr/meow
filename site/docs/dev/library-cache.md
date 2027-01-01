@@ -123,7 +123,7 @@
 | `pan115` | `Pan115Driver` | `drivers/115`、`drivers/115_open` | `Pan115.List` / `Link`；`Open115.List` / `Link` | Cookie 端用 `proapi.115.com/app/chrome/downurl` + `Pan115Crypto` 加解密并透传 `Set-Cookie`；与上游一致只有下载地址、无独立播放转码链，原石用户链路受账号限速；TV 真机目录已验证，播放待账号 |
 | `tianyi` | `TianyiDriver` | `drivers/189` | `Cloud189.List` / `Link` | 网页 Cookie + `listFiles.action` / `getFileInfo.action`，用 `downloadUrl`（上游同为下载直链，无独立播放分支）；登录密码换 Cookie 已按 `newLogin` 对齐，待账号真机验证 |
 | `mobile139` | `Mobile139Driver` | `drivers/139` | `Yun139.List` / `Link` / `getLink` / `requestRoute` | 签名头与路由策略对齐上游，播放用 `getDownloadUrl` 的 `cdnUrl`（上游 `videoPreview` 仅在 Other，不作为播放链）；账号密码 + 风控短信登录已对齐，待账号真机验证 |
-| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` | `api-pan.xunlei.com/drive/v1`；账号密码 / token / 刷新已对齐；播放优先用 `medias[].link.url`（非会员下载直链会限速），取不到再回退 `web_content_link`，待账号真机验证 |
+| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` | `api-pan.xunlei.com/drive/v1`；播放优先用 `medias[].link.url`，取不到再回退 `web_content_link`（网页 Bearer 已实测列目录、Range 206 和拖动；媒体链约 0.27–0.29MB/s、旧下载链约 0.15MB/s，仍可能被账号/节点限速）；重新粘贴 Token 时保留已保存的 `deviceid` / `refresh_token` / `captchaToken`，避免换设备号触发 401；网页裸 JWT 无 `refresh_token` 不能自动续期，OpenList JSON 含 `refresh_token` 才支持自动刷新；密码登录遇人机验证暂无法回填 |
 | `guangya` | `GuangyaDriver` | `drivers/guangyapan` | `GuangYaPan.List` / `Link` / `requestVerificationID` | `api.guangyapan.com`；播放用 `get_res_download_url` 的 `signedURL`，上游相同无独立播放分支；两段式短信 + token / 刷新已对齐，待账号真机验证 |
 
 **无账号对齐自测**：`server/host/test-fixtures/PanDriversSelfTest.java` 用本地 mock server 覆盖
