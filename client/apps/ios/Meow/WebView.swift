@@ -178,6 +178,12 @@ struct WebView: UIViewRepresentable {
         /// 页面通过 `window.webkit.messageHandlers.*.postMessage(...)` 调原生。
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
+            /*
+             * 任何页面消息都顺手刷新存活 WebView：SwiftUI 回退/重建后 makeUIView
+             * 存下的实例可能已经过期，scenePhase == .active 的 `__meowIosActive`
+             * 若打到旧实例，网盘扫码回前台等依赖该信号的页面就收不到。
+             */
+            if let wv = message.webView { WebViewRegistry.view = wv }
             switch message.name {
             case "meowLog":
                 LaunchLog.write("[web] \(message.body)")
@@ -343,6 +349,7 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            WebViewRegistry.view = webView
             LaunchLog.write("web didFinish")
             parent.onReady()
         }

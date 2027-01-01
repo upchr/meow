@@ -98,14 +98,29 @@ const dialogEl = ref<HTMLElement>()
 
 let logoutArmTimer: ReturnType<typeof setTimeout> | null = null
 
-let pollTimer: ReturnType<typeof setInterval> | null = null
+let pollTimer: ReturnType<typeof setTimeout> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
 let pastePollTimer: ReturnType<typeof setInterval> | null = null
 let pasteCountdownTimer: ReturnType<typeof setInterval> | null = null
-let polling = false
 let pollEpoch = 0
+let pollInFlight = false
+let pollAbort: AbortController | null = null
+let pollRequestSeq = 0
+let qrPollSite = ''
+let qrPollToken = ''
+let qrDeadlineAt = 0
+let lastQrResumeKick = 0
 let pastePolling = false
 let pasteEpoch = 0
+
+/** 扫码轮询间隔：后端只在前端请求时向上游查一次，不能靠后端自己轮询。 */
+const QR_POLL_INTERVAL_MS = 1500
+/** 单次轮询超时：iOS 切后台再回来时旧的本地连接可能悬挂，必须有上限。 */
+const QR_POLL_TIMEOUT_MS = 20_000
+/** 115 / 百度的上游状态接口是约 30s 长轮询，前端超时要盖过它。 */
+const QR_LONG_POLL_TIMEOUT_MS = 50_000
+/** 回前台会同时收到多个事件（scene active / visibilitychange / focus），只补一次。 */
+const QR_RESUME_KICK_GAP_MS = 600
 
 const active = computed(() => sites.value.find((s) => s.id === activeId.value) || null)
 const OPENLIST_TOKEN_PROVIDERS = new Set(['ali', 'cloud123', 'baidu', 'pan115', 'quark'])
@@ -293,13 +308,34 @@ function resetPasswordVerify(): void {
   smsCode.value = ''
 }
 
-function stopTimers(): void {
-  if (pollTimer) clearInterval(pollTimer)
-  if (countdownTimer) clearInterval(countdownTimer)
+function stopPollTimer(): void {
+  if (pollTimer) clearTimeout(pollTimer)
   pollTimer = null
+}
+
+function abortActivePoll(): void {
+  pollRequestSeq += 1
+  pollInFlight = false
+  const ctrl = pollAbort
+  pollAbort = null
+  if (ctrl) {
+    try {
+      ctrl.abort()
+    } catch {
+      /* 老内核或已结束的请求：忽略 */
+    }
+  }
+}
+
+function stopTimers(): void {
+  stopPollTimer()
+  if (countdownTimer) clearInterval(countdownTimer)
   countdownTimer = null
-  polling = false
+  abortActivePoll()
   pollEpoch += 1
+  qrPollSite = ''
+  qrPollToken = ''
+  qrDeadlineAt = 0
 }
 
 function focusEl(el: Element | null): void {
@@ -356,44 +392,129 @@ function keepFocusInDialog(): void {
   })
 }
 
+function expireQr(msg = '二维码已过期，请重新获取'): void {
+  stopTimers()
+  expiredMsg.value = msg
+  phase.value = 'expired'
+}
+
+/**
+ * 倒计时按绝对截止时间算，而不是每秒减 1。
+ * iOS 切到夸克 App 期间 JS 定时器会被系统挂起；按剩余秒数减会让用户回来还看到
+ * 「剩余 3 分钟」，实际后端会话早已过期；按墙上时间算才能和 QR_TTL_MS 对齐。
+ */
+function syncCountdown(): void {
+  if (!qrDeadlineAt || phase.value !== 'ready') return
+  const remain = Math.max(0, Math.ceil((qrDeadlineAt - Date.now()) / 1000))
+  secondsLeft.value = remain
+  if (remain <= 0) expireQr()
+}
+
 function startCountdown(totalSeconds = 240): void {
   // 后端给的是秒；限制在 30s~10min，防止异常值让用户一直等
-  secondsLeft.value = Math.max(30, Math.min(totalSeconds || 240, 600))
-  countdownTimer = setInterval(() => {
-    secondsLeft.value = Math.max(0, secondsLeft.value - 1)
-    if (secondsLeft.value <= 0) {
+  const total = Math.max(30, Math.min(totalSeconds || 240, 600))
+  qrDeadlineAt = Date.now() + total * 1000
+  secondsLeft.value = total
+  if (countdownTimer) clearInterval(countdownTimer)
+  countdownTimer = setInterval(syncCountdown, 1000)
+}
+
+function qrPollTimeoutMs(site: string): number {
+  return site === 'pan115' || site === 'baidu' ? QR_LONG_POLL_TIMEOUT_MS : QR_POLL_TIMEOUT_MS
+}
+
+function schedulePoll(epoch: number, delay = QR_POLL_INTERVAL_MS): void {
+  stopPollTimer()
+  if (epoch !== pollEpoch || phase.value !== 'ready' || !props.open) return
+  pollTimer = setTimeout(() => {
+    pollTimer = null
+    void runPoll(epoch)
+  }, delay)
+}
+
+async function runPoll(epoch: number): Promise<void> {
+  if (epoch !== pollEpoch || pollInFlight || phase.value !== 'ready') return
+  const site = qrPollSite
+  const tk = qrPollToken
+  if (!site || !tk) return
+  pollInFlight = true
+  const seq = ++pollRequestSeq
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
+  pollAbort = ctrl
+  const timeout = ctrl
+    ? setTimeout(() => {
+        try {
+          ctrl.abort()
+        } catch {
+          /* 忽略 */
+        }
+      }, qrPollTimeoutMs(site))
+    : null
+  try {
+    const r = await pollPanQr(site, tk, ctrl?.signal)
+    if (epoch !== pollEpoch || seq !== pollRequestSeq) return
+    if (r.state === 'success') {
       stopTimers()
-      expiredMsg.value = '二维码已过期，请重新获取'
-      phase.value = 'expired'
+      emit('success')
+      emit('close')
+    } else if (r.state === 'scanned') {
+      tip.value = '已扫码，请在手机上确认登录'
+    } else if (r.state === 'expired' || r.state === 'canceled') {
+      expireQr(r.msg || (r.state === 'canceled' ? '已取消登录，请重新扫码' : '二维码已过期，请重新获取'))
     }
-  }, 1000)
+  } catch {
+    // 单次轮询失败不打断：偶发网络抖动 / 切后台导致的超时不改二维码状态，
+    // finally 会按 1.5s 间隔继续下一轮，回前台时则由 resumeQrPolling 立刻补一次。
+  } finally {
+    if (timeout) clearTimeout(timeout)
+    if (epoch === pollEpoch && seq === pollRequestSeq) {
+      pollInFlight = false
+      pollAbort = null
+      if (phase.value === 'ready' && props.open) schedulePoll(epoch)
+    }
+  }
 }
 
 function startPoll(site: string, qrToken: string): void {
-  const myEpoch = pollEpoch
-  pollTimer = setInterval(async () => {
-    if (polling || myEpoch !== pollEpoch) return
-    polling = true
-    try {
-      const r = await pollPanQr(site, qrToken)
-      if (myEpoch !== pollEpoch) return
-      if (r.state === 'success') {
-        stopTimers()
-        emit('success')
-        emit('close')
-      } else if (r.state === 'scanned') {
-        tip.value = '已扫码，请在手机上确认登录'
-      } else if (r.state === 'expired' || r.state === 'canceled') {
-        stopTimers()
-        expiredMsg.value = r.msg || (r.state === 'canceled' ? '已取消登录，请重新扫码' : '二维码已过期，请重新获取')
-        phase.value = 'expired'
-      }
-    } catch {
-      // 单次轮询失败不打断：偶发网络抖动不该让二维码立即作废
-    } finally {
-      if (myEpoch === pollEpoch) polling = false
-    }
-  }, 1500)
+  qrPollSite = site
+  qrPollToken = qrToken
+  schedulePoll(pollEpoch)
+}
+
+/**
+ * 回到前台立即续一轮扫码轮询。
+ *
+ * 为什么不能只等 setInterval 自己恢复：
+ *  - iOS 切到夸克 App 扫码时 WKWebView 的 JS 定时器被挂起，部分场景回前台后
+ *    定时器恢复延迟甚至不恢复；
+ *  - 切后台前正在飞的 fetch 可能永远不 resolve，旧的 `polling` 锁会把后续轮询
+ *    全部挡掉。所以这里放弃旧请求并立刻补一次；后端对同一张二维码串行换票且
+ *    成功后幂等返回 success，补发新请求不会和旧请求抢掉登录结果。
+ */
+function resumeQrPolling(): void {
+  if (!props.open || !isQr.value || phase.value !== 'ready') return
+  const now = Date.now()
+  if (now - lastQrResumeKick < QR_RESUME_KICK_GAP_MS) return
+  lastQrResumeKick = now
+  syncCountdown()
+  if (phase.value !== 'ready' || !qrPollToken) return
+  if (pollInFlight) abortActivePoll()
+  stopPollTimer()
+  const epoch = pollEpoch
+  void runPoll(epoch)
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'visible') resumeQrPolling()
+}
+function onWindowFocus(): void {
+  resumeQrPolling()
+}
+function onPageShow(): void {
+  if (document.visibilityState !== 'hidden') resumeQrPolling()
+}
+function onIosActive(): void {
+  resumeQrPolling()
 }
 
 async function refreshQr(): Promise<void> {
@@ -789,9 +910,19 @@ watch(
   { immediate: true },
 )
 
-onMounted(() => window.addEventListener('keydown', onEsc))
+onMounted(() => {
+  window.addEventListener('keydown', onEsc)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener('pageshow', onPageShow)
+  window.addEventListener('meow:ios-active', onIosActive)
+})
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onEsc)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('focus', onWindowFocus)
+  window.removeEventListener('pageshow', onPageShow)
+  window.removeEventListener('meow:ios-active', onIosActive)
   releaseBackKey()
   stopTimers()
   stopPaste(true)

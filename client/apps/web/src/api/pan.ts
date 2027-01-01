@@ -95,9 +95,10 @@ export type PanPollState = 'pending' | 'scanned' | 'success' | 'expired' | 'canc
 export function pollPanQr(
   site: string,
   token: string,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; state: PanPollState; msg?: string }> {
   const q = new URLSearchParams({ site, token })
-  return req(`/api/pan/qrcode/poll?${q}`)
+  return req(`/api/pan/qrcode/poll?${q}`, signal ? { signal } : undefined)
 }
 
 /** 粘贴 Cookie / Token（扫码拿不到时的兜底，也方便高级用户）。 */

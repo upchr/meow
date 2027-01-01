@@ -82,8 +82,8 @@ public final class PanRoutes {
 
     /**
      * 115 / 百度网页扫码状态接口是长轮询（约 30s 才返回一次），普通 10s 超时
-     * 会把一次合法等待打成网络错误。给这两家单独放宽读超时，前端同一时间只会
-     * 有一个轮询请求在飞，不会因为 1.5s 间隔并发占满线程。
+     * 会把一次合法等待打成网络错误。给这两家单独放宽读超时；前端正常串行轮询，
+     * 回前台补发时即使两个请求短暂重叠，后到者也会在 QrSession 锁上等待，不会并发打上游。
      */
     private static final okhttp3.OkHttpClient LONG_CLIENT = new okhttp3.OkHttpClient.Builder()
             .proxySelector(core.Outbound.selector())
@@ -104,6 +104,12 @@ public final class PanRoutes {
         final String site;
         final long at;
         final JSONObject state;
+        /**
+         * 已经成功写入凭据。保留会话而不是立刻删除：iOS 切到夸克 App 再回来时，
+         * 上一次轮询响应可能丢失或与前端失联，后续轮询必须还能拿到 success，
+         * 不能让人已经登录成功却看到「二维码已失效」。
+         */
+        volatile boolean success;
 
         QrSession(String site, JSONObject state) {
             this.site = site;
@@ -404,6 +410,15 @@ public final class PanRoutes {
                     .put("state", "expired").put("msg", "二维码已失效，请重新获取").toString());
             return;
         }
+        /*
+         * 已确认成功的二维码：前端可能因为切后台没收到响应，回前台会重试轮询。
+         * 先于 TTL 判定直接回 success —— 凭据在第一次成功时已经写入，重试不能再换票。
+         */
+        if (session.success) {
+            Api.sendJson(ex, 200, new JSONObject().put("ok", true)
+                    .put("state", "success").toString());
+            return;
+        }
         if (System.currentTimeMillis() - session.at > QR_TTL_MS) {
             QR_SESSIONS.remove(token);
             Api.sendJson(ex, 200, new JSONObject().put("ok", true)
@@ -411,34 +426,49 @@ public final class PanRoutes {
             return;
         }
         try {
-            JSONObject r;
-            if ("quark".equals(site)) {
-                r = quarkPoll(session.state.optString("providerToken", ""));
-            } else if ("uc".equals(site)) {
-                r = ucPoll(session.state.optString("providerToken", ""));
-            } else if ("baidu".equals(site)) {
-                r = baiduPoll(session.state);
-            } else if ("cloud123".equals(site)) {
-                r = cloud123Poll(session.state);
-            } else if ("pan115".equals(site)) {
-                r = pan115Poll(session.state);
-            } else {
-                r = new JSONObject().put("state", "expired");
-            }
-            String state = r.optString("state", "pending");
-            if ("success".equals(state)) {
-                String credential = r.optString("cookie", "");
-                if (credential.isEmpty()) {
-                    state = "pending";
+            JSONObject out;
+            /*
+             * 同一张二维码只允许一个上游换票请求在飞：iOS 回前台可能放弃旧请求并立刻补发
+             * 新请求，两个请求并发调用 provider 会让第二个拿到 expires/canceled，把刚成功的
+             * 登录态覆盖掉。串行化后后到者直接复用 session.success。
+             */
+            synchronized (session) {
+                if (session.success) {
+                    out = new JSONObject().put("ok", true).put("state", "success");
+                } else if (QR_SESSIONS.get(token) != session) {
+                    out = new JSONObject().put("ok", true)
+                            .put("state", "expired").put("msg", "二维码已过期，请重新获取");
                 } else {
-                    saveCookie(site, credential);
-                    QR_SESSIONS.remove(token);
+                    JSONObject r;
+                    if ("quark".equals(site)) {
+                        r = quarkPoll(session.state.optString("providerToken", ""));
+                    } else if ("uc".equals(site)) {
+                        r = ucPoll(session.state.optString("providerToken", ""));
+                    } else if ("baidu".equals(site)) {
+                        r = baiduPoll(session.state);
+                    } else if ("cloud123".equals(site)) {
+                        r = cloud123Poll(session.state);
+                    } else if ("pan115".equals(site)) {
+                        r = pan115Poll(session.state);
+                    } else {
+                        r = new JSONObject().put("state", "expired");
+                    }
+                    String state = r.optString("state", "pending");
+                    if ("success".equals(state)) {
+                        String credential = r.optString("cookie", "");
+                        if (credential.isEmpty()) {
+                            state = "pending";
+                        } else {
+                            saveCookie(site, credential);
+                            session.success = true;
+                        }
+                    } else if ("expired".equals(state) || "canceled".equals(state)) {
+                        QR_SESSIONS.remove(token);
+                    }
+                    out = new JSONObject().put("ok", true).put("state", state);
+                    if (r.has("msg")) out.put("msg", r.optString("msg", ""));
                 }
-            } else if ("expired".equals(state) || "canceled".equals(state)) {
-                QR_SESSIONS.remove(token);
             }
-            JSONObject out = new JSONObject().put("ok", true).put("state", state);
-            if (r.has("msg")) out.put("msg", r.optString("msg", ""));
             Api.sendJson(ex, 200, out.toString());
         } catch (Exception e) {
             core.LogBuffer.warn("pan", "扫码轮询失败：" + e.getClass().getSimpleName()

@@ -14,6 +14,8 @@ import { join } from 'node:path'
 const SRC = join(__dirname, '..', 'src')
 const REPO = join(SRC, '..', '..', '..', '..')
 const API = join(REPO, 'server', 'host', 'src', 'shared', 'ApiServer.java')
+const PAN_ROUTES = join(REPO, 'server', 'host', 'src', 'shared', 'routes', 'PanRoutes.java')
+const IOS_WEBVIEW = join(REPO, 'client', 'apps', 'ios', 'Meow', 'WebView.swift')
 const PLAY = join(SRC, 'views', 'PlayView.vue')
 const SETTINGS = join(SRC, 'views', 'SettingsView.vue')
 const DIALOG = join(SRC, 'components', 'common', 'PanLoginDialog.vue')
@@ -52,6 +54,16 @@ describe('网盘扫码登录：后端路由与注入', () => {
     expect(inject, 'play 分支缺少 ensureInjected').toBeGreaterThan(play)
     expect(inject).toBeLessThan(call)
   })
+
+  it('二维码成功结果幂等保留、并发轮询串行化（iOS 回前台补 poll 不丢登录）', () => {
+    const src = read(PAN_ROUTES)
+    expect(src).toContain('volatile boolean success;')
+    expect(src).toContain('if (session.success)')
+    expect(src).toContain('synchronized (session)')
+    expect(src).toContain('session.success = true')
+    // 成功后不再立刻删会话，否则响应丢失后的重试会看到「二维码已失效」
+    expect(src).not.toContain('session.success = true;\n                            QR_SESSIONS.remove(token);')
+  })
 })
 
 describe('网盘扫码登录：前端弹层与播放页联动', () => {
@@ -71,7 +83,25 @@ describe('网盘扫码登录：前端弹层与播放页联动', () => {
     expect(src).toContain('createPanQr(site, currentShell())')
     expect(src).toContain('pollPanQr')
     // 轮询间隔必须 < 服务端 5 分钟有效期，且不能每帧都打
-    expect(src).toMatch(/setInterval\(async \(\) => \{[\s\S]*?\}, 1500\)/)
+    expect(src).toMatch(/QR_POLL_INTERVAL_MS\s*=\s*1500/)
+    // 串行 setTimeout 链 + 单次请求超时：旧的 setInterval + polling 锁在 iOS 切后台后
+    // 一旦在飞请求悬挂就会永久停轮询（回前台不触发登录）。
+    expect(src).toContain('schedulePoll(epoch)')
+    expect(src).toContain('AbortController')
+    expect(src).not.toContain('if (polling || myEpoch !== pollEpoch) return')
+  })
+
+  it('扫码轮询在 iOS 回前台会立即补 poll，且能识别墙上时间过期', () => {
+    const src = read(DIALOG)
+    for (const ev of ['visibilitychange', 'meow:ios-active', 'pageshow']) {
+      expect(src).toContain(ev)
+    }
+    expect(src).toContain('qrDeadlineAt')
+    expect(src).toContain('QR_RESUME_KICK_GAP_MS')
+    // 原生 scenePhase == .active 的唤醒必须落到当前存活的 WKWebView
+    const swift = read(IOS_WEBVIEW)
+    expect(swift).toContain('WebViewRegistry.view = wv')
+    expect(swift).toContain('WebViewRegistry.view = webView')
   })
 
   it('设置页入口全端显示（TV 也从设置管理全局账号），并挂载同一个弹层', () => {
@@ -726,5 +756,134 @@ describe('网盘登录弹层：OpenList 同款登录补齐', async () => {
     expect(bodies[0]).toContain('"clientId":"client-123"')
     expect(bodies[1]).toContain('"code":"654321"')
     w.unmount()
+  })
+})
+
+/*
+ * iOS 夸克扫码：截图 → 切夸克 App 导入图片确认 → 返回猫窝。
+ * 期间 WKWebView 的 JS 定时器被挂起、在飞 fetch 可能悬挂；回前台必须立刻补 poll，
+ * 且倒计时不能停在挂起时的剩余秒数。这里用真实挂载验证恢复链路，不只锁源码。
+ */
+describe('网盘登录弹层：iOS 回前台续扫码轮询', async () => {
+  const { mount } = await import('@vue/test-utils')
+  const Dialog = (await import('../src/components/common/PanLoginDialog.vue')).default
+  const wrappers: Array<{ unmount: () => void }> = []
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+  afterEach(() => {
+    for (const old of wrappers.splice(0)) {
+      try {
+        old.unmount()
+      } catch {
+        /* 已卸载 */
+      }
+    }
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    document.body.innerHTML = ''
+  })
+
+  function stubQrFetch(
+    poll: (url: string, init?: RequestInit) => Promise<unknown> | unknown,
+  ): void {
+    vi.stubGlobal('fetch', (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/api/pan/status')) {
+        return jsonResp({
+          ok: true,
+          sites: [
+            {
+              id: 'quark',
+              name: '夸克网盘',
+              kind: 'qr',
+              methods: ['qr', 'cookie'],
+              hint: '扫码或 Cookie',
+              loggedIn: false,
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/pan/qrcode/poll')) return jsonResp(await poll(url, init))
+      if (url.includes('/api/pan/qrcode')) {
+        return jsonResp({
+          ok: true,
+          site: 'quark',
+          token: 'tk-ios',
+          qr: 'https://x',
+          tip: '请使用夸克 APP 扫码登录',
+          expiresIn: 240,
+        })
+      }
+      return jsonResp({ ok: true })
+    }) as typeof fetch)
+  }
+
+  async function mountReady() {
+    const w = mount(Dialog, { props: { open: true, site: 'quark' } })
+    wrappers.push(w)
+    await sleep(30)
+    await w.vm.$nextTick()
+    expect(document.body.textContent || '').toContain('请使用夸克 APP 扫码登录')
+    return w
+  }
+
+  it('回前台事件立即补一次 poll，成功即完成登录，不用等 1.5s 定时器', async () => {
+    let confirmed = false
+    let polls = 0
+    stubQrFetch(() => {
+      polls += 1
+      return { ok: true, state: confirmed ? 'success' : 'pending' }
+    })
+    const w = await mountReady()
+    // 初始 poll 排在 1.5s 后；刚 ready 时还没发过
+    expect(polls).toBe(0)
+    confirmed = true
+    window.dispatchEvent(new Event('meow:ios-active'))
+    await sleep(30)
+    expect(polls).toBe(1)
+    expect(w.emitted('success')?.length).toBe(1)
+    expect(w.emitted('close')?.length).toBe(1)
+  })
+
+  it('切后台前在飞的 poll 悬挂时，回前台放弃旧请求并立刻补发，不被旧 polling 锁卡死', async () => {
+    let polls = 0
+    const realNow = Date.now.bind(Date)
+    let fakeNow = realNow()
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
+    stubQrFetch((_url, init) => {
+      polls += 1
+      if (polls === 1) {
+        return new Promise((_resolve, reject) => {
+          const sig = init?.signal
+          const fail = () => reject(new DOMException('Aborted', 'AbortError'))
+          if (!sig) return
+          if (sig.aborted) fail()
+          else sig.addEventListener('abort', fail, { once: true })
+        })
+      }
+      return { ok: true, state: 'success' }
+    })
+    const w = await mountReady()
+    // 第一次回前台立刻发出 poll，但这条请求挂住（模拟切后台后的悬挂连接）
+    window.dispatchEvent(new Event('meow:ios-active'))
+    await sleep(30)
+    expect(polls).toBe(1)
+    // 超过事件合并窗口后再回一次前台：旧请求被 abort，新请求拿到 success
+    fakeNow += 1000
+    window.dispatchEvent(new Event('meow:ios-active'))
+    await sleep(30)
+    expect(polls).toBe(2)
+    expect(w.emitted('success')?.length).toBe(1)
+  })
+
+  it('后台停留超过二维码有效期，回前台直接显示过期，而不是停在旧倒计时', async () => {
+    stubQrFetch(() => ({ ok: true, state: 'pending' }))
+    const w = await mountReady()
+    const future = Date.now() + 5 * 60_000
+    vi.spyOn(Date, 'now').mockImplementation(() => future)
+    window.dispatchEvent(new Event('meow:ios-active'))
+    await sleep(20)
+    await w.vm.$nextTick()
+    expect(document.body.textContent || '').toContain('二维码已过期')
   })
 })
