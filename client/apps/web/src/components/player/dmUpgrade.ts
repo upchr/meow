@@ -14,6 +14,7 @@ export interface DanmakuCandidateLike {
   episode?: number
   url?: string
   label?: string
+  via?: string
 }
 
 /**
@@ -210,6 +211,46 @@ export function pickSameSourceCandidate<T extends DanmakuCandidateLike>(
   if (!source || !episode) return undefined
   const want = dmPlatformOf({ source })
   return list.find((r) => dmPlatformOf(r) === want && (r.episode || 0) === episode)
+}
+
+/**
+ * 候选 URL 是否是聚合站（danmu_api）的临时映射地址。
+ *
+ * <p>danmu_api 的 `/api/v2/comment/<episodeId>` 中 episodeId 由上游每次
+ * 重建映射时重新分配，缓存超过一段时间再切集就会 404；直连源用的
+ * `iqiyi:<tvId>:<ep>` / `tencent:<cid>:<ep>` 是稳定 ID，不能走同一套自愈。
+ * 旧缓存可能没有 `via` 字段，此时用 comment 路径形态兜底识别。
+ */
+export function isEphemeralAggregatorUrl(url?: string, via?: string): boolean {
+  const v = (via || '').trim().toLowerCase()
+  if (v === 'direct') return false
+  if (v === 'aggregator') return true
+  return !!url && /\/api\/v2\/comment\/\d+(?:[/?#]|$)/i.test(url)
+}
+
+/**
+ * 是否需要为「缓存候选失败」触发聚合站自愈。
+ *
+ * <p>只有当前加载确实是 override、结果不是源站明确声明的 no-data、且本集
+ * 还没有尝试过自愈时才触发：避免把真正的空弹幕误判为过期，也避免搜索持续
+ * 返回同一个失效 URL 时形成死循环。
+ */
+export function shouldHealSeriesCandidate(i: {
+  emptyFailed: boolean
+  hasOverrideUrl: boolean
+  via?: string
+  url?: string
+  alreadyTried: boolean
+}): boolean {
+  if (!i.emptyFailed || !i.hasOverrideUrl || i.alreadyTried) return false
+  return isEphemeralAggregatorUrl(i.url, i.via)
+}
+
+/** 沿用检索关键词：优先用用户手搜时实际输入的关键词，缺省再按片名兜底。 */
+export function seriesLookupKeyword(manualQuery?: string, fallback?: string): string {
+  const q = (manualQuery || '').trim()
+  if (q) return q
+  return (fallback || '').trim()
 }
 
 /**

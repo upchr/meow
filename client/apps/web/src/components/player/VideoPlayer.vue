@@ -159,6 +159,8 @@ import {
   isBetterDanmaku,
   isSafeDanmakuSwap,
   pickSameSourceCandidate,
+  seriesLookupKeyword,
+  shouldHealSeriesCandidate,
   shouldSkipDanmakuBody,
 } from './dmUpgrade'
 import {
@@ -7617,6 +7619,10 @@ interface DmSeriesPref {
   source: string
   label?: string
   via?: string
+  /** 手搜时实际使用的关键词（片名缺季数时，切集/自愈仍能搜回目标季） */
+  query?: string
+  /** 手搜时实际生效的年份筛选（可为空） */
+  year?: string
   at?: number
 }
 const DM_SERIES_PREF_PREFIX = 'meow.dm.sourcePref:'
@@ -7624,6 +7630,11 @@ const DM_SERIES_PREF_PREFIX = 'meow.dm.sourcePref:'
 const DM_SERIES_CAND_PREFIX = 'meow.dm.sourceCands:'
 const dmSeriesPref = ref<DmSeriesPref | null>(null)
 let dmSeriesLookupSeq = 0
+/** 手搜表单实际发请求的关键词/年份（结果可能是旧关键词对应的，不能取实时输入框） */
+let dmLastSearchQuery = ''
+let dmLastSearchYear = ''
+/** 本集已经尝试过聚合站失效自愈，避免重复搜回同一失效地址时死循环 */
+let dmHealTriedEpKey = ''
 function dmSeriesStorageKey(): string {
   return `${props.site || ''}|${props.vodId || ''}`
 }
@@ -7666,12 +7677,16 @@ function readDmSeriesPref(): DmSeriesPref | null {
     if (!raw) return null
     const o = JSON.parse(raw) as Partial<DmSeriesPref>
     if (!o || !o.source) return null
+    const query = typeof o.query === 'string' ? o.query.trim() : ''
+    const year = typeof o.year === 'string' ? o.year.trim() : ''
     return {
       epKey: String(o.epKey || ''),
       url: o.url ? String(o.url) : '',
       source: String(o.source),
       label: o.label ? String(o.label) : undefined,
       via: o.via ? String(o.via) : undefined,
+      query: query || undefined,
+      year: year || undefined,
       at: Number(o.at) || 0,
     }
   } catch {
@@ -7720,6 +7735,8 @@ let dmAbortTimer: number | undefined
 let dmLoadSeq = 0
 /** 正在加载的弹幕 URL，避免同一 URL 被 watcher/线路切换重复打 */
 let dmLoadingUrl = ''
+/** 当前前台请求 URL（含手选 override 的代理地址），30 秒重试判断不能只看 props.danmakuUrl */
+let dmCurrentLoadUrl = ''
 
 function dmEpisodeKey(): string {
   const idx = props.currentIndex != null && props.currentIndex >= 0 ? `idx${props.currentIndex}` : ''
@@ -7730,8 +7747,18 @@ function dmEpisodeKey(): string {
   return `${props.site || ''}|${props.vodId || ''}|${ep}`
 }
 
-function saveDmOverride(url: string, source: string, label?: string, via?: string) {
+function saveDmOverride(
+  url: string,
+  source: string,
+  label?: string,
+  via?: string,
+  seed?: { query?: string; year?: string },
+) {
   dmOverrideEpKey = dmEpisodeKey()
+  const prev = dmSeriesPref.value
+  // 只有真正发起手搜/首次手选时传 seed；切集沿用必须继承上一集保存的手搜词
+  const query = (seed?.query ?? prev?.query ?? '').trim()
+  const year = (seed?.year ?? prev?.year ?? '').trim()
   try {
     sessionStorage.setItem(
       DM_OVERRIDE_PREFIX + dmOverrideEpKey,
@@ -7747,6 +7774,8 @@ function saveDmOverride(url: string, source: string, label?: string, via?: strin
       source,
       label: label || source,
       via,
+      query: query || undefined,
+      year: year || undefined,
       at: Date.now(),
     })
   }
@@ -7775,6 +7804,8 @@ function restoreDmOverride(): boolean {
             source: o.source,
             label: label || o.source,
             via: via || undefined,
+            query: savedPref?.query,
+            year: savedPref?.year,
             at: savedPref?.at || Date.now(),
           })
         }
@@ -8119,6 +8150,8 @@ async function runDmSearch(forceFresh = false) {
     dmSearchError.value = '年份请填 4 位数字（如 2026），或清空年份再搜'
     return
   }
+  dmLastSearchQuery = k
+  dmLastSearchYear = yearText
   dmSearching.value = true
   dmSearchError.value = ''
   dmResults.value = []
@@ -8219,6 +8252,9 @@ function onSeekInputClick(ev: MouseEvent) {
 
 /** 选中某一条：加载它的弹幕，并从当前进度接着放 */
 async function pickDm(item: DanmakuCandidate) {
+  dmHealTriedEpKey = ''
+  const pickedQuery = dmLastSearchQuery || dmKeyword.value.trim()
+  const pickedYear = dmLastSearchYear || dmYear.value.trim()
   dmOverrideUrl.value = item.url
   // 记住平台（360 候选取 platform，其余取 source），切集时用于同源沿用
   dmManualSource.value = dmPlatformOf(item)
@@ -8231,7 +8267,10 @@ async function pickDm(item: DanmakuCandidate) {
   // 不必先加载自动源再等搜索回来切源。
   writeDmSeriesCands(dmResults.value)
   // 退出播放页/换线路再回来还要用它，否则手选源会丢
-  saveDmOverride(item.url, dmManualSource.value, label, via)
+  saveDmOverride(item.url, dmManualSource.value, label, via, {
+    query: pickedQuery,
+    year: pickedYear,
+  })
   clearDmUpgrade()
   showDmSearch.value = false
   // ★ 手选必须 fresh：普通路径先读 IndexedDB（key=URL），若这个 URL 的缓存
@@ -8248,6 +8287,8 @@ function clearDmOverride() {
   dmManualSource.value = ''
   dmManualLabel.value = ''
   dmManualVia.value = ''
+  dmHealTriedEpKey = ''
+  dmCurrentLoadUrl = ''
   clearStoredDmOverride()
   clearDmSeriesPref()
   clearDmUpgrade()
@@ -8296,10 +8337,11 @@ function applySameSourceCandidate(item: DanmakuCandidate, epKey: string, hint = 
  */
 const DM_SERIES_LOOKUP_WAIT_MS = 3_500
 function maybeLookupSeriesCandidate(
-  baseUrl: string,
+  baseUrl: string | undefined,
   ep: number,
   epKey: string,
   prefOverride?: DmSeriesPref | null,
+  opts?: { fresh?: boolean; rejectUrl?: string },
 ) {
   const pref = prefOverride || dmSeriesPref.value
   if (!pref?.source) return
@@ -8307,23 +8349,31 @@ function maybeLookupSeriesCandidate(
   const prefName = dmPickSourceLabel(pref.label, pref.via) || pref.label || source
   let loaded = false
   function loadAutoFallback() {
+    if (!baseUrl) {
+      // 手搜 override 可能没有自动源（如源站没返回 danmakuUrl）；自愈重搜失败也要收掉 loading
+      dmLoading.value = false
+      return
+    }
     if (loaded) return
     loaded = true
     if (props.danmakuUrl !== baseUrl || dmEpisodeKey() !== epKey || dmOverrideUrl.value) return
     void loadDanmaku(withDmPrefer(baseUrl, source))
   }
   const platform = dmPlatformOf({ source })
-  if (platform === 'iqiyi' || platform === 'tencent') {
+  // 内置平台直接走 prefer 排序；但手选的是聚合站临时地址时仍需重新搜索刷新 episodeId
+  if ((platform === 'iqiyi' || platform === 'tencent') && pref.via !== 'aggregator') {
     // 已有 prefer 排序：自动源就是平台优选项，不等待搜索
     loadAutoFallback()
     return
   }
   const seq = ++dmSeriesLookupSeq
-  const keyword = showName.value || (props.title || '').split(' · ')[0].trim()
+  const fallbackKeyword = showName.value || (props.title || '').split(' · ')[0].trim()
+  const keyword = seriesLookupKeyword(pref.query, fallbackKeyword)
   if (!keyword) {
     loadAutoFallback()
     return
   }
+  const rejectUrl = opts?.rejectUrl || ''
   let settled = false
   let timer = 0
   const finish = (
@@ -8336,31 +8386,147 @@ function maybeLookupSeriesCandidate(
     if (seq !== dmSeriesLookupSeq) return
     // 切集/换线/用户又手选了别的源：这次搜索结果作废
     if (props.danmakuUrl !== baseUrl || dmEpisodeKey() !== epKey || dmOverrideUrl.value) return
-    if (r?.items?.length) {
-      dmResults.value = r.items
-      dmServerSources.value = r.sources
-      dmFixedLabels.value = r.fixed
-      writeDmSeriesCands(r.items)
+    const items = (r?.items || []).filter((x) => !rejectUrl || x.url !== rejectUrl)
+    if (items.length) {
+      dmResults.value = items
+      dmServerSources.value = r!.sources
+      dmFixedLabels.value = r!.fixed
+      writeDmSeriesCands(items)
     }
     const same = r ? pickSameSourceCandidate(r.items || [], source, ep) : undefined
     if (same?.url) {
-      loaded = true
-      applySameSourceCandidate(same, epKey)
-      return
+      if (same.url !== rejectUrl) {
+        loaded = true
+        applySameSourceCandidate(same, epKey)
+        return
+      }
     }
     showDmHint(
-      reason === 'timeout'
-        ? `本剧偏好的弹幕源「${prefName}」检索较慢，已用自动源`
-        : reason === 'error'
-          ? `本剧偏好的弹幕源「${prefName}」检索失败，已用自动源`
-          : `本剧偏好的弹幕源「${prefName}」本集无结果，已用自动源`,
+      rejectUrl
+        ? '聚合站弹幕地址已失效，已用自动源'
+        : reason === 'timeout'
+          ? `本剧偏好的弹幕源「${prefName}」检索较慢，已用自动源`
+          : reason === 'error'
+            ? `本剧偏好的弹幕源「${prefName}」检索失败，已用自动源`
+            : `本剧偏好的弹幕源「${prefName}」本集无结果，已用自动源`,
     )
     loadAutoFallback()
   }
   timer = window.setTimeout(() => finish(null, 'timeout'), DM_SERIES_LOOKUP_WAIT_MS)
-  void searchDanmaku(keyword)
+  const year = (pref.year || '').trim()
+  void searchDanmaku(keyword, {
+    year: year || undefined,
+    episode: ep || currentEpNo() || episodeFromTitle() || undefined,
+    part: currentEpPart() || undefined,
+    fresh: opts?.fresh || undefined,
+  })
     .then((r) => finish(r, 'ok'))
     .catch(() => finish(null, 'error'))
+}
+
+/**
+ * 聚合站缓存 URL 失效自愈（issue #37）。
+ *
+ * <p>danmu_api 的 episodeId 是临时映射：手搜候选缓存 7 天，但上游映射重建后
+ * 旧 URL 会 404 / 空。这里清掉失效 URL 与本剧候选缓存，保留「同源偏好 +
+ * 手搜关键词」，重新搜索同源同集；搜不到或仍返回旧地址就回退自动源。
+ */
+function healStaleAggregatorCandidate(
+  staleUrl: string,
+  epKey: string,
+  baseUrl: string | undefined,
+  ep: number,
+) {
+  const pref = dmSeriesPref.value || readDmSeriesPref()
+  const source = pref?.source || dmManualSource.value
+  const healSeq = dmLoadSeq
+  dmHealTriedEpKey = epKey
+  clearStoredDmOverride()
+  dmOverrideUrl.value = ''
+  dmOverrideEpKey = ''
+  dmManualSource.value = ''
+  dmManualLabel.value = ''
+  dmManualVia.value = ''
+  clearDmSeriesCands()
+  // 内存候选同样属于旧批次，留着会在下一集绕过缓存再次命中失效 URL
+  dmResults.value = []
+  dmServerSources.value = []
+  dmFixedLabels.value = []
+  clearDmRetry()
+  dmEmpty.value = false
+  dmNoData.value = false
+  const healPref: DmSeriesPref | null = source
+    ? {
+        epKey,
+        source,
+        label: pref?.label || source,
+        via: pref?.via || 'aggregator',
+        query: pref?.query,
+        year: pref?.year,
+        at: pref?.at || Date.now(),
+      }
+    : null
+  // 只留下「来源 + 手搜词/年份」，不再保留失效 URL（重启后不会先打旧地址）
+  if (healPref) writeDmSeriesPref(healPref)
+  // 外层 loadDanmaku 的 finally 会收掉 loading；用微任务等它结束后再启动重搜
+  queueMicrotask(() => {
+    if (
+      dmLoadSeq !== healSeq ||
+      props.danmakuUrl !== baseUrl ||
+      dmEpisodeKey() !== epKey ||
+      dmOverrideUrl.value
+    ) {
+      return
+    }
+    dmLoading.value = true
+    if (!healPref) {
+      if (baseUrl) void loadDanmaku(baseUrl)
+      else dmLoading.value = false
+      return
+    }
+    showDmHint('聚合站弹幕地址已失效，正在重新匹配…')
+    maybeLookupSeriesCandidate(baseUrl, ep, epKey, healPref, {
+      fresh: true,
+      rejectUrl: staleUrl,
+    })
+  })
+}
+
+/** 当前响应是否是过期聚合站 override：是则清缓存并异步自愈，返回 true 让调用方直接结束本次加载。 */
+function healStaleSeriesDm(
+  url: string,
+  pick: boolean,
+  fresh: boolean,
+  serverOnly: boolean,
+  empty: boolean,
+  validEmpty: boolean,
+  listLen: number,
+  ok: boolean,
+): boolean {
+  if (!(pick || (!fresh && !serverOnly))) return false
+  const epKey = dmEpisodeKey()
+  if (
+    !shouldHealSeriesCandidate({
+      emptyFailed: !validEmpty && (empty || listLen === 0 || !ok),
+      hasOverrideUrl:
+        !!dmOverrideUrl.value &&
+        dmOverrideEpKey === epKey &&
+        url === proxyDanmakuByUrl(dmOverrideUrl.value),
+      via: dmManualVia.value,
+      url: dmOverrideUrl.value,
+      alreadyTried: dmHealTriedEpKey === epKey,
+    })
+  ) {
+    return false
+  }
+  const staleUrl = dmOverrideUrl.value
+  healStaleAggregatorCandidate(
+    staleUrl,
+    dmOverrideEpKey || epKey,
+    props.danmakuUrl,
+    currentEpNo() || episodeFromTitle(),
+  )
+  return true
 }
 
 /**
@@ -8378,6 +8544,8 @@ function clearDanmakuForSwitch() {
   dmAbort?.abort()
   dmAbort = null
   dmLoadingUrl = ''
+  dmCurrentLoadUrl = ''
+  dmHealTriedEpKey = ''
   clearDmUpgrade()
   clearDmRetry()
   dmLoading.value = false
@@ -8399,6 +8567,8 @@ function clearDanmakuForSwitch() {
 /** 空态/失败提示的「立即重试」：强制绕过失败负缓存，不等 30 秒 */
 function retryDanmakuNow() {
   if (dmOverrideUrl.value) {
+    // 用户主动重试：允许对聚合站临时地址再走一次自愈/刷新
+    dmHealTriedEpKey = ''
     void loadDanmaku(proxyDanmakuByUrl(dmOverrideUrl.value), { fresh: true, pick: true })
     return
   }
@@ -9633,6 +9803,7 @@ async function loadDanmaku(
     dmAbort?.abort()
     seq = ++dmLoadSeq
     dmLoadingUrl = url
+    dmCurrentLoadUrl = url
     /*
      * 老内核（投影仪 Chromium 66 / Android 5 WebView）没有 AbortController：
      * 不能为了修卡顿反而让弹幕整段抛 ReferenceError。有就用，没有就退回
@@ -9764,6 +9935,8 @@ async function loadDanmaku(
     const totalHeader = Number(res.headers.get('X-Danmaku-Total') || 0) || 0
     const list: Danmu[] = parseDanmakuXml(xml)
 
+    if (healStaleSeriesDm(url, pick, fresh, serverOnly, empty, validEmpty, list.length, res.ok)) return
+
     /*
      * 手选：用户明确点了这条源，直接整份采用。
      * 不看条数多少（选了就得用）、不等安全点（点击本身就是用户的意图）、
@@ -9883,7 +10056,7 @@ async function loadDanmaku(
       dmRetryAt.value = Date.now() + 30_000
       dmRetryTimer = window.setTimeout(() => {
         dmRetryAt.value = null
-        if (props.danmakuUrl === url) loadDanmaku(url, { retry: true })
+        if (dmCurrentLoadUrl === url) loadDanmaku(url, { retry: true })
       }, 30_000)
     } else {
       // 重试过还是失败：如实说“没有弹幕/仍失败”，别再挂着“重试中”骗用户；
