@@ -105,6 +105,26 @@ def _has_text(text: str) -> bool:
     return bool(_TEXT_RE.search(text or ""))
 
 
+_GREETING_ONLY_RE = re.compile(
+    r"^(?:大?哥|大佬|兄弟|老哥|在吗|在么|在不在|你好|您好|hi|hello|谢谢|感谢|多谢|"
+    r"收到|好的|好|行|可以|是的|对|ok|嗯+|哦+|哈+|啊+|咋|啥)(?:[的了呀啊呢哈么嘛～~!！。.,，?？]+)?$",
+    re.I,
+)
+
+
+def _is_substantive_reply(text: str) -> bool:
+    """去掉 @ 后是否是可当“接话/回答”的实质文字，而不是纯寒暄或标点。"""
+    t = str(text or "").strip()
+    if not _has_text(t):
+        return False
+    compact = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", t)
+    if not compact:
+        return False
+    if _GREETING_ONLY_RE.match(compact):
+        return False
+    return True
+
+
 def _reply_to_candidate(data, candidate: Candidate) -> bool:
     """这条消息是否引用了待回答的那条提问（兼容 message_id 与 msg_idx 两种形状）。"""
     ref_id, ref_idx = reference(data)
@@ -255,7 +275,7 @@ class Candidate:
     content: str
     raw: dict
     admin: bool = False
-    delay: int = 90
+    delay: int = 45
     attachments: list = field(default_factory=list)
     # 来自群缓存、但属于他人发送的图片：使用前需做与当前提问的关联判定。
     context_attachments: list = field(default_factory=list)
@@ -795,10 +815,26 @@ class AutoAnswerer:
         # 纯表情 / 贴纸 / 标点不算“有人接话”，避免 👍 之类误打断。
         if not _has_text(text):
             return
+        replies_candidate = _reply_to_candidate(data, candidate)
+        mentions = mentioned_members(data)
+        mentions_candidate = candidate.user in mentions
         if author and self.settings.is_privileged(group, author):
-            self._cancel(group, "admin_replied")
+            if replies_candidate:
+                self._cancel(group, "admin_replied")
+                return
+            ref_id, ref_idx = reference(data)
+            # 管理员在回复别人（@ 了其他人或引用了别的消息）时，不能当成接管了当前候选。
+            addressed_elsewhere = bool(mentions - {candidate.user}) or bool(ref_id or ref_idx)
+            if addressed_elsewhere:
+                return
+            if _is_substantive_reply(text):
+                self._cancel(group, "admin_replied")
             return
-        if candidate.user in mentioned_members(data) or _reply_to_candidate(data, candidate):
+        if replies_candidate:
+            self._cancel(group, "someone_replied")
+            return
+        # 顺带 @ 提问者寒暄（如“<@妙手> 大哥”）不算有人接话；要有实质文字才算回答。
+        if mentions_candidate and _is_substantive_reply(text):
             self._cancel(group, "someone_replied")
             return
         if author == candidate.user and any(word in text for word in SOLVED_WORDS):
@@ -1005,7 +1041,7 @@ class AutoAnswerer:
             try:
                 delay = int(self.settings.value("auto_admin_delay", candidate.group))
             except (TypeError, ValueError):
-                delay = 180
+                delay = int(getattr(self.config, "auto_admin_delay", 90))
             candidate.delay = max(0, delay)
             candidate.created = time.time()
             if not candidate.raw:
@@ -1237,7 +1273,7 @@ class AutoAnswerer:
                             0, int(self.settings.value("auto_admin_delay", group))
                         )
                     except (TypeError, ValueError):
-                        pending_same.delay = 180
+                        pending_same.delay = int(getattr(self.config, "auto_admin_delay", 90))
                 self._persist_pending(pending_same)
                 try:
                     loop = asyncio.get_running_loop()
@@ -1692,7 +1728,7 @@ class AutoAnswerer:
             return
         if status in ("no_hit", "blocked") or (
             not images
-            and status not in ("fixed", "intent", "agent")
+            and status not in ("fixed", "intent", "agent", "policy")
             and (score < min_score or docs < min_docs)
         ):
             self.decisions.record(
@@ -1973,7 +2009,7 @@ class AutoAnswerer:
             return (
                 "可用命令（管理员/群主）：\n"
                 "自动答 状态 / 开 / 关 / 影子\n"
-                "自动答 延迟 90 / 上限 500 / 分数 12 / 冷却 300 / 间隔 30 / 字数 900\n"
+                "自动答 延迟 45 / 上限 500 / 分数 12 / 冷却 300 / 间隔 60 / 字数 900\n"
                 "自动答 接管 开|关 / 重置\n"
                 "设置 图片 开|关 / 阈值 12 / 分段 700 / 检索 4 / 字数 1200\n"
                 "例：@MeowBot 自动答 延迟 60"
@@ -2036,7 +2072,7 @@ class AutoAnswerer:
         return (
             "用法：\n"
             "自动答 状态 / 开 / 关 / 影子\n"
-            "自动答 延迟 90 / 上限 500 / 分数 12 / 冷却 300 / 接管 开\n"
+            "自动答 延迟 45 / 上限 500 / 分数 12 / 冷却 300 / 接管 开\n"
             "自动答 重置\n"
             "设置 图片 开|关 / 阈值 12 / 分段 700"
         )

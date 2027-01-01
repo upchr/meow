@@ -434,6 +434,38 @@ class GovernanceExtendedTest(unittest.TestCase):
         self.assertEqual(backfill[old_id], 1)
         self.assertEqual(backfill[new_id], 0)
 
+    def test_semantic_review_detects_duplicate_answers(self):
+        metrics = analytics.MetricsStore(self.root / "dup.sqlite3")
+        self.addCleanup(metrics.close)
+        answer = "这是同一段足够长的重复回答内容，用来确认自动评委能够发现同问双答的问题。" * 2
+        for idx in range(2):
+            metrics.record_eval(
+                group="g1", user="u1", question="这个播放失败怎么处理",
+                answer=answer, meta={"status": "agent", "total_ms": 50},
+            )
+        rows = metrics._db.execute("SELECT id FROM evals ORDER BY id").fetchall()
+        metrics._db.execute(
+            "UPDATE evals SET ts=? WHERE id=?",
+            (time.time() - 20, rows[0][0]),
+        )
+        metrics._db.commit()
+        engine = SimpleNamespace(
+            store=SimpleNamespace(search=lambda q, top_k=5: []),
+            config=SimpleNamespace(),
+            settings=None,
+        )
+        status = SimpleNamespace(metrics=metrics, engine=engine)
+        verdict = {"ok": True, "issues": [], "reason": "可以通过"}
+        with patch.object(llm, "judge_answer", return_value=verdict) as mocked:
+            res = operations.run_semantic_reviews(status, limit=5)
+        self.assertEqual(res["reviewed"], 2)
+        self.assertEqual(res["bad"], 1)
+        self.assertEqual(mocked.call_count, 1)
+        evals = metrics.recent_evals(limit=10)
+        dup = [row for row in evals if not row["judge_ok"]]
+        self.assertEqual(len(dup), 1)
+        self.assertIn("重复回答", dup[0]["judge_issue"])
+
     def test_judge_alert_requires_sample_and_freshness(self):
         now = time.time()
         low = {

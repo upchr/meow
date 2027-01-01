@@ -244,6 +244,31 @@ def _refs_text(text: str) -> str:
     return ("参考链接：\n" + "\n".join(lines))[:500]
 
 
+def _direct_dedup_text(text: str) -> str:
+    """@bot 直答去重用的归一化文本：去 @、标点、空白和大小写差异。"""
+    raw = re.sub(r"<@[^>]+>", " ", str(text or ""))
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", raw.lower())
+
+
+def _direct_same_question(a: str, b: str) -> bool:
+    """判断两条问题是否同问（支持空 @bot 恢复出的合并上下文与原问题相互包含）。"""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long = (a, b) if len(a) <= len(b) else (b, a)
+    if len(short) >= 8 and short in long:
+        return True
+    if len(short) >= 12 and (short[:60] in long or long[:60] in short):
+        return True
+    if len(a) >= 12 and len(b) >= 12:
+        sa = {a[i:i + 2] for i in range(len(a) - 1)}
+        sb = {b[i:i + 2] for i in range(len(b) - 1)}
+        if sa and sb and len(sa & sb) / min(len(sa), len(sb)) >= 0.8:
+            return True
+    return False
+
+
 class SeenSet:
     """消息去重：网关重投或多分片可能让同一 msg_id 到达两次。"""
 
@@ -327,6 +352,8 @@ class MeowClient(botpy.Client):
         self._mention_markdown_ok = True
         self._markdown_image_ok = True
         self.seen = SeenSet()
+        self._direct_inflight: dict[tuple[str, str], dict] = {}
+        self._direct_recent: dict[tuple[str, str], list[dict]] = {}
         self.recent = RecentMessages(
             config.state_dir / "recent.sqlite3",
             ttl=config.recent_ttl,
@@ -1281,6 +1308,92 @@ class MeowClient(botpy.Client):
             count = len([m for m in items if m.get("kind") == "user_note"])
             return f"你在本群有 {count} 条个人记忆。发送「忘记我」可全部清除。"
         return ""
+
+    # -- @bot 直答去重（同群同用户 in-flight + 近 60 秒同问） ------------------
+
+    _DIRECT_DEDUP_TTL = 60.0
+
+    def _direct_state(self):
+        if not hasattr(self, "_direct_inflight"):
+            self._direct_inflight: dict[tuple[str, str], dict] = {}
+            self._direct_recent: dict[tuple[str, str], list[dict]] = {}
+        return self._direct_inflight, self._direct_recent
+
+    @staticmethod
+    def _direct_signature(text: str, images: list[str]) -> tuple[str, str]:
+        text_key = _direct_dedup_text(text)
+        image_sig = ""
+        if images:
+            joined = "".join(str(x) for x in images)
+            image_sig = hashlib.sha1(joined.encode("utf-8", "ignore")).hexdigest()[:16]
+        return text_key, image_sig
+
+    @staticmethod
+    def _direct_entry_same(text_key: str, image_sig: str, entry: dict) -> bool:
+        if image_sig != str(entry.get("img") or ""):
+            return False
+        old_text = str(entry.get("text") or "")
+        if not text_key and not old_text:
+            return True
+        return _direct_same_question(text_key, old_text)
+
+    def _direct_has_inflight(self, group: str, member: str) -> bool:
+        inflight, _ = self._direct_state()
+        return bool(inflight.get((group, member)))
+
+    def _direct_is_duplicate(
+        self, group: str, member: str, text_key: str, image_sig: str, *, any_inflight: bool = False,
+    ) -> bool:
+        if not group or not member:
+            return False
+        inflight, recent = self._direct_state()
+        key = (group, member)
+        current = inflight.get(key)
+        if current:
+            if any_inflight:
+                return True
+            if self._direct_entry_same(text_key, image_sig, current):
+                return True
+        now = time.time()
+        rows = [
+            row for row in recent.get(key, [])
+            if now - float(row.get("ts") or 0) <= self._DIRECT_DEDUP_TTL
+        ]
+        if rows:
+            recent[key] = rows
+        else:
+            recent.pop(key, None)
+        for row in rows:
+            if self._direct_entry_same(text_key, image_sig, row):
+                return True
+        return False
+
+    def _direct_start(
+        self, group: str, member: str, text_key: str, image_sig: str, token: str,
+    ) -> None:
+        inflight, _ = self._direct_state()
+        inflight[(group, member)] = {
+            "text": text_key, "img": image_sig, "ts": time.time(), "token": token,
+        }
+
+    def _direct_finish(
+        self, group: str, member: str, text_key: str, image_sig: str,
+        token: str, *, remember: bool = True,
+    ) -> None:
+        inflight, recent = self._direct_state()
+        key = (group, member)
+        current = inflight.get(key)
+        if current and current.get("token") == token:
+            inflight.pop(key, None)
+        if not remember:
+            return
+        now = time.time()
+        rows = [
+            row for row in recent.get(key, [])
+            if now - float(row.get("ts") or 0) <= self._DIRECT_DEDUP_TTL
+        ]
+        rows.append({"text": text_key, "img": image_sig, "ts": now})
+        recent[key] = rows[-8:]
 
     async def _answer_with_ack(
         self,
@@ -2267,6 +2380,17 @@ class MeowClient(botpy.Client):
                 and member_id
                 and group_id
             ):
+                # 该用户已有直答在跑时，空 @bot 只是在催/重复触发，不能另起一轮 LLM。
+                if self._direct_has_inflight(group_id, member_id):
+                    log.info(
+                        "空 @bot 命中处理中任务，跳过重复触发 group=%s user=%s mid=%s",
+                        group_id, member_id, message_id,
+                    )
+                    event_log.event(
+                        event="answer_dedup", group=group_id, user=member_id,
+                        mid=message_id, reason="inflight_bare_at",
+                    )
+                    return
                 recovered = self._recent_self_context(
                     group_id, member_id, message_id, minutes=10, limit=8,
                 )
@@ -2415,9 +2539,32 @@ class MeowClient(botpy.Client):
                 event_log.event(event="help", group=group_id, user=member_id)
                 return
 
-            answer, answer_start_seq = await self._answer_with_ack(
-                message, group_id, member_id, question, images, user_question,
-                message_id=message_id,
+            dedup_text = user_question or question
+            text_key, image_sig = self._direct_signature(dedup_text, images)
+            if self._direct_is_duplicate(group_id, member_id, text_key, image_sig):
+                log.info(
+                    "重复 @bot 已拦截 group=%s user=%s mid=%s",
+                    group_id, member_id, message_id,
+                )
+                event_log.event(
+                    event="answer_dedup", group=group_id, user=member_id,
+                    mid=message_id, reason="duplicate_question",
+                )
+                return
+            dedup_token = message_id or f"{time.time():.6f}"
+            self._direct_start(group_id, member_id, text_key, image_sig, dedup_token)
+            try:
+                answer, answer_start_seq = await self._answer_with_ack(
+                    message, group_id, member_id, question, images, user_question,
+                    message_id=message_id,
+                )
+            except Exception:
+                self._direct_finish(
+                    group_id, member_id, text_key, image_sig, dedup_token, remember=False,
+                )
+                raise
+            self._direct_finish(
+                group_id, member_id, text_key, image_sig, dedup_token, remember=True,
             )
             status = answer.meta.get("status") or ""
             followup = answer.meta.get("followup")

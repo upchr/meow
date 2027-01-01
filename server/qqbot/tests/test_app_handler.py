@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,6 +102,137 @@ class HandlerTest(unittest.IsolatedAsyncioTestCase):
         await client.on_group_message_create(dict(data))
         self.assertEqual(len(client.auto.observed), 1)
         self.assertEqual(client.auto.considered, [("g1", "m_dup")])
+
+    async def test_duplicate_at_question_while_inflight_sends_once(self):
+        class BlockingEngine(FakeEngine):
+            def __init__(self):
+                super().__init__()
+                self.started = threading.Event()
+                self.release = threading.Event()
+                self.calls = 0
+                self._lock = threading.Lock()
+
+            def answer(self, *args, **kwargs):
+                with self._lock:
+                    self.calls += 1
+                self.started.set()
+                self.release.wait(3)
+                return super().answer(*args, **kwargs)
+
+        client = MeowClient.__new__(MeowClient)
+        client.config = FakeConfig()
+        client.engine = BlockingEngine()
+        client.limiter = FakeLimiter()
+        client.status = SimpleNamespace(quote_event=lambda *a: None)
+        client.feedback = None
+        client.misses = None
+        client.interactions = None
+        client.recent = RecentMessages()
+        client.seen = SeenSet()
+        client._unseen_groups = set()
+        client._logged_groups = set()
+        sent = []
+
+        async def fake_send(message, text, question="", status="", prefer_image=True, meta=None):
+            sent.append(text)
+            return "text"
+
+        client._send = fake_send
+
+        def make_msg(mid, content):
+            message = SimpleNamespace(
+                group_openid="g1",
+                author=SimpleNamespace(member_openid="u1"),
+                id=mid,
+                content=content,
+                attachments=[],
+            )
+            raw = {
+                "id": mid,
+                "group_openid": "g1",
+                "content": content,
+                "author": {"member_openid": "u1"},
+                "attachments": [],
+                "message_reference": {},
+            }
+            return message, raw
+
+        m1, r1 = make_msg("m1", "这个播放失败怎么处理")
+        task1 = asyncio.create_task(client.on_group_at_message_create(m1, r1))
+        await asyncio.to_thread(client.engine.started.wait, 2)
+        m2, r2 = make_msg("m2", "这个播放失败怎么处理")
+        task2 = asyncio.create_task(client.on_group_at_message_create(m2, r2))
+        await asyncio.sleep(0.05)
+        client.engine.release.set()
+        await asyncio.gather(task1, task2)
+        self.assertEqual(client.engine.calls, 1)
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0].startswith("测试回答"))
+
+    async def test_bare_at_while_inflight_skips_duplicate(self):
+        class BlockingEngine(FakeEngine):
+            def __init__(self):
+                super().__init__()
+                self.started = threading.Event()
+                self.release = threading.Event()
+                self.calls = 0
+
+            def answer(self, *args, **kwargs):
+                self.calls += 1
+                self.started.set()
+                self.release.wait(3)
+                return super().answer(*args, **kwargs)
+
+        client = MeowClient.__new__(MeowClient)
+        client.config = FakeConfig()
+        client.engine = BlockingEngine()
+        client.limiter = FakeLimiter()
+        client.status = SimpleNamespace(quote_event=lambda *a: None)
+        client.feedback = None
+        client.misses = None
+        client.interactions = None
+        client.recent = RecentMessages()
+        client.seen = SeenSet()
+        client._unseen_groups = set()
+        client._logged_groups = set()
+        client.recent.put("g1", "m_prev", "u1", "meow.playFailure.v1 播放失败怎么处理")
+        sent = []
+
+        async def fake_send(message, text, question="", status="", prefer_image=True, meta=None):
+            sent.append(text)
+            return "text"
+
+        client._send = fake_send
+
+        def make_bare(mid):
+            message = SimpleNamespace(
+                group_openid="g1",
+                author=SimpleNamespace(member_openid="u1"),
+                id=mid,
+                content="",
+                attachments=[],
+            )
+            raw = {
+                "id": mid,
+                "group_openid": "g1",
+                "content": "",
+                "author": {"member_openid": "u1"},
+                "attachments": [],
+                "message_reference": {},
+            }
+            return message, raw
+
+        m1, r1 = make_bare("m_bare1")
+        task1 = asyncio.create_task(client.on_group_at_message_create(m1, r1))
+        await asyncio.to_thread(client.engine.started.wait, 2)
+        m2, r2 = make_bare("m_bare2")
+        task2 = asyncio.create_task(client.on_group_at_message_create(m2, r2))
+        await asyncio.sleep(0.05)
+        client.engine.release.set()
+        await asyncio.gather(task1, task2)
+        self.assertEqual(client.engine.calls, 1)
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0].startswith("测试回答"))
 
     async def test_short_question_gets_answer(self):
         client = MeowClient.__new__(MeowClient)

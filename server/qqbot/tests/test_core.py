@@ -223,6 +223,12 @@ class FactsTest(unittest.TestCase):
         self.assertIsNone(facts.answer("怎么离线下载"))
         self.assertIsNone(facts.answer("下载整季怎么用"))
         self.assertIsNone(facts.answer("缓存下载在哪里看"))
+        # 音乐下载/直链、Node 独立安装包属于功能/运行时问题，不是客户端安装包下载
+        self.assertIsNone(facts.answer("音乐模块的下载，从哪播放"))
+        self.assertIsNone(facts.answer("音乐模块的下载，在哪显示"))
+        self.assertIsNone(facts.answer("迅雷云盘走的直链，还是下载转播"))
+        self.assertIsNone(facts.answer("node 有单独的链接吗？我要独立安装包。"))
+        self.assertIn("下载页", facts.answer("怎么下载安装包"))
         # 问“作者开源了什么项目”不是问许可证；下载失败是排障
         self.assertIsNone(facts.answer("作者都开源了什么项目"))
         self.assertIsNone(facts.answer("应用作者是谁，开源项目还有哪些"))

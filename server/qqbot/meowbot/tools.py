@@ -679,6 +679,13 @@ class Toolbox:
         ))[:8]
         # 只提取 HTTP 4xx/5xx 状态码，避免把 127.0.0.1 里的 127 误当错误码
         codes = list(dict.fromkeys(re.findall(r"\b(?:HTTP\s*)?([45]\d{2})\b", sample)))[:8]
+        play_codes = list(dict.fromkeys(
+            re.findall(r"\bPLAY_[A-Z0-9_]{2,}\b", sample)
+        ))[:8]
+        json_codes = list(dict.fromkeys(
+            re.findall(r'"(?:code|errorCode|reason|stage)"\s*:\s*"([^"]{1,80})"', sample)
+        ))[:8]
+        play_failure = bool(re.search(r"meow\.playFailure\.v1|playFailure", sample))
         env_fields: dict[str, str] = {}
         for key, label in (
             ("端型", "端型"),
@@ -715,7 +722,23 @@ class Toolbox:
         category = ""
         directions: list[str] = []
         category_basis = ""
-        if log_noise and not real_playback_error:
+        if play_codes or play_failure:
+            category = "播放失败 / 换线错误"
+            basis_codes = play_codes + [x for x in json_codes if x not in play_codes]
+            category_basis = (
+                "检测到结构化播放错误码：" + "、".join(basis_codes[:6])
+                if basis_codes else "检测到 meow.playFailure.v1 播放失败结构"
+            )
+            directions = [
+                "优先按结构化错误码/JSON 字段定位，不要照抄截图底部“技术详情/本地缓存接口 404/后端未就绪”等概括文案当根因",
+                "播放错误页看「播放错误」「换线错误」两行，先换线/换源对比并检查网络与代理",
+            ]
+            if "PLAY_HLS_NO_FRAGMENT" in play_codes:
+                directions = [
+                    "PLAY_HLS_NO_FRAGMENT 表示 HLS 分片超时没加载出来（stall 假死），优先换线/换源并检查网络或代理",
+                    "截图底部“本地缓存接口 404/后端未就绪”只是兜底说明，不是这个错误码的根因；以播放错误码为准",
+                ]
+        elif log_noise and not real_playback_error:
             category = "日志噪声 / 启动后台告警（不影响播放/弹幕）"
             category_basis = "文本命中 cli:plugin stderr / 更新检查 curl / img.test.com / CreateProcess 等启动日志特征"
             directions = [
@@ -817,6 +840,15 @@ class Toolbox:
             lines.append("- 版本线索：" + "、".join(versions))
         if ports:
             lines.append("- 端口线索：" + "、".join(ports))
+        if play_codes or json_codes or play_failure:
+            code_text = "、".join(
+                (play_codes + [x for x in json_codes if x not in play_codes])[:8]
+            )
+            if play_failure:
+                code_text = (code_text + "（meow.playFailure.v1）").strip()
+            if not code_text:
+                code_text = "meow.playFailure.v1"
+            lines.append("- 结构化播放错误码：" + code_text)
         if codes:
             lines.append("- 错误码线索：" + "、".join(codes))
         if urls:

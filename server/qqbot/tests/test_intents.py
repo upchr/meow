@@ -112,7 +112,11 @@ class IntentMatchTest(unittest.TestCase):
     def test_source_request_policy_refuses_without_hub(self):
         config = Config.from_env(require_credentials=False)
         facts = Facts(config.group_no, config.site_base, config.version)
-        for q in ("哪里获取源", "求源", "有源吗", "谁有源包分享一下", "聚合源地址是什么", "源地址发我", "推荐几个源"):
+        for q in (
+            "哪里获取源", "求源", "有源吗", "谁有源包分享一下", "聚合源地址是什么",
+            "源地址发我", "推荐几个源", "请问哪里有片源", "找片源找不到",
+            "请问哪里有片源\n我是苹果的测载\n找片源找不到",
+        ):
             answer = facts.answer(q)
             self.assertIsNotNone(answer, q)
             self.assertIn("不提供源", answer, q)
@@ -132,6 +136,7 @@ class IntentMatchTest(unittest.TestCase):
             "源站被墙，代理怎么配",
             "聚合源导入后为什么不是全部仓",
             "源包格式是什么",
+            "片源格式是什么",
         ):
             self.assertFalse(is_source_request(q), q)
 

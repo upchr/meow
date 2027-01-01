@@ -223,6 +223,21 @@ class ToolboxTest(unittest.TestCase):
         self.assertIn("问题分类：源导入", result.content)
         self.assertIn("html", result.content.lower())
 
+    def test_parse_diagnostics_prefers_play_error_code_over_generic_detail(self):
+        text = (
+            "播放失败\\n"
+            "错误码：PLAY_HLS_NO_FRAGMENT\\n"
+            "技术详情：本地缓存接口 404，后端未就绪\\n"
+            '{"schema":"meow.playFailure.v1","code":"PLAY_HLS_NO_FRAGMENT"}'
+        )
+        result = self.tools.run(
+            "parse_diagnostics", '{"text":"' + text.replace('"', '\\"') + '"}', "u1"
+        )
+        self.assertIn("播放失败", result.content)
+        self.assertIn("结构化播放错误码：PLAY_HLS_NO_FRAGMENT", result.content)
+        self.assertIn("meow.playFailure.v1", result.content)
+        self.assertIn("不是这个错误码的根因", result.content)
+
     def test_parse_diagnostics_classifies_startup_log_noise(self):
         text = (
             "WARN cli:update 拉取更新清单失败（curl 退出码 6）\\n"

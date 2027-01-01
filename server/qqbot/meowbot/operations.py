@@ -178,6 +178,44 @@ def suggest_docs(engine, question: str, top_k: int = 3) -> list[dict]:
     return out
 
 
+def _judge_text_key(text: str) -> str:
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", str(text or "").lower())
+
+
+def _judge_answer_similarity(a: str, b: str) -> float:
+    """字数较多的回答是否高度重复；用于发现同问双答的漏报。"""
+    aa, bb = _judge_text_key(a), _judge_text_key(b)
+    if not aa or not bb:
+        return 0.0
+    if aa == bb:
+        return 1.0
+    short, long = (aa, bb) if len(aa) <= len(bb) else (bb, aa)
+    if len(short) >= 20 and short in long:
+        return 0.95
+    if len(aa) < 20 or len(bb) < 20:
+        return 0.0
+    sa = {aa[i:i + 2] for i in range(len(aa) - 1)}
+    sb = {bb[i:i + 2] for i in range(len(bb) - 1)}
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / min(len(sa), len(sb))
+
+
+def _judge_source_context(row: dict) -> str:
+    parts: list[str] = []
+    source = str(row.get("source") or "").strip()
+    if source:
+        parts.append(f"回答来源/调用工具：{source}")
+    status = str(row.get("status") or "").strip()
+    if status:
+        parts.append(f"回答状态：{status}")
+    if row.get("faq_guard"):
+        parts.append(f"手册守卫：{row.get('faq_guard')}")
+    if row.get("multimodal"):
+        parts.append("本题含图片/截图输入（评审看不到原图，不要仅凭猜测图片内容判错）")
+    return "\n".join(parts)
+
+
 def run_semantic_reviews(status, limit: int = 3) -> dict:
     """抽样语义复核：让模型对照检索资料检查近期回答是否事实正确/答非所问。"""
     result = {"reviewed": 0, "ok": 0, "bad": 0, "failed": 0}
@@ -189,6 +227,10 @@ def run_semantic_reviews(status, limit: int = 3) -> dict:
         rows = metrics.pending_judges(limit=max(1, min(10, int(limit))))
     except Exception:
         return result
+    try:
+        recent_rows = metrics.recent_evals(limit=120, days=1)
+    except Exception:
+        recent_rows = []
     for row in rows:
         question = row.get("question") or ""
         age = time.time() - float(row.get("ts") or 0)
@@ -200,6 +242,29 @@ def run_semantic_reviews(status, limit: int = 3) -> dict:
             )
             result["reviewed"] += 1
             result["ok"] += 1
+            continue
+        # 同群同人 5 分钟内出现高度重复的回答：直接判重复，不再让模型因看不到历史而漏报。
+        duplicate_of = None
+        for other in recent_rows:
+            if other.get("id") == row.get("id"):
+                continue
+            if other.get("group") != row.get("group") or other.get("user") != row.get("user"):
+                continue
+            delta = float(row.get("ts") or 0) - float(other.get("ts") or 0)
+            if delta <= 0 or delta > 300:
+                continue
+            if _judge_answer_similarity(row.get("answer") or "", other.get("answer") or "") >= 0.75:
+                duplicate_of = other
+                break
+        if duplicate_of is not None:
+            wait_s = int(float(row.get("ts") or 0) - float(duplicate_of.get("ts") or 0))
+            metrics.record_judge(
+                row["id"], False, ["重复回答"],
+                f"与 {wait_s} 秒前的回答高度重复",
+                status="done", backfill=backfill,
+            )
+            result["reviewed"] += 1
+            result["bad"] += 1
             continue
         evidence = ""
         try:
@@ -217,6 +282,7 @@ def run_semantic_reviews(status, limit: int = 3) -> dict:
                 row.get("answer") or "",
                 evidence,
                 getattr(engine, "settings", None),
+                context=_judge_source_context(row),
             )
         except Exception:
             verdict = None

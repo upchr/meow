@@ -205,6 +205,19 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         actions = [item["action"] for item in self.decisions.recent(10)]
         self.assertIn("sent", actions)
 
+    async def test_policy_status_sends_refusal_without_docs(self):
+        engine = FakeEngine(
+            status="policy", text="猫窝不提供源，也不提供盗版内容。", score=0.0, docs=0,
+        )
+        auto = self.make(engine=engine)
+        auto.consider("g1", msg("m1", "请问哪里有片源"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("不提供源", self.sent[0]["text"])
+        actions = [item["action"] for item in self.decisions.recent(10)]
+        self.assertIn("sent", actions)
+        self.assertNotIn("skipped", actions)
+
     async def test_auto_answer_ask_user_then_short_followup_answers(self):
         engine = FakeEngine(
             status="agent_ask",
@@ -809,6 +822,24 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         cancelled = [item for item in self.decisions.recent(10) if item["action"] == "cancelled"]
         self.assertEqual(cancelled[0]["reason"], "someone_replied")
 
+    async def test_mention_greeting_does_not_cancel(self):
+        auto = self.make()
+        auto.settings.set("auto_delay", 0.2, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        auto.observe(
+            "g1",
+            msg(
+                "m2",
+                "<@u1> 大哥",
+                user="u2",
+                mentions=[{"member_openid": "u1", "is_you": False}],
+            ),
+        )
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.sent), 1)
+        actions = [item["action"] for item in self.decisions.recent(10)]
+        self.assertNotIn("cancelled", actions)
+
     async def test_quote_reference_cancels(self):
         auto = self.make()
         auto.settings.set("auto_delay", 0.2, "g1")
@@ -859,6 +890,33 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [])
         cancelled = [item for item in self.decisions.recent(10) if item["action"] == "cancelled"]
         self.assertEqual(cancelled[0]["reason"], "admin_replied")
+
+    async def test_admin_reply_to_other_does_not_cancel(self):
+        auto = self.make()
+        auto.settings.set("auto_delay", 0.2, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        auto.observe(
+            "g1",
+            msg(
+                "m2",
+                "<@u2> 这个我看看",
+                user="admin1",
+                mentions=[{"member_openid": "u2", "is_you": False}],
+            ),
+        )
+        auto.observe(
+            "g1",
+            msg(
+                "m3",
+                "这个我看看",
+                user="admin1",
+                reference={"message_id": "m_other"},
+            ),
+        )
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.sent), 1)
+        actions = [item["action"] for item in self.decisions.recent(10)]
+        self.assertNotIn("cancelled", actions)
 
     async def test_asker_solved_cancels(self):
         auto = self.make()
