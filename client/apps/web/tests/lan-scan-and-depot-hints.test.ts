@@ -246,6 +246,17 @@ describe('Guard 适配器：ext 必须一路传到 init', () => {
     expect(serve).toContain('init FAIL')
   })
 
+  it('companion 不关闭远程字节码校验，宿主继续保留该豁免（issue #40）', () => {
+    const start = shell.indexOf('new ProcessBuilder(java')
+    expect(start).toBeGreaterThan(0)
+    const end = shell.indexOf('pb.redirectErrorStream', start)
+    const launch = shell.slice(start, end)
+    expect(launch).not.toContain('-XX:-BytecodeVerificationRemote')
+    expect(launch).not.toContain('-XX:+UnlockDiagnosticVMOptions')
+    const manifest = readRepo('server/plugin-manifests/apiserver.manifest.json')
+    expect(manifest).toContain('-XX:-BytecodeVerificationRemote')
+  })
+
   it('Android 桩覆盖 Guard 载荷高频引用', () => {
     for (const rel of [
       'server/host/src/android/widget/Button.java',

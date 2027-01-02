@@ -504,6 +504,11 @@ curl -s localhost:30011/api/health                                    # 运行�
   原因：外部源包的类多是 dex2jar 转出来的，stackmap 不完整，默认校验直接
   `VerifyError: Expecting a stackmap frame at branch target`。只关"远程类"校验，
   JDK 自带类仍校验。
+  - **Guard companion 例外**：`GuardShell.Companion.start` 启动 `jvm.GuardServeMain`
+    **不能**带这两个参数。壳载荷是 dex2jar 产出的 Java 6 class（major 50），关掉远程
+    校验后 `PayloadFix.repairAll` 预热 `<clinit>` 会在 HotSpot `generateOopMap` 致命崩溃
+    （Windows Temurin 17 实测，issue #40）；companion 只加载我们自己解壳修补的载荷，
+    保持默认校验即可。不要把宿主的参数同步给 companion。
 - **★ Spider 基类 ABI 与 android stub 是 JVM 加载外部 jar 的前提**：
   `crawler/Spider` 必须有 `static Dns safeDns()`（返回非 null，用 `Dns.SYSTEM`）、
   `getActivity()`、`getProxyUrl()`×2、`proxy(Map)`、`siteKey` 字段；
