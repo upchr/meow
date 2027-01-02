@@ -89,8 +89,8 @@ export function createPanQr(site = 'quark', shell = 'web'): Promise<PanQr> {
   })
 }
 
-/** scanned：已扫码但还没点确认（123 / 115 / 百度可返回这个中间态）。 */
-export type PanPollState = 'pending' | 'scanned' | 'success' | 'expired' | 'canceled'
+/** scanned：已扫码但还没点确认（123 / 115 / 百度可返回这个中间态）；error：上游异常，需重新获取。 */
+export type PanPollState = 'pending' | 'scanned' | 'success' | 'expired' | 'canceled' | 'error'
 
 export function pollPanQr(
   site: string,

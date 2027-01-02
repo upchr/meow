@@ -473,8 +473,11 @@ async function runPoll(epoch: number): Promise<void> {
       emit('close')
     } else if (r.state === 'scanned') {
       tip.value = '已扫码，请在手机上确认登录'
-    } else if (r.state === 'expired' || r.state === 'canceled') {
-      expireQr(r.msg || (r.state === 'canceled' ? '已取消登录，请重新扫码' : '二维码已过期，请重新获取'))
+    } else if (r.state === 'expired' || r.state === 'canceled' || r.state === 'error') {
+      const fallback = r.state === 'error'
+        ? '扫码服务异常，请重新获取二维码'
+        : r.state === 'canceled' ? '已取消登录，请重新扫码' : '二维码已过期，请重新获取'
+      expireQr(r.msg || fallback)
     }
   } catch {
     // 单次轮询失败不打断：偶发网络抖动 / 切后台导致的超时不改二维码状态，

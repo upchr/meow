@@ -440,7 +440,7 @@ const STATUS_MULTI = vi.hoisted(() => ({
   ],
 }))
 
-function stubFetchMulti(pollState = 'pending'): void {
+function stubFetchMulti(pollState = 'pending', pollMsg = ''): void {
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const url = String(input)
     const json = (body: unknown) => ({
@@ -450,7 +450,7 @@ function stubFetchMulti(pollState = 'pending'): void {
       text: async () => JSON.stringify(body),
     })
     if (url.includes('/api/pan/status')) return json(STATUS_MULTI)
-    if (url.includes('/api/pan/qrcode/poll')) return json({ ok: true, state: pollState })
+    if (url.includes('/api/pan/qrcode/poll')) return json({ ok: true, state: pollState, msg: pollMsg })
     if (url.includes('/api/pan/qrcode')) {
       return json({
         ok: true,
@@ -469,8 +469,8 @@ describe('网盘登录弹层：多方式切换与扫码状态', async () => {
   const { mount } = await import('@vue/test-utils')
   const Dialog = (await import('../src/components/common/PanLoginDialog.vue')).default
 
-  async function openWith(site: string, pollState = 'pending') {
-    stubFetchMulti(pollState)
+  async function openWith(site: string, pollState = 'pending', pollMsg = '') {
+    stubFetchMulti(pollState, pollMsg)
     const w = mount(Dialog, { props: { open: true, site } })
     await new Promise((r) => setTimeout(r, 20))
     await w.vm.$nextTick()
@@ -557,6 +557,15 @@ describe('网盘登录弹层：多方式切换与扫码状态', async () => {
     await new Promise((r) => setTimeout(r, 1600))
     await w.vm.$nextTick()
     expect(document.body.textContent || '').toContain('已扫码，请在手机上确认登录')
+    w.unmount()
+  })
+
+  it('扫码上游异常时展示后端原因并停止轮询', async () => {
+    const w = await openWith('uc', 'error', 'UC 扫码服务异常，请重新获取二维码')
+    await new Promise((r) => setTimeout(r, 1600))
+    await w.vm.$nextTick()
+    expect(document.body.textContent || '').toContain('UC 扫码服务异常，请重新获取二维码')
+    expect(document.body.textContent || '').not.toContain('剩余 3:')
     w.unmount()
   })
 })

@@ -74,6 +74,77 @@ public final class PanQrPollSelfTest {
         JSONObject missing = poll("tok-not-exist");
         check("unknown token stays expired", "expired".equals(missing.optString("state")));
 
+        // 各家扫码上游状态解析：已知中间态保持原行为，未知状态/缺票据必须明确报错
+        check("quark pending", "pending".equals(
+                PanRoutes.classifyQuarkTicket(new JSONObject().put("status", 50004001)).optString("state")));
+        check("quark expired", "expired".equals(
+                PanRoutes.classifyQuarkTicket(new JSONObject().put("status", 50004002)).optString("state")));
+        JSONObject qErr = PanRoutes.classifyQuarkTicket(new JSONObject().put("status", 123456));
+        check("quark unknown status surfaces error",
+                "error".equals(qErr.optString("state")) && !qErr.optString("msg").isEmpty());
+        JSONObject qMissing = PanRoutes.classifyQuarkTicket(new JSONObject().put("status", 2000000)
+                .put("data", new JSONObject().put("members", new JSONObject())));
+        check("quark missing ticket surfaces error", "error".equals(qMissing.optString("state")));
+        JSONObject qOk = PanRoutes.classifyQuarkTicket(new JSONObject().put("status", 2000000)
+                .put("data", new JSONObject().put("members", new JSONObject().put("service_ticket", "qtk"))));
+        check("quark ticket ok", "ok".equals(qOk.optString("state")) && "qtk".equals(qOk.optString("ticket")));
+
+        check("uc pending", "pending".equals(
+                PanRoutes.classifyUcTicket(new JSONObject().put("status", 50004001)).optString("state")));
+        check("uc expired", "expired".equals(
+                PanRoutes.classifyUcTicket(new JSONObject().put("status", 50004002)).optString("state")));
+        check("uc unknown status surfaces error", "error".equals(
+                PanRoutes.classifyUcTicket(new JSONObject().put("status", 123456)).optString("state")));
+        check("uc missing ticket surfaces error", "error".equals(
+                PanRoutes.classifyUcTicket(new JSONObject().put("status", 2000000)).optString("state")));
+
+        check("123 pending", "pending".equals(PanRoutes.classify123Poll(new JSONObject().put("code", 0)
+                .put("data", new JSONObject().put("loginStatus", 0))).optString("state")));
+        check("123 scanned", "scanned".equals(PanRoutes.classify123Poll(new JSONObject().put("code", 0)
+                .put("data", new JSONObject().put("loginStatus", 1))).optString("state")));
+        check("123 canceled", "canceled".equals(PanRoutes.classify123Poll(new JSONObject().put("code", 0)
+                .put("data", new JSONObject().put("loginStatus", 2))).optString("state")));
+        check("123 expired", "expired".equals(PanRoutes.classify123Poll(new JSONObject().put("code", 0)
+                .put("data", new JSONObject().put("loginStatus", 4))).optString("state")));
+        check("123 unknown loginStatus surfaces error", "error".equals(PanRoutes.classify123Poll(
+                new JSONObject().put("code", 0).put("data", new JSONObject().put("loginStatus", 9))).optString("state")));
+        check("123 missing data surfaces error", "error".equals(
+                PanRoutes.classify123Poll(new JSONObject().put("code", 0)).optString("state")));
+        check("123 error code surfaces error", "error".equals(PanRoutes.classify123Poll(
+                new JSONObject().put("code", 400).put("message", "bad")).optString("state")));
+        JSONObject c123Ok = PanRoutes.classify123Poll(new JSONObject().put("code", 0)
+                .put("data", new JSONObject().put("loginStatus", 3).put("token", "t123").put("scanPlatform", 1)));
+        check("123 token ok", "ok".equals(c123Ok.optString("state")) && "t123".equals(c123Ok.optString("token")));
+
+        check("115 waiting shape stays pending", "pending".equals(PanRoutes.classify115Status(
+                new JSONObject().put("state", 1).put("code", 0).put("data", new JSONObject())).optString("state")));
+        check("115 scanned", "scanned".equals(PanRoutes.classify115Status(new JSONObject().put("data",
+                new JSONObject().put("status", 1))).optString("state")));
+        check("115 expired", "expired".equals(PanRoutes.classify115Status(new JSONObject().put("data",
+                new JSONObject().put("status", -1))).optString("state")));
+        check("115 canceled", "canceled".equals(PanRoutes.classify115Status(new JSONObject().put("data",
+                new JSONObject().put("status", -2))).optString("state")));
+        check("115 confirmed ok", "ok".equals(PanRoutes.classify115Status(new JSONObject().put("data",
+                new JSONObject().put("status", 2))).optString("state")));
+        check("115 unknown status surfaces error", "error".equals(PanRoutes.classify115Status(new JSONObject()
+                .put("data", new JSONObject().put("status", 8))).optString("state")));
+        check("115 bad envelope surfaces error", "error".equals(PanRoutes.classify115Status(
+                new JSONObject().put("state", 0).put("code", 0).put("data", new JSONObject())).optString("state")));
+
+        check("baidu pending", "pending".equals(
+                PanRoutes.classifyBaiduUnicast(new JSONObject().put("errno", 1)).optString("state")));
+        check("baidu scanned", "scanned".equals(PanRoutes.classifyBaiduUnicast(new JSONObject().put("errno", 0)
+                .put("channel_v", new JSONObject().put("status", 1))).optString("state")));
+        JSONObject bOk = PanRoutes.classifyBaiduUnicast(new JSONObject().put("errno", 0)
+                .put("channel_v", new JSONObject().put("status", 0).put("v", "bduss-tk")));
+        check("baidu bduss ok", "ok".equals(bOk.optString("state")) && "bduss-tk".equals(bOk.optString("bduss")));
+        check("baidu unknown channel status surfaces error", "error".equals(PanRoutes.classifyBaiduUnicast(
+                new JSONObject().put("errno", 0).put("channel_v", new JSONObject().put("status", 9))).optString("state")));
+        check("baidu errno error surfaces error", "error".equals(
+                PanRoutes.classifyBaiduUnicast(new JSONObject().put("errno", 5)).optString("state")));
+        check("baidu missing channel surfaces error", "error".equals(
+                PanRoutes.classifyBaiduUnicast(new JSONObject().put("errno", 0)).optString("state")));
+
         sessions.remove("tok-self");
         if (failed > 0) {
             System.out.println("FAILED " + failed);
