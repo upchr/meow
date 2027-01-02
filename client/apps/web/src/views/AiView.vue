@@ -11,9 +11,11 @@
  */
 import { computed } from 'vue'
 import AiPanel from '@/components/ai/AiPanel.vue'
+import { isTvShell } from '@/compat/shell'
 import { musicPlayer } from '@/stores/musicPlayer'
 
-const hasMusicMini = computed(() => !!musicPlayer.current)
+/** TV 壳的迷你条只在音乐模块显示（App.vue），AI 页不会重叠；桌面/手机仍需给输入框让位 */
+const hasMusicMini = computed(() => !isTvShell() && !!musicPlayer.current)
 </script>
 
 <style scoped>
@@ -33,8 +35,8 @@ const hasMusicMini = computed(() => !!musicPlayer.current)
 }
 /*
  * 底部悬浮的音乐迷你条（z-index 高于面板）在 AI 页会盖住底部输入框：
- * TV 上迷你条高约 3.9rem + 底部 0.9rem，手机端还要再让出底栏上方的 3.4rem。
- * 有歌时给页面底部留出同等高度，输入框和“发送”不会再被挡住，也能正常聚焦。
+ * 桌面端迷你条高约 3.4rem + 底部 0.75rem，手机端还要再让出底栏上方的 3.4rem。
+ * 非 TV 壳有歌时给页面底部留出同等高度，输入框和“发送”不会再被挡住，也能正常聚焦。
  */
 .ai-page.ai-page-with-mini {
   padding-bottom: 5.5rem;
