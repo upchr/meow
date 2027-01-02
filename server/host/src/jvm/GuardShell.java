@@ -255,8 +255,14 @@ public final class GuardShell {
                 if (libs != null) cp.append(File.pathSeparator).append(new File(libs, "*").getAbsolutePath());
                 cp.append(File.pathSeparator).append(helper.getAbsolutePath());
                 int proxyPort = Integer.getInteger("meow.guard.proxyPort", core.Jars.proxyPort());
+                /*
+                 * companion 不能带 -XX:-BytecodeVerificationRemote（宿主 ApiServer 才需要）：
+                 * 壳载荷是 dex2jar 产出的 Java 6 class（major 50），关掉远程校验后
+                 * PayloadFix.repairAll 在 <clinit> 预热时会触发 HotSpot
+                 * generateOopMap 致命崩溃（Windows Temurin 17 实测，issue #40）。
+                 * companion 只加载我们自己解壳、修补过的载荷，默认校验可通过。
+                 */
                 ProcessBuilder pb = new ProcessBuilder(java, "-Dfile.encoding=UTF-8",
-                        "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote",
                         "-cp", cp.toString(), "jvm.GuardServeMain",
                         payload.getAbsolutePath(), String.valueOf(proxyPort),
                         shellJar == null ? "" : shellJar.getAbsolutePath());
