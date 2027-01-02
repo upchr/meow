@@ -27,16 +27,16 @@ describe('autoNextMode 三态', () => {
     __resetPrefsCache()
   })
 
-  it('默认是倒计时 5 秒', () => {
+  it('默认是立即连播（倒计时秒数仍保留 5 秒供切回倒计时使用）', () => {
     const p = getPrefs()
-    expect(p.autoNextMode).toBe('countdown')
+    expect(p.autoNextMode).toBe('immediate')
     expect(p.autoNextDelay).toBe(5)
   })
 
-  it('老数据 autoNext=true 迁移成倒计时（保持"会自动播"的行为）', () => {
+  it('老数据 autoNext=true 迁移成立即连播（沿用旧版自动播下一集的行为）', () => {
     localStorage.setItem('meow.prefs', JSON.stringify({ autoNext: true }))
     __resetPrefsCache()
-    expect(getPrefs().autoNextMode).toBe('countdown')
+    expect(getPrefs().autoNextMode).toBe('immediate')
   })
 
   it('老数据 autoNext=false 迁移成不自动', () => {
@@ -51,13 +51,13 @@ describe('autoNextMode 三态', () => {
     getPrefs()
     const raw = JSON.parse(localStorage.getItem('meow.prefs') || '{}')
     expect(raw.autoNext).toBeUndefined()
-    expect(raw.autoNextMode).toBe('countdown')
+    expect(raw.autoNextMode).toBe('immediate')
   })
 
-  it('非法枚举值回落到倒计时', () => {
+  it('非法枚举值回落到立即连播', () => {
     localStorage.setItem('meow.prefs', JSON.stringify({ autoNextMode: 'wtf' }))
     __resetPrefsCache()
-    expect(getPrefs().autoNextMode).toBe('countdown')
+    expect(getPrefs().autoNextMode).toBe('immediate')
   })
 
   it('倒计时秒数夹在 3–30 之间', () => {
@@ -80,6 +80,27 @@ describe('autoNextMode 三态', () => {
   it('默认值里不再有 autoNext', () => {
     expect('autoNext' in DEFAULTS).toBe(false)
     expect('autoNextMode' in DEFAULTS).toBe(true)
+  })
+})
+
+describe('skipCountdown 默认值', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    __resetPrefsCache()
+  })
+
+  it('默认立即跳（0 秒）', () => {
+    expect(DEFAULTS.skipCountdown).toBe(0)
+    expect(getPrefs().skipCountdown).toBe(0)
+  })
+
+  it('非法值回落到立即跳，显式设置仍保留', () => {
+    localStorage.setItem('meow.prefs', JSON.stringify({ skipCountdown: -1 }))
+    __resetPrefsCache()
+    expect(getPrefs().skipCountdown).toBe(0)
+
+    savePrefs({ skipCountdown: 5 })
+    expect(getPrefs().skipCountdown).toBe(5)
   })
 })
 

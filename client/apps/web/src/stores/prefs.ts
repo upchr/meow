@@ -459,7 +459,7 @@ export const DEFAULTS: Prefs = {
   biliOfficialSkip: true,
   danmakuHeat: 'bar',
   videoFit: 'contain',
-  autoNextMode: 'countdown',
+  autoNextMode: 'immediate',
   autoNextDelay: 5,
   searchLayout: 'grid',
   searchThreads: 20,
@@ -470,7 +470,7 @@ export const DEFAULTS: Prefs = {
   skipMiddle: false,
   nativeOnSilent: false,
   silentAction: 'ask',
-  skipCountdown: 5,
+  skipCountdown: 0,
   timeBadgeMode: 'clock',
   bufferMode: 'auto',
   autoDownshift: true,
@@ -590,7 +590,7 @@ function migrate(): void {
   // v1 的 autoNext 是布尔值，v2 拆成三态。老用户开着就沿用"立即"，
   // 关着就沿用"不自动"，不要因为升级把行为悄悄改掉。
   if (typeof raw.autoNext === 'boolean' && raw.autoNextMode === undefined) {
-    raw.autoNextMode = raw.autoNext ? 'countdown' : 'off'
+    raw.autoNextMode = raw.autoNext ? 'immediate' : 'off'
     touched = true
   }
   delete raw.autoNext
@@ -650,7 +650,7 @@ export function getPrefs(): Prefs {
   if (!['clock', 'progress', 'both', 'off'].includes(out.timeBadgeMode)) {
     out.timeBadgeMode = DEFAULTS.timeBadgeMode
   }
-  if (!['immediate', 'countdown', 'off'].includes(out.autoNextMode)) out.autoNextMode = 'countdown'
+  if (!['immediate', 'countdown', 'off'].includes(out.autoNextMode)) out.autoNextMode = DEFAULTS.autoNextMode
   // TV 网页直播虚拟鼠标步伐：只接受设置页给出的四档，非法值回落默认 24dp
   if (![12, 24, 36, 48].includes(out.liveWebCursorStep)) {
     out.liveWebCursorStep = DEFAULTS.liveWebCursorStep
@@ -744,7 +744,7 @@ export function getPrefs(): Prefs {
   if (migratedDmDefaults || migratedSearchThreads) dirty = true
   // 跳过提示的倒计时：0 = 直接跳，否则 3–15 秒
   const scd = Number(out.skipCountdown)
-  if (!Number.isFinite(scd) || scd < 0) out.skipCountdown = 5
+  if (!Number.isFinite(scd) || scd < 0) out.skipCountdown = DEFAULTS.skipCountdown
   else out.skipCountdown = scd === 0 ? 0 : Math.min(15, Math.max(3, Math.round(scd)))
   cache = out
   if (dirty) {

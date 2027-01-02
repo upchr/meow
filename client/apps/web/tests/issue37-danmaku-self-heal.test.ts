@@ -546,3 +546,122 @@ describe('issue #37 聚合站缓存失效自愈（运行时）', () => {
     w.unmount()
   })
 })
+
+describe('issue #41 聚合站自愈：同 URL 瞬时失败与 fresh 晚到候选', () => {
+  function sameUrlSearchResponse() {
+    const items = [
+      {
+        name: '怪奇物语 第一季 - 【人人】 02',
+        url: OLD_EP2_URL,
+        source: 'renren',
+        label: '人人',
+        episode: 2,
+        via: 'aggregator',
+      },
+    ]
+    return resp(JSON.stringify({ items, sources: [], fixed: [] }), {
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+
+  it('fresh 重搜仍返回同一 URL 时不误杀：fresh+pick 重拉一次并恢复弹幕', async () => {
+    seedStaleSeries()
+    const calls: URL[] = []
+    let oldUrlFetches = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const parsed = parseRequestUrl(input)
+      calls.push(parsed)
+      if (parsed.pathname === '/api/proxy/danmaku/search') return sameUrlSearchResponse()
+      if (parsed.pathname === '/api/proxy/danmaku') {
+        const target = parsed.searchParams.get('url') || ''
+        if (target.includes('10093')) {
+          oldUrlFetches += 1
+          // 第一次是瞬时失败（上游空响应/软限流/旧空缓存），第二次 fresh 重拉恢复
+          return oldUrlFetches === 1 ? failedEmptyResponse() : xmlResponse('第2集瞬时恢复弹幕')
+        }
+        return xmlResponse('自动源兜底', 'auto')
+      }
+      return xmlResponse('兜底')
+    }))
+
+    const w = mountPlayer()
+    await waitFor(() => oldUrlFetches >= 2)
+    await new Promise((r) => setTimeout(r, 80))
+
+    const searchCalls = calls.filter((c) => c.pathname === '/api/proxy/danmaku/search')
+    expect(searchCalls).toHaveLength(1)
+    expect(searchCalls[0].searchParams.get('fresh')).toBe('1')
+    const oldUrlCalls = calls.filter(
+      (c) => c.pathname === '/api/proxy/danmaku' && (c.searchParams.get('url') || '').includes('10093'),
+    )
+    expect(oldUrlCalls).toHaveLength(2)
+    expect(oldUrlCalls[1].searchParams.get('fresh')).toBe('1')
+    // 同 URL 映射仍有效：不能回退自动源，也不能把有效地址从偏好/候选缓存里删掉
+    expect(calls.some((c) => c.searchParams.get('auto') === '1')).toBe(false)
+    const pref = JSON.parse(localStorage.getItem(PREF_KEY) || '{}')
+    expect(pref.url).toBe(OLD_EP2_URL)
+    expect(pref.query).toBe('怪奇物语 第一季')
+    expect(pref.year).toBe('2016')
+    expect(localStorage.getItem(CANDS_KEY) || '').toContain('10093')
+    w.unmount()
+  })
+
+  it('fresh 自愈重搜放宽等待，超时回退后晚到候选仍写回 sourceCands', async () => {
+    vi.useFakeTimers()
+    try {
+      seedStaleSeries()
+      const calls: URL[] = []
+      let resolveSearch!: (v: MockResp) => void
+      const pendingSearch = new Promise<MockResp>((resolve) => { resolveSearch = resolve })
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const parsed = parseRequestUrl(input)
+        calls.push(parsed)
+        if (parsed.pathname === '/api/proxy/danmaku/search') return pendingSearch
+        if (parsed.pathname === '/api/proxy/danmaku') {
+          const target = parsed.searchParams.get('url') || ''
+          if (target.includes('10093')) return failedEmptyResponse()
+          return xmlResponse('自动源兜底', 'auto')
+        }
+        return xmlResponse('兜底')
+      }))
+
+      const w = mountPlayer()
+      for (let i = 0; i < 30 && !calls.some((c) => c.pathname === '/api/proxy/danmaku/search'); i++) {
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      expect(calls.filter((c) => c.pathname === '/api/proxy/danmaku/search')).toHaveLength(1)
+
+      // 原 3.5s 硬超时已过仍继续等 fresh 全源重搜，不提前回退
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(calls.some((c) => c.searchParams.get('auto') === '1')).toBe(false)
+
+      // 放宽后的等待窗口到期 → 先回退自动源
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(calls.some((c) => c.searchParams.get('auto') === '1')).toBe(true)
+
+      // 晚到的 fresh 结果不切当前源，但仍写入本剧候选缓存供后续切集使用
+      resolveSearch(resp(JSON.stringify({
+        items: [
+          {
+            name: '怪奇物语 第一季 - 【人人】 02',
+            url: NEW_EP2_URL,
+            source: 'renren',
+            label: '人人',
+            episode: 2,
+            via: 'aggregator',
+          },
+        ],
+        sources: [],
+        fixed: [],
+      }), { headers: { 'Content-Type': 'application/json' } }))
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(localStorage.getItem(CANDS_KEY) || '').toContain('10059')
+      expect(JSON.parse(localStorage.getItem(PREF_KEY) || '{}').url).toBeUndefined()
+      expect(calls.filter((c) => c.pathname === '/api/proxy/danmaku/search')).toHaveLength(1)
+      w.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

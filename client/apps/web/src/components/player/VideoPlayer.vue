@@ -8352,7 +8352,12 @@ function clearDmOverride() {
 }
 
 /** 应用一个「同源同集」候选：记住本集手选并记为本剧长期偏好 */
-function applySameSourceCandidate(item: DanmakuCandidate, epKey: string, hint = true) {
+function applySameSourceCandidate(
+  item: DanmakuCandidate,
+  epKey: string,
+  hint = true,
+  loadOpts?: { fresh?: boolean; pick?: boolean },
+) {
   dmOverrideUrl.value = item.url
   dmOverrideEpKey = epKey
   dmManualSource.value = dmPlatformOf(item)
@@ -8362,7 +8367,7 @@ function applySameSourceCandidate(item: DanmakuCandidate, epKey: string, hint = 
   dmManualVia.value = via
   saveDmOverride(item.url, dmManualSource.value, label, via)
   if (hint) showDmHint(`已沿用弹幕源 ${dmPickSourceLabel(label, via) || item.label || item.source || ''}`)
-  void loadDanmaku(proxyDanmakuByUrl(item.url))
+  return loadDanmaku(proxyDanmakuByUrl(item.url), loadOpts)
 }
 
 /**
@@ -8377,6 +8382,8 @@ function applySameSourceCandidate(item: DanmakuCandidate, epKey: string, hint = 
  * 内置平台（iqiyi/tencent）有 prefer 排序，直接加载自动源不等待。
  */
 const DM_SERIES_LOOKUP_WAIT_MS = 3_500
+/** fresh 自愈会跳过搜索缓存全源重抓（聚合站常超过 3.5s）；单独放宽等待，但仍保留首帧回退 */
+const DM_SERIES_FRESH_WAIT_MS = 9_000
 function maybeLookupSeriesCandidate(
   baseUrl: string | undefined,
   ep: number,
@@ -8388,6 +8395,7 @@ function maybeLookupSeriesCandidate(
   if (!pref?.source) return
   const source = pref.source
   const prefName = dmPickSourceLabel(pref.label, pref.via) || pref.label || source
+  const fresh = opts?.fresh === true
   let loaded = false
   function loadAutoFallback() {
     if (!baseUrl) {
@@ -8416,7 +8424,59 @@ function maybeLookupSeriesCandidate(
   }
   const rejectUrl = opts?.rejectUrl || ''
   let settled = false
+  let timedOut = false
   let timer = 0
+  const lookupStillCurrent = () =>
+    seq === dmSeriesLookupSeq &&
+    props.danmakuUrl === baseUrl &&
+    dmEpisodeKey() === epKey
+  const canApply = () => lookupStillCurrent() && !dmOverrideUrl.value
+  const collect = (
+    r: { items: DanmakuCandidate[]; sources: DanmakuSourceGroup[]; fixed: string[] } | null,
+  ) => {
+    const same = r ? pickSameSourceCandidate(r.items || [], source, ep) : undefined
+    /*
+     * issue #41：fresh 重搜命中「仍是同一个 URL」时，说明最新映射没变，
+     * 刚才的失败更可能是上游瞬时空响应/软限流/旧空缓存；这个 URL 不能当死链过滤。
+     */
+    const sameUrlStillCurrent = !!rejectUrl && same?.url === rejectUrl
+    const items = (r?.items || []).filter(
+      (x) => !rejectUrl || sameUrlStillCurrent || x.url !== rejectUrl,
+    )
+    return { same, items }
+  }
+  const retrySameUrl = async (same: DanmakuCandidate) => {
+    await applySameSourceCandidate(same, epKey, true, { fresh: true, pick: true })
+    if (!lookupStillCurrent() || dmOverrideUrl.value !== same.url) return
+    // 重拉成功（有数据，或源站明确 no-data）就保留这个有效映射
+    if (dmCount.value > 0 || dmEmptyKind.value === 'no-data') return
+    /*
+     * 同 URL 重拉仍失败：这次确认它不可用，恢复「只有来源+手搜词」的偏好并回退自动源；
+     * dmHealTriedEpKey 已记本集，不会无限自愈。候选缓存里也清掉这个失效 URL。
+     */
+    clearStoredDmOverride()
+    dmOverrideUrl.value = ''
+    dmOverrideEpKey = ''
+    dmManualSource.value = ''
+    dmManualLabel.value = ''
+    dmManualVia.value = ''
+    clearDmSeriesCands()
+    dmResults.value = []
+    dmServerSources.value = []
+    dmFixedLabels.value = []
+    writeDmSeriesPref({
+      epKey,
+      source,
+      label: pref.label || source,
+      via: pref.via || 'aggregator',
+      query: pref.query,
+      year: pref.year,
+      at: pref.at || Date.now(),
+    })
+    showDmHint(rejectUrl ? '聚合站弹幕地址已失效，已用自动源' : '本剧偏好的弹幕源本集不可用，已用自动源')
+    loaded = false
+    loadAutoFallback()
+  }
   const finish = (
     r: { items: DanmakuCandidate[]; sources: DanmakuSourceGroup[]; fixed: string[] } | null,
     reason: 'ok' | 'timeout' | 'error' = 'ok',
@@ -8424,23 +8484,24 @@ function maybeLookupSeriesCandidate(
     if (settled) return
     settled = true
     window.clearTimeout(timer)
-    if (seq !== dmSeriesLookupSeq) return
-    // 切集/换线/用户又手选了别的源：这次搜索结果作废
-    if (props.danmakuUrl !== baseUrl || dmEpisodeKey() !== epKey || dmOverrideUrl.value) return
-    const items = (r?.items || []).filter((x) => !rejectUrl || x.url !== rejectUrl)
-    if (items.length) {
+    if (!canApply()) return
+    const { same, items } = collect(r)
+    if (r && items.length) {
       dmResults.value = items
-      dmServerSources.value = r!.sources
-      dmFixedLabels.value = r!.fixed
+      dmServerSources.value = r.sources
+      dmFixedLabels.value = r.fixed
       writeDmSeriesCands(items)
     }
-    const same = r ? pickSameSourceCandidate(r.items || [], source, ep) : undefined
     if (same?.url) {
-      if (same.url !== rejectUrl) {
+      if (!rejectUrl || same.url !== rejectUrl) {
         loaded = true
         applySameSourceCandidate(same, epKey)
         return
       }
+      // issue #41：同 URL 不是死链，fresh+pick 再拉一次（不再直接丢弃并回退自动源）
+      loaded = true
+      void retrySameUrl(same)
+      return
     }
     showDmHint(
       rejectUrl
@@ -8453,15 +8514,33 @@ function maybeLookupSeriesCandidate(
     )
     loadAutoFallback()
   }
-  timer = window.setTimeout(() => finish(null, 'timeout'), DM_SERIES_LOOKUP_WAIT_MS)
+  timer = window.setTimeout(
+    () => {
+      timedOut = true
+      finish(null, 'timeout')
+    },
+    fresh ? DM_SERIES_FRESH_WAIT_MS : DM_SERIES_LOOKUP_WAIT_MS,
+  )
   const year = (pref.year || '').trim()
   void searchDanmaku(keyword, {
     year: year || undefined,
     episode: ep || currentEpNo() || episodeFromTitle() || undefined,
     part: currentEpPart() || undefined,
-    fresh: opts?.fresh || undefined,
+    fresh: fresh || undefined,
   })
-    .then((r) => finish(r, 'ok'))
+    .then((r) => {
+      if (!settled) {
+        finish(r, 'ok')
+        return
+      }
+      /*
+       * 首帧等待超时已回退自动源，不切当前源；但 fresh 重搜的成功结果仍写回本剧候选缓存，
+       * 避免整季后续切集都失去同源候选（issue #41）。
+       */
+      if (!timedOut || !canApply()) return
+      const { items } = collect(r)
+      if (items.length) writeDmSeriesCands(items)
+    })
     .catch(() => finish(null, 'error'))
 }
 
@@ -13729,7 +13808,7 @@ defineExpose({
 
     <!--
       跳过片头 / 片尾提示。
-      倒计时（设置页可配，默认 5s）：环形进度 + 秒数，到点自动跳；
+      倒计时（设置页可配，默认立即跳 / 0s）：环形进度 + 秒数，到点自动跳；
       用户可点「取消」放弃本次，或点主体立刻跳。
       skipCountdown = 0 时不显示环形与秒数，点了直接跳（旧行为）。
     -->

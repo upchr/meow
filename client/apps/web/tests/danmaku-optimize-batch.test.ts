@@ -75,8 +75,10 @@ describe('2) 手选弹幕源持久化（本剧长期偏好）', () => {
   it('切集/重启后沿用：内置平台 prefer，非内置平台后台按片名找同源同集且防串集', () => {
     expect(PLAYER).toContain('function maybeLookupSeriesCandidate(')
     expect(PLAYER).toContain('const seq = ++dmSeriesLookupSeq')
-    expect(PLAYER).toContain('if (seq !== dmSeriesLookupSeq) return')
-    expect(PLAYER).toContain('if (props.danmakuUrl !== baseUrl || dmEpisodeKey() !== epKey || dmOverrideUrl.value) return')
+    expect(PLAYER).toContain('seq === dmSeriesLookupSeq')
+    expect(PLAYER).toContain('props.danmakuUrl !== baseUrl')
+    expect(PLAYER).toContain('dmEpisodeKey() !== epKey')
+    expect(PLAYER).toContain('!dmOverrideUrl.value')
     expect(PLAYER).toContain('pickSameSourceCandidate(r.items || [], source, ep)')
     expect(PLAYER).toContain('void loadDanmaku(withDmPrefer(baseUrl, source))')
     // 面板「恢复自动」才清长期偏好

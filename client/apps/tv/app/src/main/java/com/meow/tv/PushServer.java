@@ -884,7 +884,7 @@ final class PushServer {
             + "class=\"row\"><span class=\"k\">画面缩放<small>适应 / 铺满 / 拉伸</small></span> <select id=\"p_videoFit\"><"
             + "option value=\"contain\">适应</option> <option value=\"cover\">铺满</option><option value=\"fill\">拉伸<"
             + "/option></select></div> <div class=\"row\"><span class=\"k\">自动连播</span> <select "
-            + "id=\"p_autoNextMode\"><option value=\"countdown\">倒计时</option> <option value=\"immediate\">立即<"
+            + "id=\"p_autoNextMode\"><option value=\"immediate\">立即连播</option> <option value=\"countdown\">倒计时<"
             + "/option><option value=\"off\">不连播</option></select></div> <div class=\"row\"><span class=\"k\">"
             + "连播倒计时<small>秒</small></span> <input type=\"number\" id=\"p_autoNextDelay\" min=\"3\" max=\"30\" "
             + "step=\"1\"></div> <div class=\"row\"><span class=\"k\">跳过片头<small>秒，0 = 不跳</small></span> <input "
