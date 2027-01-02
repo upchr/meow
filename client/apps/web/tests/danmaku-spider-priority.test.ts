@@ -65,12 +65,15 @@ describe('后端直取分支：缓存 + 响应头 + 回退', () => {
     expect(body).not.toContain('Thread.sleep(DANMAKU_DIRECT_HEDGE_DELAY_MS)')
   })
 
-  it('直取缓存 key 独立，命中后不回源', () => {
+  it('直取缓存 key 按剧集作用域隔离，命中后不回源', () => {
     const i = server.indexOf('private static String fetchDanmakuDirectCached')
     const body = server.slice(i, i + 2200)
-    expect(body).toContain('String cacheKey = "dmu|" + md5Hex(url);')
+    expect(body).toContain('String cacheKey, String[] sourceOut')
     expect(body).toContain('danmakuDiskGet(cacheKey)')
     expect(body).toContain('DANMAKU_INFLIGHT.add(cacheKey)')
+    expect(server).toContain('String directCacheKey = danmakuDirectCacheKey(')
+    expect(server).toContain('return "dmu|" + md5Hex(scope + "\\n" + url);')
+    expect(server).toContain('if (cacheKey == null || cacheKey.isEmpty())')
   })
 
   it('B 站直取补齐 UA/Referer，合法空 XML 原样返回', () => {
@@ -162,15 +165,16 @@ describe('投屏/下一集统一接入 spider 弹幕', () => {
     expect(play).toContain('url: directDm.url')
   })
 
-  it('prefetchDanmaku 支持直取 url；后端 prefetch 走 dmu 缓存', () => {
+  it('prefetchDanmaku 支持直取 url；后端 prefetch 走剧集作用域直取缓存', () => {
     expect(api).toContain("params.set('url', direct)")
     expect(api).toContain("params.set('via', opts.via)")
     expect(api).toContain('proxyDanmakuByUrl')
     expect(api).toContain('opts?.base || base()')
     const server = readRepo('server/host/src/shared/ApiServer.java')
     const i = server.indexOf('private static void handleDanmakuPrefetch')
-    const body = server.slice(i, i + 4200)
-    expect(body).toContain('final String directKey = direct.isEmpty() ? "" : "dmu|" + md5Hex(direct);')
+    const body = server.slice(i, i + 5400)
+    expect(body).toContain('danmakuDirectScope(clean, ep, year, dmPart, prefPref, dmScopeRaw)')
+    expect(body).toContain('final String directKey = direct.isEmpty() ? "" : danmakuDirectCacheKey(direct, directScope);')
     expect(body).toContain('fetchDanmakuDirectCached(')
     expect(body).toContain('DANMAKU_PREFETCHING.add(directKey)')
   })

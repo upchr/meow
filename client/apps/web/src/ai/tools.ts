@@ -10,7 +10,7 @@
  * 应用内 AI 直接调；外部 MCP 客户端要协议时由壳翻译成 tools/list。
  */
 
-import { apiBase, fetchSearchAllWait, fetchSites } from '@/api'
+import { apiBase, apiFetch, fetchSearchAllWait, fetchSites } from '@/api'
 import { rankGroups } from '@/api/searchRank'
 import { siteAffinity } from '@/api/searchAffinity'
 import {
@@ -64,7 +64,7 @@ function fail<T>(error: string): ToolResult<T> {
 
 async function getJson<T>(path: string): Promise<T | null> {
   try {
-    const r = await fetch(`${apiBase()}${path}`)
+    const r = await apiFetch(`${apiBase()}${path}`)
     if (!r.ok) return null
     return (await r.json()) as T
   } catch {
@@ -88,7 +88,7 @@ async function getJson<T>(path: string): Promise<T | null> {
  */
 async function postJson<T>(path: string, body: unknown): Promise<T | null> {
   try {
-    const r = await fetch(`${apiBase()}${path}`, {
+    const r = await apiFetch(`${apiBase()}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

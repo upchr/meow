@@ -10,6 +10,7 @@ import type {
 // 只借类型：HistoryItem 是进度状态的真源形状，另定义一份会漂。
 import type { HistoryItem } from '../stores/history'
 import { isLoopbackUrl } from '@/utils/loopback'
+import { fetchWithMeowAuth, readMeowAuthToken } from './auth'
 import { getPrefs } from '../stores/prefs'
 import { enabledProxyPrefixes } from './gitAccel'
 import { isDesktopShell, isIosShell, iosShellInfo, isTvShell } from '@/compat/shell'
@@ -899,7 +900,7 @@ export type PendingSite = { key: string; name: string; api: string; reason: stri
 
 export async function fetchPendingSites(): Promise<PendingSite[]> {
   try {
-    const r = await fetch(`${apiBase()}/api/sites/pending`)
+    const r = await apiFetch(`${apiBase()}/api/sites/pending`)
     if (!r.ok) return []
     const j = (await r.json()) as PendingSite[] | { pending?: PendingSite[]; sites?: PendingSite[] }
     if (Array.isArray(j)) return j
@@ -1172,7 +1173,7 @@ export async function probeLine(
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), timeoutMs)
   try {
-    const r = await fetch(`${apiBase()}/api/line/probe?${q}`, { signal: ctl.signal })
+    const r = await apiFetch(`${apiBase()}/api/line/probe?${q}`, { signal: ctl.signal })
     if (!r.ok) {
       return { state: 'unknown', status: r.status, code: `HTTP_${r.status}`, msg: `HTTP ${r.status}` }
     }
@@ -1550,7 +1551,7 @@ export async function castBase(peerHost = '', force = false): Promise<CastBase |
   if (castBaseCache && !force && !peerHost) return castBaseCache
   try {
     const q = peerHost ? `?peer=${encodeURIComponent(peerHost)}` : ''
-    const r = await fetch(`${base()}/api/cast/base${q}`)
+    const r = await apiFetch(`${base()}/api/cast/base${q}`)
     if (!r.ok) return null
     const j = (await r.json()) as { ok?: boolean; base?: string; token?: string }
     if (!j.ok || !j.base) return null
@@ -1698,7 +1699,7 @@ export function prefetchDanmaku(
     if (h.ua) params.set('ua', h.ua)
   }
   const ct = opts?.token ? `&ct=${encodeURIComponent(opts.token)}` : ''
-  void fetch(
+  void apiFetch(
     `${opts?.base || base()}/api/proxy/danmaku/prefetch?${params.toString()}${ct}`,
     { method: 'POST' },
   ).catch(() => {})
@@ -2059,10 +2060,14 @@ export function pushStateProgressBeacon(item: HistoryItem): boolean {
       ep_url: item.ep_url,
       ep_at: epAt,
     })
-    return nav.sendBeacon(
-      `${base()}/api/state/progress`,
-      new Blob([body], { type: 'text/plain;charset=UTF-8' }),
-    )
+    /*
+     * sendBeacon 不能自定义请求头；后端写鉴权同时接受 ?token=。
+     * 开启写保护时把令牌放进查询串，否则离页进度会被 401 丢掉，
+     * 用户下次打开还停在旧位置。未开启/未填写令牌时保持原 URL（避免把空参数写进日志）。
+     */
+    const token = readMeowAuthToken()
+    const url = `${base()}/api/state/progress${token ? `?token=${encodeURIComponent(token)}` : ''}`
+    return nav.sendBeacon(url, new Blob([body], { type: 'text/plain;charset=UTF-8' }))
   } catch {
     return false
   }
@@ -2215,6 +2220,19 @@ export async function removeStateFavorite(site: string, vodId: string): Promise<
 /** 后端地址给外部展示用 */
 export function apiBase(): string {
   return base()
+}
+
+/**
+ * 直连后端的原生 fetch 统一入口：目标是猫窝后端的 /api 路径时自动带
+ * X-Meow-Token；其他地址（源站、局域网设备、更新源）原样放行，避免泄漏令牌。
+ */
+export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  const b = base()
+  const isBackend = b
+    ? raw === `${b}/api` || raw.startsWith(`${b}/api/`)
+    : raw === '/api' || raw.startsWith('/api/')
+  return isBackend ? fetchWithMeowAuth(input, init) : fetch(input, init)
 }
 
 /**
@@ -2453,7 +2471,7 @@ export async function probeBackend(timeout = 2500): Promise<BackendProbe> {
    */
   const healthFallback = async (): Promise<BackendProbe> => {
     try {
-      const h = await fetch(`${base()}/api/health`, {
+      const h = await apiFetch(`${base()}/api/health`, {
         cache: 'no-store',
         signal: controller.signal,
       })
@@ -2469,7 +2487,7 @@ export async function probeBackend(timeout = 2500): Promise<BackendProbe> {
     }
   }
   try {
-    const res = await fetch(`${base()}/api/_hb`, {
+    const res = await apiFetch(`${base()}/api/_hb`, {
       cache: 'no-store',
       signal: controller.signal,
     })

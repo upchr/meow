@@ -55,6 +55,7 @@ async function loadMpegts(): Promise<MpegtsCtor | null> {
 }
 import { DanmakuRenderer, parseDanmakuXml, type Danmu } from './danmaku'
 import { getLocalDanmaku, putLocalDanmaku } from './danmakuStore'
+import { appendDanmakuScope } from './dmScope'
 import RateSelect from './RateSelect.vue'
 import {
   setDanmakuDensity,
@@ -2888,6 +2889,8 @@ let stallTimer: number | null = null
  * 猜错方向（把单文件当清单）不该反复重建 MediaSource，也不能掩盖真坏源。
  */
 let nativeSrcFallbackTried = false
+/** 原生直链中段 MediaError(code=2) 已自动重载过一次（issue #38，防止死循环） */
+let nativeMediaReloadTried = false
 
 function clearStartupWatchdog() {
   if (startupTimer !== null) {
@@ -4283,16 +4286,16 @@ function failPlay(detail: string, kind: PlayErrorKind = 'unknown', failure?: Pla
   const v = video.value
   if (
     v &&
+    !!hls.value &&
+    !v.error &&
     v.currentTime > 0 &&
     (kind === 'network' || kind === 'timeout' || kind === 'stall') &&
     bufferedAheadSec(v) > 1
   ) {
-    if (hls.value) {
-      try {
-        hls.value.startLoad()
-      } catch {
-        /* 引擎已在销毁中就算了 */
-      }
+    try {
+      hls.value.startLoad()
+    } catch {
+      /* 引擎已在销毁中就算了 */
     }
     extendStallForFragment()
     return
@@ -8511,7 +8514,7 @@ function healStaleSeriesDm(
       hasOverrideUrl:
         !!dmOverrideUrl.value &&
         dmOverrideEpKey === epKey &&
-        url === proxyDanmakuByUrl(dmOverrideUrl.value),
+        url === appendDanmakuScope(proxyDanmakuByUrl(dmOverrideUrl.value), epKey),
       via: dmManualVia.value,
       url: dmOverrideUrl.value,
       alreadyTried: dmHealTriedEpKey === epKey,
@@ -9751,6 +9754,13 @@ async function loadDanmaku(
   opts: { fresh?: boolean; serverOnly?: boolean; pick?: boolean; retry?: boolean; force?: boolean } = {},
 ) {
   /*
+   * 给后端直取地址和本地 IndexedDB 键都加上当前剧集作用域：
+   * danmu_api 重启后 episodeId 从 10001 重排，两个不同剧同号的直取 URL
+   * 完全一样，裸 URL 会共用后端磁盘缓存 / 本地缓存导致串弹幕（issue #39）。
+   * 重试/后台补全传入的地址已带作用域时原样保留，不会串到切集后的新键。
+   */
+  url = appendDanmakuScope(url, dmEpisodeKey())
+  /*
    * 端内原生渲染：**每一次**真正发生的弹幕加载都要同步给原生（2026-11-27）。
    *
    * 之前只在 props.danmakuUrl 变化时推，漏了两条同样会换源的路径：
@@ -10167,7 +10177,7 @@ function scheduleDmUpgrade(url: string) {
   for (const at of DM_UPGRADE_CHECKPOINTS) {
     dmUpgradeTimers.push(
       window.setTimeout(() => {
-        if (props.danmakuUrl !== url || dmOverrideUrl.value) return
+        if (appendDanmakuScope(props.danmakuUrl || '', dmEpisodeKey()) !== url || dmOverrideUrl.value) return
         void loadDanmaku(url, { serverOnly: true })
       }, at),
     )
@@ -10692,6 +10702,8 @@ onMounted(() => {
   v?.addEventListener('waiting', onBufferStart)
   v?.addEventListener('playing', () => {
     onBufferEnd()
+    // 恢复出画面后，允许下一次原生直链中段断流再自动重载一次
+    nativeMediaReloadTried = false
     // 真正出画面了，起播看门狗可以收工
     clearStartupWatchdog()
     /*
@@ -10739,6 +10751,23 @@ onMounted(() => {
      *   真正的失败（网络/解码/格式）都带 MediaError，交给下面按 code 分类。
      */
     if (code === undefined || code === null) return
+    /*
+     * issue #38：原生直链 MP4 播到中段时，上游预签名过期等网络中断会让
+     * <video> 进入不可逆的 MediaError(code=2)。此时按一次「刷新」重建管线
+     * 即可从当前进度接回，但自动重试必须限一次：重载仍失败就让下面正常
+     * 走 failPlay 报错/换线，不能无限重载。
+     */
+    if (
+      !hls.value &&
+      v.error?.code === 2 &&
+      v.currentTime > 1 &&
+      props.src &&
+      !nativeMediaReloadTried
+    ) {
+      nativeMediaReloadTried = true
+      reloadSrc()
+      return
+    }
     const failure = mediaErrorFailure(v.error || { code }, {
       networkState: v.networkState,
       readyState: v.readyState,
@@ -11731,6 +11760,7 @@ watch(
   (v) => {
     if (!v) return
     // 换源（切线路）也算关键节点
+    nativeMediaReloadTried = false
     flushProgress(true)
     loadingSrc.value = true
     lastSent = -1
@@ -11756,6 +11786,7 @@ watch(
     if (typeof n !== 'number') return
     const next = props.episodes?.[n]
     if (!next?.url || next.url !== props.src) return
+    nativeMediaReloadTried = false
     flushProgress(true)
     loadingSrc.value = true
     lastSent = -1

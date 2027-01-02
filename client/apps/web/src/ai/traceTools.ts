@@ -6,7 +6,7 @@
  * 对外仍从 tools.ts 统一导出（注册表只有一处）。
  */
 
-import { apiBase, fetchSearchAllWait, fetchSearchCacheStats, getLastConfigImport } from '@/api'
+import { apiBase, apiFetch, fetchSearchAllWait, fetchSearchCacheStats, getLastConfigImport } from '@/api'
 import { fetchHealthState } from '@/api/health'
 import { fetchServerLogs, readClientLogs, readEvents } from '@/api/logs'
 import { getTrace, listTraces, recentFails, summarizeTrace, type TraceRecord } from '@/trace'
@@ -28,7 +28,7 @@ function fail<T>(error: string): ToolResult<T> {
 
 async function getJson<T>(path: string): Promise<T | null> {
   try {
-    const r = await fetch(`${apiBase()}${path}`)
+    const r = await apiFetch(`${apiBase()}${path}`)
     if (!r.ok) return null
     return (await r.json()) as T
   } catch {
@@ -263,7 +263,7 @@ export async function meowDoctor(): Promise<ToolResult<{ checks: DoctorCheck[] }
 
   // 源可用性：与诊断中心体检共用相同口径，避免 AI 体检一路绿灯但源全空
   try {
-    const r = await fetch(`${apiBase()}/api/sites`)
+    const r = await apiFetch(`${apiBase()}/api/sites`)
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const j = (await r.json()) as {
       sites?: Array<{
@@ -481,7 +481,7 @@ export async function meowNetwork(input: NetworkInput = {}): Promise<ToolResult<
         const ctl = new AbortController()
         const timer = setTimeout(() => ctl.abort(), 6000)
         try {
-          const r = await fetch(
+          const r = await apiFetch(
             `${apiBase()}/api/dns/resolve?detail=1&host=${encodeURIComponent(host)}`,
             { signal: ctl.signal },
           )
@@ -497,7 +497,7 @@ export async function meowNetwork(input: NetworkInput = {}): Promise<ToolResult<
     try {
       const ctl = new AbortController()
       const timer = setTimeout(() => ctl.abort(), 15000)
-      const r = await fetch(`${apiBase()}/api/net?egress=1`, { signal: ctl.signal }).finally(() =>
+      const r = await apiFetch(`${apiBase()}/api/net?egress=1`, { signal: ctl.signal }).finally(() =>
         clearTimeout(timer),
       )
       if (r.ok) egress = await r.json()

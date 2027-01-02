@@ -34,6 +34,7 @@ import type { TileAction } from '@/components/common/tile'
 import MeTabs from '@/components/common/MeTabs.vue'
 import {
   apiBase,
+  apiFetch,
   bootInfo,
   clearSearchCache,
   fetchPolicy,
@@ -1133,7 +1134,7 @@ const authSource = ref<'' | 'none' | 'env' | 'policy'>('')
 
 async function refreshBackendAuth() {
   try {
-    const r = await fetch(`${apiBase()}/api/health`, { cache: 'no-store' })
+    const r = await apiFetch(`${apiBase()}/api/health`, { cache: 'no-store' })
     if (!r.ok) return
     const h = (await r.json()) as { authRequired?: boolean; authSource?: string }
     if (typeof h.authRequired === 'boolean') authRequired.value = h.authRequired
@@ -1291,7 +1292,7 @@ async function testProxy() {
       proxyMsg.value = ''
     }
     clearProxySaved()
-    const res = await fetch(`${apiBase()}/api/proxy/test`, {
+    const res = await apiFetch(`${apiBase()}/api/proxy/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: 'https://www.baidu.com/' }),
@@ -1329,7 +1330,7 @@ async function loadPolicy() {
       playViaProxy.value = !!proxyUrl.value
     }
     try {
-      const health = await (await fetch(`${apiBase()}/api/health`)).json()
+      const health = await (await apiFetch(`${apiBase()}/api/health`)).json()
       dockerMode.value = Boolean(health.docker)
       proxyEnvOn.value = Boolean(health.proxyEnv)
     } catch {

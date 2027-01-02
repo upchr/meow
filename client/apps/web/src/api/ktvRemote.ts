@@ -1,4 +1,4 @@
-import { apiBase } from './index'
+import { apiBase, apiFetch } from './index'
 import type { KtvChartResult, KtvRoom, KtvSearchResult } from './ktv'
 
 export interface KtvLanRoom {
@@ -32,7 +32,7 @@ function normalizeBase(base: string): string {
 /** 通过本机后端 SSDP 发现局域网里开放的 KTV 房间。 */
 export async function discoverKtvRooms(timeoutMs = 2500): Promise<KtvLanRoom[]> {
   try {
-    const r = await fetch(`${apiBase()}/api/ktv/discover?timeout=${encodeURIComponent(String(timeoutMs))}`)
+    const r = await apiFetch(`${apiBase()}/api/ktv/discover?timeout=${encodeURIComponent(String(timeoutMs))}`)
     if (!r.ok) return []
     const j = (await r.json()) as { rooms?: KtvLanRoom[] }
     return (j.rooms || []).filter((x) => x && x.roomId && x.base)
