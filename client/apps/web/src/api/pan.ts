@@ -1,4 +1,4 @@
-import { apiBase } from './index'
+import { apiBase, apiFetch } from './index'
 
 /**
  * 网盘登录（PC / Web / iOS）。
@@ -59,7 +59,7 @@ export interface PanQr {
  * 直接 `HTTP 502` 抛出去用户看不懂，所以把 body 的 message 也带出来。
  */
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(`${apiBase()}${path}`, init)
+  const r = await apiFetch(`${apiBase()}${path}`, init)
   if (!r.ok) {
     let detail = ''
     try {

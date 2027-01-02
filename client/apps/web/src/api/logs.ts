@@ -1,4 +1,4 @@
-import { apiBase, tauriInvoke } from './index'
+import { apiBase, apiFetch, tauriInvoke } from './index'
 import { isDesktopShell } from '@/compat/shell'
 import { redactSensitive } from '@/utils/redact'
 import { recordUpdateHistory } from '@/stores/updateHistory'
@@ -197,7 +197,7 @@ export async function fetchServerLogs(opts: {
   q.set('limit', String(opts.limit || 500))
   let r: Response
   try {
-    r = await fetch(`${apiBase()}/api/logs?${q}`)
+    r = await apiFetch(`${apiBase()}/api/logs?${q}`)
   } catch (e) {
     // fetch 本身抛错才是「连不上」（DNS/拒连/断网）
     return { state: 'unreachable', detail: e instanceof Error ? e.message : String(e) }
@@ -233,7 +233,7 @@ export async function fetchServerLogs(opts: {
 
 /** 清空服务端缓冲（不动 stdout）。 */
 export async function clearServerLogs(): Promise<boolean> {
-  const r = await fetch(`${apiBase()}/api/logs`, { method: 'DELETE' })
+  const r = await apiFetch(`${apiBase()}/api/logs`, { method: 'DELETE' })
   return r.ok
 }
 

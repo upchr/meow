@@ -1,4 +1,4 @@
-import { apiBase, isDesktop, request } from './index'
+import { apiBase, apiFetch, isDesktop, request } from './index'
 
 /**
  * 本地 / NAS 片库的前端接口。
@@ -68,7 +68,7 @@ export interface LibraryOverview {
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(`${apiBase()}${path}`, init)
+  const r = await apiFetch(`${apiBase()}${path}`, init)
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
   return (await r.json()) as T
 }
@@ -116,7 +116,7 @@ export function searchLibrary(
 
 /** 保存整个库列表（后端按 id 覆盖写）。 */
 export async function saveLibrary(libs: Partial<LibraryInfo>[]): Promise<boolean> {
-  const r = await fetch(`${apiBase()}/api/library`, {
+  const r = await apiFetch(`${apiBase()}/api/library`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ libs }),
@@ -130,7 +130,7 @@ export async function saveLibrary(libs: Partial<LibraryInfo>[]): Promise<boolean
 export async function testLibrary(
   lib: Partial<LibraryInfo>,
 ): Promise<{ ok: boolean; msg?: string; entries?: number; dirs?: Array<{ name: string; path: string }> }> {
-  const r = await fetch(`${apiBase()}/api/library?action=test`, {
+  const r = await apiFetch(`${apiBase()}/api/library?action=test`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ lib }),
@@ -159,7 +159,7 @@ export async function browseLibrary(
   shares?: Array<{ name: string }>
   dirs?: Array<{ name: string; path: string }>
 }> {
-  const r = await fetch(`${apiBase()}/api/library?action=browse`, {
+  const r = await apiFetch(`${apiBase()}/api/library?action=browse`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ lib, path }),
@@ -194,7 +194,7 @@ export function libraryStream(lib: string, path: string, hls = false): string {
 export async function prewarmLibrary(lib: string, path: string): Promise<{ ok: boolean }> {
   try {
     const q = new URLSearchParams({ lib, path })
-    const r = await fetch(`${apiBase()}/api/library/prewarm?${q}`)
+    const r = await apiFetch(`${apiBase()}/api/library/prewarm?${q}`)
     if (!r.ok) return { ok: false }
     return (await r.json()) as { ok: boolean }
   } catch {
@@ -218,7 +218,7 @@ export async function resolveLibraryStrm(
   path: string,
 ): Promise<{ ok: boolean; url?: string; msg?: string }> {
   const q = new URLSearchParams({ action: 'strm', lib, path })
-  const r = await fetch(`${apiBase()}/api/library?${q}`)
+  const r = await apiFetch(`${apiBase()}/api/library?${q}`)
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
   return (await r.json()) as { ok: boolean; url?: string; msg?: string }
 }
@@ -271,7 +271,7 @@ export interface LibraryCapabilities {
  * 丢掉它前端就只能显示 "HTTP 400"。
  */
 async function reqMsg<T>(path: string): Promise<T> {
-  const r = await fetch(`${apiBase()}${path}`)
+  const r = await apiFetch(`${apiBase()}${path}`)
   const text = await r.text()
   let parsed: unknown = null
   try {
@@ -354,7 +354,7 @@ export async function fetchMediaProbe(lib: string, path: string): Promise<MediaP
   const q = new URLSearchParams({ action: 'probe', lib, path })
   let out: MediaProbeResult = { ok: false }
   try {
-    const r = await fetch(`${apiBase()}/api/library?${q}`)
+    const r = await apiFetch(`${apiBase()}/api/library?${q}`)
     if (r.ok) {
       const j = (await r.json()) as MediaProbeResult
       if (j?.ok) {
@@ -906,7 +906,7 @@ export async function startLibraryTranscode(
   } else if (copy) q.set('copy', '1')
   // start 对普通转码同样有效（拖动 seek 超出已转出范围时从目标点重转）
   if (start > 1) q.set('start', String(Math.floor(start)))
-  const r = await fetch(`${apiBase()}/api/transcode?${q}`)
+  const r = await apiFetch(`${apiBase()}/api/transcode?${q}`)
   if (!r.ok) {
     // 后端 stage 前的预检（ffmpeg 缺失等）返回 502 + 人话 msg——
     // 直接丢成 "HTTP 502" 用户什么都看不懂（2026-11-17 OECT 场景）。
@@ -1078,7 +1078,7 @@ export async function waitLibraryTranscode(
         if (repair) q.set('repair', '1')
         else if (copy) q.set('copy', '1')
         if (start > 1) q.set('start', String(Math.floor(start)))
-        const r = await fetch(`${apiBase()}/api/transcode?${q}`)
+        const r = await apiFetch(`${apiBase()}/api/transcode?${q}`)
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
         return (await r.json()) as TranscodeResult
       },
@@ -1126,7 +1126,7 @@ export async function cancelTranscode(t: TranscodeCancelCoords): Promise<boolean
   const q = transcodeQueryOf(t)
   if (!q) return false
   try {
-    const r = await fetch(`${apiBase()}/api/transcode?${q}`, { method: 'DELETE' })
+    const r = await apiFetch(`${apiBase()}/api/transcode?${q}`, { method: 'DELETE' })
     return r.ok
   } catch {
     return false
@@ -1144,7 +1144,7 @@ export function cancelTranscodeOnLeave(t: TranscodeCancelCoords): void {
   const q = transcodeQueryOf(t)
   if (!q) return
   try {
-    void fetch(`${apiBase()}/api/transcode?${q}`, {
+    void apiFetch(`${apiBase()}/api/transcode?${q}`, {
       method: 'DELETE',
       keepalive: true,
     }).catch(() => {})
@@ -1170,7 +1170,7 @@ export async function startTranscode(
   } else if (copy) q.set('copy', '1')
   // start 对普通转码同样有效（拖动 seek 超出已转出范围时从目标点重转）
   if (start > 1) q.set('start', String(Math.floor(start)))
-  const r = await fetch(`${apiBase()}/api/transcode?${q}`)
+  const r = await apiFetch(`${apiBase()}/api/transcode?${q}`)
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
   return (await r.json()) as TranscodeResult
 }
@@ -1196,7 +1196,7 @@ export async function waitTranscode(
         if (repair) q.set('repair', '1')
         else if (copy) q.set('copy', '1')
         if (start > 1) q.set('start', String(Math.floor(start)))
-        const r = await fetch(`${apiBase()}/api/transcode?${q}`)
+        const r = await apiFetch(`${apiBase()}/api/transcode?${q}`)
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
         return (await r.json()) as TranscodeResult
       },
@@ -1239,7 +1239,7 @@ export async function transcodeAvailable(): Promise<boolean | null> {
   }
   let value: boolean | null = null
   try {
-    const r = await fetch(`${apiBase()}/api/transcode`)
+    const r = await apiFetch(`${apiBase()}/api/transcode`)
     if (r.ok) {
       const j = (await r.json()) as { available?: unknown }
       if (typeof j.available === 'boolean') value = j.available
@@ -1293,7 +1293,7 @@ export interface ScrapeCandidateResult {
 export async function searchScrapeCandidates(title: string): Promise<ScrapeCandidateResult> {
   const q = new URLSearchParams({ title })
   try {
-    const r = await fetch(`${apiBase()}/api/scrape/search?${q}`)
+    const r = await apiFetch(`${apiBase()}/api/scrape/search?${q}`)
     if (!r.ok) return { ok: false, items: [], msg: `搜索失败（HTTP ${r.status}）` }
     const j = (await r.json()) as {
       ok?: boolean
@@ -1319,7 +1319,7 @@ export async function bindScrapeCandidate(
   candidate: ScrapeCandidate,
 ): Promise<(ScrapedMeta & { msg?: string }) | null> {
   try {
-    const r = await fetch(`${apiBase()}/api/scrape/bind`, {
+    const r = await apiFetch(`${apiBase()}/api/scrape/bind`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lib, title, year, candidate }),
@@ -1352,7 +1352,7 @@ export async function scrapeOne(
   if (refresh) q.set('refresh', '1')
   if (lib) q.set('lib', lib)
   try {
-    const r = await fetch(`${apiBase()}/api/scrape?${q}`)
+    const r = await apiFetch(`${apiBase()}/api/scrape?${q}`)
     if (!r.ok) return { ok: false }
     return (await r.json()) as ScrapedMeta
   } catch {
@@ -1374,7 +1374,7 @@ export async function unbindScrape(title: string, year = 0, lib = ''): Promise<b
   if (year > 0) q.set('year', String(year))
   if (lib) q.set('lib', lib)
   try {
-    const r = await fetch(`${apiBase()}/api/scrape?${q}`, { method: 'DELETE' })
+    const r = await apiFetch(`${apiBase()}/api/scrape?${q}`, { method: 'DELETE' })
     if (!r.ok) return false
     const j = (await r.json()) as { ok?: boolean }
     return !!j.ok
@@ -1398,7 +1398,7 @@ export async function scrapeGroups(
   lib = '',
 ): Promise<ScrapeBatchResult> {
   try {
-    const r = await fetch(`${apiBase()}/api/scrape`, {
+    const r = await apiFetch(`${apiBase()}/api/scrape`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ groups, ...(lib ? { lib } : {}) }),
@@ -1581,7 +1581,7 @@ export interface CacheGrouped {
  */
 export async function listCacheGrouped(): Promise<CacheGrouped> {
   try {
-    const r = await fetch(`${apiBase()}/api/cache/grouped`)
+    const r = await apiFetch(`${apiBase()}/api/cache/grouped`)
     if (!r.ok) return { ok: false, items: [], totalBytes: 0 }
     const d = (await r.json()) as CacheGrouped
     // 后端只给 posterFile，这里补一个可直接用作 img src 的端点地址
@@ -1618,7 +1618,7 @@ export async function controlCache(
   ids: string[],
   mode?: 'expired' | 'all',
 ): Promise<CacheControlResult> {
-  const r = await fetch(`${apiBase()}/api/cache/control`, {
+  const r = await apiFetch(`${apiBase()}/api/cache/control`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ids, ...(mode ? { mode } : {}) }),
@@ -1682,7 +1682,7 @@ export async function cacheEpisode(input: {
   danmakuUrl?: string
   danmakuHeader?: string
 }): Promise<CacheTask> {
-  const r = await fetch(`${apiBase()}/api/cache`, {
+  const r = await apiFetch(`${apiBase()}/api/cache`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
@@ -1693,7 +1693,7 @@ export async function cacheEpisode(input: {
 
 export async function listCache(): Promise<CacheList> {
   try {
-    const r = await fetch(`${apiBase()}/api/cache`)
+    const r = await apiFetch(`${apiBase()}/api/cache`)
     if (!r.ok) return { ok: false, items: [], totalBytes: 0 }
     return (await r.json()) as CacheList
   } catch {
@@ -1702,7 +1702,7 @@ export async function listCache(): Promise<CacheList> {
 }
 
 export async function removeCache(id: string): Promise<boolean> {
-  const r = await fetch(`${apiBase()}/api/cache?id=${encodeURIComponent(id)}`, {
+  const r = await apiFetch(`${apiBase()}/api/cache?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
   })
   return r.ok
@@ -1730,7 +1730,7 @@ export async function exportCacheToLocal(
   dir: string,
   name?: string,
 ): Promise<{ ok?: boolean; path?: string; format?: string; bytes?: number; msg?: string }> {
-  const r = await fetch(`${apiBase()}/api/cache/export-to`, {
+  const r = await apiFetch(`${apiBase()}/api/cache/export-to`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id, dir, name: name || '' }),
@@ -1755,7 +1755,7 @@ export async function cacheBatch(items: Array<{
   name: string
   url: string
 }>): Promise<{ ok: boolean; startedCount: number; skipped: Array<{ ep: string; reason: string }> }> {
-  const r = await fetch(`${apiBase()}/api/cache`, {
+  const r = await apiFetch(`${apiBase()}/api/cache`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items }),
@@ -1945,7 +1945,7 @@ export interface CastDevice {
 /** 发现局域网里的 DLNA 渲染器。 */
 export async function castDiscover(timeoutMs = 2500): Promise<CastDevice[]> {
   try {
-    const r = await fetch(`${apiBase()}/api/cast?timeout=${timeoutMs}`)
+    const r = await apiFetch(`${apiBase()}/api/cast?timeout=${timeoutMs}`)
     if (!r.ok) return []
     const j = (await r.json()) as { devices?: CastDevice[] }
     return j.devices || []
@@ -1961,7 +1961,7 @@ export async function castControl(
   extra?: { url?: string; title?: string; seconds?: number },
 ): Promise<{ ok: boolean; msg?: string; code?: string }> {
   try {
-    const r = await fetch(`${apiBase()}/api/cast`, {
+    const r = await apiFetch(`${apiBase()}/api/cast`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, device, ...extra }),
@@ -1989,7 +1989,7 @@ export interface CastStatus {
  */
 export async function castStatus(device: CastDevice): Promise<CastStatus> {
   try {
-    const r = await fetch(`${apiBase()}/api/cast`, {
+    const r = await apiFetch(`${apiBase()}/api/cast`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'status', device }),
@@ -2004,7 +2004,7 @@ export async function castStatus(device: CastDevice): Promise<CastStatus> {
 /** 接收端支持的 MIME（ConnectionManager.GetProtocolInfo）；空数组=设备没提供。 */
 export async function castProtocols(device: CastDevice): Promise<string[]> {
   try {
-    const r = await fetch(`${apiBase()}/api/cast`, {
+    const r = await apiFetch(`${apiBase()}/api/cast`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'protocols', device }),
@@ -2166,7 +2166,7 @@ export interface ReceiverInfo {
 
 export async function fetchReceiver(): Promise<ReceiverInfo | null> {
   try {
-    const r = await fetch(`${apiBase()}/api/cast/receiver`)
+    const r = await apiFetch(`${apiBase()}/api/cast/receiver`)
     if (!r.ok) return null
     return (await r.json()) as ReceiverInfo
   } catch {
@@ -2178,7 +2178,7 @@ export async function setReceiver(enabled: boolean, name?: string): Promise<Rece
   try {
     const body: Record<string, unknown> = { enabled }
     if (typeof name === 'string') body.name = name
-    const r = await fetch(`${apiBase()}/api/cast/receiver`, {
+    const r = await apiFetch(`${apiBase()}/api/cast/receiver`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -2203,7 +2203,7 @@ export interface ReceiverPending {
 /** PC 网页轮询：有没有人投到我。 */
 export async function receiverPending(): Promise<ReceiverPending | null> {
   try {
-    const r = await fetch(`${apiBase()}/api/cast/receiver/pending`)
+    const r = await apiFetch(`${apiBase()}/api/cast/receiver/pending`)
     if (!r.ok) return null
     return (await r.json()) as ReceiverPending
   } catch {

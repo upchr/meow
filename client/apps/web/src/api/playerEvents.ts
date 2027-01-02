@@ -1,4 +1,4 @@
-import { apiBase } from '@/api'
+import { apiBase, apiFetch } from '@/api'
 
 /**
  * 播放器诊断事件上报（缓冲空洞 / 卡死 / token 过期）。
@@ -70,7 +70,7 @@ export function reportPlayerEvent(ev: PlayerEvent): void {
     if (now - (lastSent.get(key) || 0) < windowMs) return
     lastSent.set(key, now)
     const body = JSON.stringify({ ...ev, ts: now })
-    void fetch(`${apiBase()}/api/state/player-events`, {
+    void apiFetch(`${apiBase()}/api/state/player-events`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,

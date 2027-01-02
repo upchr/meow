@@ -14224,14 +14224,21 @@ public class ApiServer {
         int yearRaw = parseIntSafe(q.getOrDefault("year", "").trim(), 0);
         if (yearRaw <= 0) yearRaw = parseYearOf(name);
         final int year = yearRaw;
-        // 带源地址时预热直取缓存（键与主请求一致：dmu|md5(url)）；
-        // 否则预热标题搜索缓存（dmCacheKey：片名/集号/年份/分段/偏好/配置指纹）。
-        final String directKey = direct.isEmpty() ? "" : "dmu|" + md5Hex(direct);
         final String via = "spider".equalsIgnoreCase(q.getOrDefault("via", "").trim()) ? "spider" : "direct";
         final String referer = safeDmHeaderParam(q.get("referer"));
         final String ua = safeDmHeaderParam(q.get("ua"));
         final String dmPart = parseEpisodePart(episode);
         final String prefPref = q.getOrDefault("prefer", "").trim();
+        // 带源地址时预热直取缓存（键按剧集作用域 + url，与主请求一致；不能再按裸 url）；
+        // 否则预热标题搜索缓存（dmCacheKey：片名/集号/年份/分段/偏好/配置指纹）。
+        String dmScopeRaw = q.getOrDefault("dmScope", "");
+        String directScope = danmakuDirectScope(clean, ep, year, dmPart, prefPref, dmScopeRaw);
+        final String directKey = direct.isEmpty() ? "" : danmakuDirectCacheKey(direct, directScope);
+        if (!direct.isEmpty() && directKey.isEmpty()) {
+            // 没有剧集作用域的直取地址不写缓存：裸 url 缓存会在 danmu_api 重启撞号后串剧
+            sendJson(ex, 200, "{\"ok\":true,\"skipped\":true,\"msg\":\"scope required\"}");
+            return;
+        }
         final String cacheKey = directKey.isEmpty()
                 ? dmCacheKey(clean, ep, year, dmPart, prefPref) : directKey;
 
@@ -14286,7 +14293,7 @@ public class ApiServer {
                         try {
                             String[] src = new String[1];
                             String r = fetchDanmakuDirectCached(
-                                    direct, via, false, referer, ua, src);
+                                    direct, via, false, referer, ua, directKey, src);
                             int n = countTags(r);
                             System.err.println("[danmaku] prefetch direct " + via
                                     + " " + (r.isEmpty() ? "无结果" : "← " + n + " 条")
@@ -17112,7 +17119,9 @@ public class ApiServer {
                 DM_NO_NEGATIVE_CACHE.set(Boolean.TRUE);
                 String xml;
                 try {
-                    xml = fetchDanmakuDirectCached(direct, viaTag, false, referer, ua, src);
+                    String snapshotKey = danmakuDirectCacheKey(
+                            direct, danmakuDirectScope(clean, epNo, year, part, "", null));
+                    xml = fetchDanmakuDirectCached(direct, viaTag, false, referer, ua, snapshotKey, src);
                 } finally {
                     DM_NO_NEGATIVE_CACHE.remove();
                 }
@@ -17455,7 +17464,10 @@ public class ApiServer {
         }
         if (directHttp) {
             String[] src = new String[1];
-            xml = fetchDanmakuDirectCached(direct, via, fresh, referer, ua, src);
+            String dmScope = q.getOrDefault("dmScope", "");
+            String directCacheKey = danmakuDirectCacheKey(
+                    direct, danmakuDirectScope(clean, epNo, year, part, prefer, dmScope));
+            xml = fetchDanmakuDirectCached(direct, via, fresh, referer, ua, directCacheKey, src);
             source = src[0] == null ? "none" : src[0];
             try {
                 params += "&host=" + urlEnc(new java.net.URL(direct).getHost());
@@ -17605,9 +17617,37 @@ public class ApiServer {
         return t;
     }
 
+    /**
+     * 直取弹幕缓存作用域：决定「这条直取 URL 的缓存属于哪一集」。
+     *
+     * <p>标题自动搜索带片名/集号/年份等元数据，直接复用 {@link #dmCacheKey}
+     * 即可与预取、标题搜索共用同一套上下文；手选源通常只有临时 URL，
+     * 由前端把当前剧集键放进 {@code dmScope}。两者都没有时返回空串，
+     * 调用方不落缓存——单按 URL 做键在 danmu_api 重启后 episodeId 会从
+     * 10001 重新分配，不同剧撞号会直接串弹幕。
+     */
+    private static String danmakuDirectScope(
+            String clean, int ep, int year, String part, String prefer, String explicitScope) {
+        if (clean != null && !clean.trim().isEmpty()) {
+            return dmCacheKey(clean.trim(), ep, year, part, prefer);
+        }
+        String sc = explicitScope == null ? "" : explicitScope.trim();
+        if (sc.isEmpty()) return "";
+        return "scope|" + sc;
+    }
+
+    private static String danmakuDirectCacheKey(String url, String scope) {
+        if (url == null || url.isEmpty() || scope == null || scope.isEmpty()) return "";
+        return "dmu|" + md5Hex(scope + "\n" + url);
+    }
+
     private static String fetchDanmakuDirectCached(
-            String url, String srcTag, boolean fresh, String referer, String ua, String[] sourceOut) {
-        String cacheKey = "dmu|" + md5Hex(url);
+            String url, String srcTag, boolean fresh, String referer, String ua,
+            String cacheKey, String[] sourceOut) {
+        if (cacheKey == null || cacheKey.isEmpty()) {
+            // 无剧集作用域：不读也不写共享缓存，直接取一次（避免复用到别的剧的弹幕）
+            return fetchDanmakuDirectStore("", srcTag, url, referer, ua, sourceOut);
+        }
         if (!fresh) {
             String cached = DANMAKU_CACHE.get(cacheKey);
             if (cached != null) {
@@ -17652,15 +17692,18 @@ public class ApiServer {
     private static String fetchDanmakuDirectStore(
             String cacheKey, String srcTag, String url, String referer, String ua, String[] sourceOut) {
         String xml = fetchSpiderDanmakuXml(url, referer, ua);
+        boolean cacheable = cacheKey != null && !cacheKey.isEmpty();
         if (!xml.isEmpty()) {
             boolean hasData = countTags(xml) > 0;
-            DANMAKU_CACHE.put(cacheKey, xml, hasData ? 30 * 60_000L : 30_000L);
-            DANMAKU_SRC_CACHE.put(cacheKey, srcTag, hasData ? 30 * 60_000L : 30_000L);
-            if (hasData) danmakuDiskPut(cacheKey, xml);
+            if (cacheable) {
+                DANMAKU_CACHE.put(cacheKey, xml, hasData ? 30 * 60_000L : 30_000L);
+                DANMAKU_SRC_CACHE.put(cacheKey, srcTag, hasData ? 30 * 60_000L : 30_000L);
+                if (hasData) danmakuDiskPut(cacheKey, xml);
+            }
             if (sourceOut != null) sourceOut[0] = srcTag;
             return xml;
         }
-        if (!Boolean.TRUE.equals(DM_NO_NEGATIVE_CACHE.get())) {
+        if (cacheable && !Boolean.TRUE.equals(DM_NO_NEGATIVE_CACHE.get())) {
             DANMAKU_CACHE.put(cacheKey, "", 30_000L);
         }
         if (sourceOut != null) sourceOut[0] = "none";

@@ -7,6 +7,7 @@ import BiliCommentsPanel from '@/components/bili/BiliCommentsPanel.vue'
 import { pickVodName } from '@/utils/introText'
 import {
   apiBase,
+  apiFetch,
   castBase,
   fetchDetail,
   fetchParse,
@@ -927,7 +928,7 @@ function pollTranscodeProgress(params: Record<string, string>) {
   libraryPollTimer = window.setInterval(async () => {
     try {
       const q = new URLSearchParams({ ...params, mode: 'status' })
-      const r = await fetch(`${apiBase()}/api/transcode?${q}`)
+      const r = await apiFetch(`${apiBase()}/api/transcode?${q}`)
       if (!r.ok) return
       const j = (await r.json()) as {
         state?: string
@@ -1282,7 +1283,7 @@ async function pickCachedPlay(): Promise<CachedPlay | null> {
   if (!site || !vodId || !epName.value) return null
   const id = cacheIdFor(site, vodId, epName.value)
   try {
-    const r = await fetch(`${apiBase()}/api/cache?id=${encodeURIComponent(id)}`)
+    const r = await apiFetch(`${apiBase()}/api/cache?id=${encodeURIComponent(id)}`)
     if (!r.ok) return null
     const j = (await r.json()) as {
       state?: string
@@ -6503,7 +6504,7 @@ async function syncCacheState() {
   if (!site || !vodId || !epName.value) return
   const id = cacheIdFor(site, vodId, epName.value)
   try {
-    const r = await fetch(`${apiBase()}/api/cache?id=${encodeURIComponent(id)}`)
+    const r = await apiFetch(`${apiBase()}/api/cache?id=${encodeURIComponent(id)}`)
     if (!r.ok) return
     const j = (await r.json()) as { state?: string; percent?: number }
     if (j.state === 'done') cacheState.value = 'done'
@@ -6704,7 +6705,7 @@ function pollCache(id: string) {
   clearTimeout(cachePullTimer)
   cachePullTimer = window.setTimeout(async () => {
     try {
-      const r = await fetch(`${apiBase()}/api/cache?id=${encodeURIComponent(id)}`)
+      const r = await apiFetch(`${apiBase()}/api/cache?id=${encodeURIComponent(id)}`)
       if (!r.ok) return
       const j = (await r.json()) as { state?: string; percent?: number; error?: string }
       cachePercent.value = j.percent || 0

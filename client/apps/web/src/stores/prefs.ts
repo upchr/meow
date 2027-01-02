@@ -18,6 +18,7 @@ import { listSkipMarks, mergeSkipMarks } from './skipMarks'
 import { exportLinePrefs, mergeLinePrefs } from './linePref'
 import { exportSeenRemarks, mergeSeenRemarks } from './favUpdates'
 import { getWatchStats, mergeWatchDays } from './watchStats'
+import { fetchWithMeowAuth } from '@/api/auth'
 
 /** 首页源下拉里支持统一开关/排序的三个内置源（key 与站点表一致）。 */
 export const HOME_SOURCE_KEYS = ['Douban', '红果', 'bili'] as const
@@ -1066,7 +1067,7 @@ export async function webdavPing(
     const base = cfg.url.replace(/\/+$/, '')
     const dir = cfg.dir.replace(/^\/+|\/+$/g, '')
     const url = dir ? `${base}/${dir}` : base
-    const res = await fetch(`${apiBase}/api/webdav`, {
+    const res = await fetchWithMeowAuth(`${apiBase}/api/webdav`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

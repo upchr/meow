@@ -11,7 +11,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { apiBase } from '@/api'
+import { apiBase, apiFetch } from '@/api'
 import { listTraces, type TraceRecord } from '@/trace'
 import { meowDoctor, type DoctorCheck } from '@/ai/traceTools'
 import { iosCopyText } from '@/api/nativeBridge'
@@ -233,7 +233,7 @@ async function loadTraces(): Promise<void> {
   error.value = ''
   const local = listTraces(30).map(localToView)
   try {
-    const r = await fetch(`${apiBase()}/api/trace?limit=50`)
+    const r = await apiFetch(`${apiBase()}/api/trace?limit=50`)
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const j = (await r.json()) as {
       ok: boolean
@@ -263,7 +263,7 @@ async function loadTraces(): Promise<void> {
 
 async function loadMetrics(): Promise<void> {
   try {
-    const r = await fetch(`${apiBase()}/api/metrics`)
+    const r = await apiFetch(`${apiBase()}/api/metrics`)
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const j = (await r.json()) as {
       stages?: Record<string, any>
@@ -413,7 +413,7 @@ const egressBusy = ref(false)
 /** 读后端画像（不做出站探测，毫秒级） */
 async function loadNetInfo(): Promise<void> {
   try {
-    const r = await fetch(`${apiBase()}/api/net`)
+    const r = await apiFetch(`${apiBase()}/api/net`)
     if (r.ok) netInfo.value = (await r.json()) as NetInfo
   } catch {
     netInfo.value = null
@@ -428,7 +428,7 @@ async function runEgress(): Promise<void> {
     const ctl = new AbortController()
     const timer = window.setTimeout(() => ctl.abort(), 12_000)
     try {
-      const r = await fetch(`${apiBase()}/api/net?egress=1`, { signal: ctl.signal })
+      const r = await apiFetch(`${apiBase()}/api/net?egress=1`, { signal: ctl.signal })
       if (r.ok) egress.value = ((await r.json()) as { egress?: EgressResult }).egress || null
     } finally {
       window.clearTimeout(timer)
@@ -467,7 +467,7 @@ const guardMsg = ref('')
 /** 拉取熔断快照（含上次异常退出摘要）。后端 `/api/debug/guard-breaker`。 */
 async function loadGuard(): Promise<void> {
   try {
-    const r = await fetch(`${apiBase()}/api/debug/guard-breaker`)
+    const r = await apiFetch(`${apiBase()}/api/debug/guard-breaker`)
     if (r.ok) {
       const j = (await r.json()) as { state?: GuardState }
       guardState.value = j.state || null
@@ -482,7 +482,7 @@ async function clearGuard(site: string): Promise<void> {
   guardBusy.value = true
   guardMsg.value = ''
   try {
-    const r = await fetch(`${apiBase()}/api/debug/guard-breaker`, {
+    const r = await apiFetch(`${apiBase()}/api/debug/guard-breaker`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ site, clear: true }),
@@ -504,7 +504,7 @@ async function clearGuardAll(): Promise<void> {
   guardBusy.value = true
   guardMsg.value = ''
   try {
-    const r = await fetch(`${apiBase()}/api/debug/guard-breaker`, {
+    const r = await apiFetch(`${apiBase()}/api/debug/guard-breaker`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ all: true }),
@@ -568,7 +568,7 @@ async function loadNet(): Promise<void> {
   try {
     void loadNetInfo()
     try {
-      const p = (await (await fetch(`${apiBase()}/api/policy`)).json()) as Record<string, unknown>
+      const p = (await (await apiFetch(`${apiBase()}/api/policy`)).json()) as Record<string, unknown>
       netPolicy.value = {
         safeDns: !!p?.safeDns,
         dnsProvider: String(p?.dnsProvider || '未配置（默认 dnspub）'),
@@ -581,7 +581,7 @@ async function loadNet(): Promise<void> {
       const ctl = new AbortController()
       const timer = window.setTimeout(() => ctl.abort(), 6000)
       try {
-        const r = await fetch(
+        const r = await apiFetch(
           `${apiBase()}/api/dns/resolve?detail=1&host=${encodeURIComponent(h)}`,
           { signal: ctl.signal },
         )
@@ -604,7 +604,7 @@ async function loadNet(): Promise<void> {
      * 而不是以为站点封了 IP。
      */
     try {
-      const lr = (await (await fetch(`${apiBase()}/api/logs?limit=400`)).json()) as {
+      const lr = (await (await apiFetch(`${apiBase()}/api/logs?limit=400`)).json()) as {
         items?: Array<{ text?: string }>
       }
       netBlocked.value = (lr.items || []).filter((i) => String(i.text || '').includes('blocked ')).length

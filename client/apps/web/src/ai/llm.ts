@@ -12,7 +12,7 @@
  */
 
 import { getPrefs, setPref } from '@/stores/prefs'
-import { apiBase, isDesktop } from '@/api'
+import { apiBase, apiFetch, isDesktop } from '@/api'
 import type { Diagnosis } from './diagnose'
 import { recordFallback, recordModelCall } from './llmStats'
 
@@ -445,7 +445,7 @@ async function callCandidate(
 
     // Web / TV：后端中转（只转发，不存 key、不参与编排）
     try {
-      const r = await fetch(`${apiBase()}/api/llm/relay`, {
+      const r = await apiFetch(`${apiBase()}/api/llm/relay`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -506,6 +506,13 @@ async function callCandidate(
         }
         if (/not allowed/i.test(bodyErr)) {
           return { ok: false, text: '', toolCalls: [], error: `后端拒绝了这个模型地址：${bodyErr}` }
+        }
+        // 后端开启写操作鉴权时，缺少/填错令牌也会回 401。别把它误报成模型密钥无效。
+        if (r.status === 401 && /x-meow-token|unauthorized/i.test(bodyErr)) {
+          return {
+            ok: false, text: '', toolCalls: [],
+            error: '后端已开启写操作鉴权：请在「设置 → 写操作令牌」填写与后端一致的令牌后重试',
+          }
         }
         const hint =
           r.status === 401 || r.status === 403

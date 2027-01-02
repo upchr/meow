@@ -38,6 +38,7 @@ import { listFavorites } from './favorites'
 import { isPrivate } from './privacy'
 import { canRecord } from './recordPolicy'
 import { exportSearchHistory, importSearchHistory, listSearchHistory } from './searchHistory'
+import { fetchWithMeowAuth } from '@/api/auth'
 
 /** 保留多少份设置快照 */
 export const MAX_SNAPSHOTS = 10
@@ -103,7 +104,7 @@ async function davCall(
   depth?: string,
 ): Promise<DavResult> {
   const url = davUrl(cfg.url, cfg.dir, path)
-  const res = await fetch(`${apiBase}/api/webdav`, {
+  const res = await fetchWithMeowAuth(`${apiBase}/api/webdav`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -790,7 +791,7 @@ export interface LibraryBackupEntry {
 export async function pushLibraryConfig(apiBase: string): Promise<{ count: number }> {
   const cfg = requireCfg()
   await ensureDir(apiBase, cfg)
-  const r = await fetch(`${apiBase}/api/library`)
+  const r = await fetchWithMeowAuth(`${apiBase}/api/library`)
   if (!r.ok) throw new Error(`读取片库配置失败：HTTP ${r.status}`)
   const j = (await r.json()) as { libs?: Array<Record<string, unknown>> }
   const entries: LibraryBackupEntry[] = (j.libs || []).map((x) => ({

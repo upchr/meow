@@ -14,7 +14,7 @@
  * <p>★ 为什么不自己拿 Cookie：`/app-center/v1/*` 与页面同源（`/app/meow/`），
  * `credentials:'include'` 就够了。自己存 token 既没必要也会泄露。
  */
-import { apiBase } from '@/api'
+import { apiBase, apiFetch } from '@/api'
 import { formatNoteLines, isNewer, resolveUrl, sha256Hex } from '@/api/appUpdate'
 import { getPrefs } from '@/stores/prefs'
 import {
@@ -283,7 +283,7 @@ export function shellInfo(force = false): Promise<FpkShellInfo | null> {
   if (shellCache) return shellCache
   shellCache = (async () => {
     try {
-      const res = await fetch(`${apiBase()}/api/_shell/info`, {
+      const res = await apiFetch(`${apiBase()}/api/_shell/info`, {
         cache: 'no-store',
         signal: AbortSignal.timeout(4000),
       })
@@ -304,7 +304,7 @@ export function shellInfo(force = false): Promise<FpkShellInfo | null> {
  * 只在用户点「重新检测」时调，不能混进每次读状态的路径。
  */
 export async function rescanFpkDeps(): Promise<FpkDeps | null> {
-  const res = await fetch(`${apiBase()}/api/_shell/deps/rescan`, {
+  const res = await apiFetch(`${apiBase()}/api/_shell/deps/rescan`, {
     method: 'POST',
     cache: 'no-store',
     signal: AbortSignal.timeout(8000),
@@ -887,7 +887,7 @@ async function downloadFpk(
 async function saveFpk(bytes: Uint8Array, fileName: string): Promise<string> {
   let res: Response
   try {
-    res = await fetch(`${apiBase()}/api/_shell/upgrade/fpk`, {
+    res = await apiFetch(`${apiBase()}/api/_shell/upgrade/fpk`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -1082,7 +1082,7 @@ export async function waitForRestart(timeoutMs = 90000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${apiBase()}/api/health`, {
+      const res = await apiFetch(`${apiBase()}/api/health`, {
         cache: 'no-store',
         signal: AbortSignal.timeout(5000),
       })

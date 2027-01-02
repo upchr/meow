@@ -295,7 +295,7 @@ describe('后台补全检查点（2026-11-16 前移）', () => {
     const i = player.indexOf('function scheduleDmUpgrade')
     const body = player.slice(i, i + 1600)
     expect(body).not.toContain('dmUpgradeApplied.value) return')
-    expect(body).toContain('if (props.danmakuUrl !== url || dmOverrideUrl.value) return')
+    expect(body).toContain("if (appendDanmakuScope(props.danmakuUrl || '', dmEpisodeKey()) !== url || dmOverrideUrl.value) return")
   })
 })
 
@@ -317,7 +317,7 @@ describe('手选弹幕必须真正生效（2026-11-16 定因）', () => {
   it('pick 分支先于后台补全分支，且无条件 apply', () => {
     const i = player.indexOf('async function loadDanmaku(')
     expect(i).toBeGreaterThan(-1)
-    const body = player.slice(i, i + 8000)
+    const body = player.slice(i, i + 12000)
     const pickAt = body.indexOf('if (pick) {')
     const upgradeAt = body.indexOf('if (fresh || serverOnly) {')
     expect(pickAt).toBeGreaterThan(-1)
