@@ -984,6 +984,227 @@
   }
 
   /**
+   * 表单类设置页的纵向行流：`data-tv-vflow="rows"`。
+   *
+   * <p>为什么需要：设置页右栏是卡片式表单，同一行里可能只有左对齐的输入框、
+   * 右对齐的几枚按钮、或者数量不固定的 TileSelect。几何算法按「离当前元素
+   * 最近的下一行（gap 差 ≤ 20px）」选焦时，紧凑表单里相邻两行的间距也落在
+   * 容差内，会被当成同一候选带按 x 竞争，表现为 ↓ 跳过整个分区、↑↓ 路径
+   * 完全不对称，或者在左右列之间反复折返。
+   *
+   * <p>标了这个属性的容器内，上下键改为按「视觉行」走：先把容器内可见控件
+   * 按中心 y 聚成一行行，上下键只走到相邻的上一行/下一行，再在该行里选水平
+   * 离当前控件最近的一个。左右键仍走原来的同行几何，列隔离、滚动等规则也
+   * 继续生效；首/尾行明确停住，不退回几何算法去跨行乱跳。
+   *
+   * <p>只作用于显式标注的容器；未标注页面继续使用原来的几何选焦。
+   */
+  var VFLOW_ROW_TOL = 18
+
+  function vflowOf(el) {
+    return el && el.closest ? el.closest('[data-tv-vflow="rows"]') : null
+  }
+
+  /**
+   * 标了 `data-tv-vflow-scroll` 的内部滚动区（如展开的 250 个国家列表、
+   * 备份时间点列表）：子控件的原始 rect 会越过滚动区下沿，和后面的主栏
+   * 分区在 y 上重叠。直接按 y 混排会让「更多国家」按 ↓ 在国家和播放
+   * 设置之间穿插跳。这里把整个内部滚动区当成主行流里的一个连续块：
+   * 块内仍按自己的视觉行顺序排，插在主栏里该容器所在的位置。
+   */
+  function vflowScrollOf(el, host) {
+    var node = el && el.parentElement
+    while (node && node !== host && node !== document.body) {
+      if (node.hasAttribute && node.hasAttribute('data-tv-vflow-scroll')) return node
+      node = node.parentElement
+    }
+    return null
+  }
+
+  function vflowCluster(list) {
+    var entries = []
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i].el || list[i]
+      var r = list[i].el ? list[i] : el.getBoundingClientRect()
+      if (r.width < 2 || r.height < 2) continue
+      entries.push({
+        el: el,
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+        cy: r.top + r.height / 2,
+        cx: r.left + r.width / 2
+      })
+    }
+    entries.sort(function (a, b) {
+      if (Math.abs(a.cy - b.cy) > 0.5) return a.cy - b.cy
+      return a.left - b.left
+    })
+    var rows = []
+    for (i = 0; i < entries.length; i++) {
+      var e = entries[i]
+      var row = rows.length ? rows[rows.length - 1] : null
+      if (row && Math.abs(e.cy - row.cy) <= VFLOW_ROW_TOL) {
+        row.items.push(e)
+        row.cySum += e.cy
+        row.cy = row.cySum / row.items.length
+        if (e.top < row.top) row.top = e.top
+        if (e.bottom > row.bottom) row.bottom = e.bottom
+      } else {
+        rows.push({
+          items: [e],
+          cySum: e.cy,
+          cy: e.cy,
+          top: e.top,
+          bottom: e.bottom
+        })
+      }
+    }
+    for (i = 0; i < rows.length; i++) {
+      rows[i].items.sort(function (a, b) { return a.left - b.left })
+    }
+    return rows
+  }
+
+  function vflowRows(list, host) {
+    host = host || null
+    var direct = []
+    var nested = []
+    for (var i = 0; i < list.length; i++) {
+      var sc = host ? vflowScrollOf(list[i], host) : null
+      if (!sc) {
+        direct.push(list[i])
+        continue
+      }
+      var group = null
+      for (var g = 0; g < nested.length; g++) {
+        if (nested[g].host === sc) { group = nested[g]; break }
+      }
+      if (!group) {
+        group = { host: sc, list: [] }
+        nested.push(group)
+      }
+      group.list.push(list[i])
+    }
+    var rows = vflowCluster(direct)
+    for (i = 0; i < rows.length; i++) rows[i].sortY = rows[i].cy
+    for (g = 0; g < nested.length; g++) {
+      var gr = nested[g].host.getBoundingClientRect()
+      var sub = vflowCluster(nested[g].list)
+      for (var k = 0; k < sub.length; k++) {
+        /* 同一锚点用极小偏移保持块内顺序，避免和主栏后续分区的 y 混排。 */
+        sub[k].sortY = gr.top + k * 0.01
+        rows.push(sub[k])
+      }
+    }
+    rows.sort(function (a, b) {
+      if (Math.abs(a.sortY - b.sortY) > 0.0001) return a.sortY - b.sortY
+      return a.top - b.top
+    })
+    return rows
+  }
+
+  /**
+   * 返回：
+   *   undefined → 当前不在行流容器里 / 找不到当前行，交回原逻辑；
+   *   null      → 已在行流首/尾，明确没有目标（不要再用几何兜底）；
+   *   Element   → 相邻行的水平最近控件。
+   */
+  function vflowMove(all, from, dir) {
+    var host = vflowOf(from)
+    if (!host) return undefined
+    var inside = []
+    for (var i = 0; i < all.length; i++) {
+      if (all[i] === from || host.contains(all[i])) inside.push(all[i])
+    }
+    if (inside.length < 2) return undefined
+    var rows = vflowRows(inside, host)
+    if (!rows.length) return undefined
+    var rowIndex = -1
+    for (i = 0; i < rows.length && rowIndex < 0; i++) {
+      for (var j = 0; j < rows[i].items.length; j++) {
+        if (rows[i].items[j].el === from) {
+          rowIndex = i
+          break
+        }
+      }
+    }
+    if (rowIndex < 0) return undefined
+    var targetIndex = rowIndex + (dir === 'down' ? 1 : -1)
+    if (targetIndex < 0 || targetIndex >= rows.length) return null
+    return vflowPickInRow(rows[targetIndex].items, from.getBoundingClientRect())
+  }
+
+  /** 在一行里选水平离当前控件最近的一个（优先区间重叠，再比中心距离）。 */
+  function vflowPickInRow(rowItems, fr) {
+    var fLeft = fr.left
+    var fRight = fr.right
+    var fCx = fr.left + fr.width / 2
+    var best = null
+    var bestGap = Infinity
+    var bestCenter = Infinity
+    for (var i = 0; i < rowItems.length; i++) {
+      var cand = rowItems[i]
+      var gap = 0
+      if (cand.right <= fLeft) gap = fLeft - cand.right
+      else if (cand.left >= fRight) gap = cand.left - fRight
+      var center = Math.abs(cand.cx - fCx)
+      if (gap < bestGap - 0.5 ||
+          (Math.abs(gap - bestGap) <= 0.5 && center < bestCenter - 0.5)) {
+        best = cand
+        bestGap = gap
+        bestCenter = center
+      }
+    }
+    return best ? best.el : null
+  }
+
+  /**
+   * 显式纵向入口：`data-tv-vdown="<selector>"`。
+   *
+   * <p>设置页顶部搜索行在滚动区外，按下键要进入右侧配置区。交给普通几何
+   * 选焦时，被滚出视口的旧分区会被 navRect 投影回滚动区上沿，抢走焦点
+   * （实测内容滚到「搜索与源」时按 ↓ 会跳回上面的运行时分区）。
+   *
+   * <p>这里直接取目标容器当前视口最上面的一行（目标带 data-tv-vflow 时），
+   * 再在该行里选水平最近项；没标这个属性的页面行为不变。
+   */
+  function vdownTarget(from) {
+    if (!from || !from.getAttribute) return null
+    var sel = null
+    var node = from
+    for (var i = 0; i < 8 && node && node.getAttribute; i++, node = node.parentElement) {
+      sel = node.getAttribute('data-tv-vdown')
+      if (sel) break
+    }
+    if (!sel) return null
+    var target = null
+    try {
+      target = document.querySelector(sel)
+    } catch (e) {
+      return null
+    }
+    if (!target) return null
+    var all = items().filter(function (x) {
+      return x === target || target.contains(x)
+    })
+    if (!all.length) return null
+    if (target.getAttribute('data-tv-vflow') !== 'rows') return all[0]
+    var rows = vflowRows(all, target)
+    if (!rows.length) return null
+    var hostRect = target.getBoundingClientRect()
+    var rowIndex = 0
+    for (i = 0; i < rows.length; i++) {
+      if (rows[i].bottom > hostRect.top + 2) {
+        rowIndex = i
+        break
+      }
+    }
+    return vflowPickInRow(rows[rowIndex].items, from.getBoundingClientRect())
+  }
+
+  /**
    * 上一次焦点元素的几何位置（视口坐标）。
    *
    * <p>为什么需要：控件被 v-if 换掉（点「测试」后按钮变 loading、下拉选项
@@ -995,6 +1216,13 @@
    * <p>只记位置不记元素：元素消失后引用不可用，坐标不会失效。
    */
   var lastFocusRect = null
+
+  /**
+   * 从右侧配置区按 ← 退回左导航前记住刚才的控件：再按 → 回到同一分区时
+   * 优先落在它身上，而不是分区第一项（否则滚动会直接跳回分区顶部）。
+   * 只记录通过容器级 data-tv-left 离开的那次；目标失效/禁用时自动退回首项。
+   */
+  var lastLateralExit = null
 
   /** 没有可用起点时，选"离上次焦点几何最近"的元素。 */
   function nearestToLast(all) {
@@ -1162,6 +1390,10 @@
     if (colMode) {
       var wantCol = colMode === 'same' ? colOf(from) : ''
       all = all.filter(function (x) { return x === from || colOf(x) === wantCol })
+    }
+    if (vertical) {
+      var flowPick = vflowMove(all, from, dir)
+      if (flowPick !== undefined) return flowPick
     }
     var got = scan(all, from, dir, skipPinned, regionMode)
     /*
@@ -1655,11 +1887,24 @@
     var all = items()
     var resolved = all.indexOf(target) >= 0 ? target : null
     if (!resolved) {
-      var candidates = Array.prototype.slice
-        .call(target.querySelectorAll(FOCUSABLE))
-        .filter(visible)
-        .filter(usable)
-      resolved = candidates.length ? candidates[0] : null
+      /*
+       * 从这一块内容区用 ← 离开过，→ 回同一分区时优先还原原控件。
+       * 元素因条件渲染消失、变禁用或换了分区时自动退回分区第一项。
+       */
+      if (dir === 'right' && lastLateralExit && lastLateralExit.el &&
+          target.contains && target.contains(lastLateralExit.el) &&
+          document.contains(lastLateralExit.el) &&
+          all.indexOf(lastLateralExit.el) >= 0 &&
+          visible(lastLateralExit.el) && usable(lastLateralExit.el)) {
+        resolved = lastLateralExit.el
+      }
+      if (!resolved) {
+        var candidates = Array.prototype.slice
+          .call(target.querySelectorAll(FOCUSABLE))
+          .filter(visible)
+          .filter(usable)
+        resolved = candidates.length ? candidates[0] : null
+      }
     }
     if (!resolved) return null
     return { el: resolved, owner: node, direct: node === from }
@@ -1693,6 +1938,9 @@
          */
         var geo = find(dir, false)
         if (lateral.direct || !geo || (lateral.owner && !lateral.owner.contains(geo))) {
+          if (dir === 'left' && !lateral.direct) {
+            lastLateralExit = { el: marked, owner: lateral.owner }
+          }
           userMoved = true
           highlight(lateral.el)
           return true
@@ -1785,6 +2033,14 @@
         }
         userMoved = true
         highlight(firstContent)
+        return true
+      }
+    }
+    if (dir === 'down' && marked) {
+      var vdown = vdownTarget(marked)
+      if (vdown) {
+        userMoved = true
+        highlight(vdown)
         return true
       }
     }
