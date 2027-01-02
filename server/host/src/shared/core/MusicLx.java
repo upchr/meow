@@ -320,19 +320,26 @@ public final class MusicLx {
         final String pf = platform;
         final String rid = remoteId;
         final JSONObject reqBody = body;
+        final String builtinHealthKey = "builtin:" + platform;
         List<MusicBuiltin.Job> jobs = new ArrayList<>();
         // 按用户配置顺序提交任务；实际并发执行，谁先返回可用地址用谁（先到先得）
         for (int oi = 0; oi < order.length(); oi++) {
             String provider = order.optString(oi, "");
             if ("builtin".equals(provider) && builtinOn && MusicBuiltin.supports(platform)
-                    && !ResolverHealth.cooling("builtin")) {
+                    && !ResolverHealth.cooling(builtinHealthKey)) {
                 jobs.add(new MusicBuiltin.Job("内置源", () -> {
                     long t0 = System.currentTimeMillis();
                     JSONObject r = MusicBuiltin.resolve(pf, rid, reqBody);
                     boolean ok = r.optBoolean("ok", false);
-                    ResolverHealth.record("builtin", ok, System.currentTimeMillis() - t0,
+                    ResolverHealth.record(builtinHealthKey, ok, System.currentTimeMillis() - t0,
                             ok ? "" : r.optString("msg", ""));
-                    return ok ? r : null;
+                    if (ok) return r;
+                    JSONObject fail = MusicLibrary.err(r.optString("code", "resolve_failed"),
+                            r.optString("msg", "内置源解析失败"));
+                    if (r.has("previewOnly")) fail.put("previewOnly", r.optBoolean("previewOnly", false));
+                    if (r.has("previewUrl")) fail.put("previewUrl", r.optString("previewUrl", ""));
+                    if (r.has("attempts")) fail.put("attempts", r.optJSONArray("attempts"));
+                    return fail;
                 }));
             } else if ("lx".equals(provider) && lxOn) {
                 for (int i = 0; i < candidates.length(); i++) {
@@ -371,6 +378,12 @@ public final class MusicLx {
             }
             if (lxOn && !explicit.isEmpty()) {
                 return MusicLibrary.err("lx_source_missing", "指定的洛雪源不存在或已停用");
+            }
+            if (builtinOn && MusicBuiltin.supports(platform) && ResolverHealth.cooling(builtinHealthKey)) {
+                long sec = Math.max(1L, (ResolverHealth.coolRemainingMs(builtinHealthKey) + 999L) / 1000L);
+                String tip = lxOn && candidates.length() == 0 ? "；尚未导入可用的洛雪源作为备用" : "";
+                return MusicLibrary.err("resolver_cooling",
+                        "内置源·" + platformLabel(platform) + "连续失败，正在冷却（约 " + sec + " 秒后自动重试）" + tip);
             }
             if (lxOn && candidates.length() == 0) {
                 if (!anyEnabled) return MusicLibrary.err("lx_source_missing", "还没有导入可用的洛雪源");

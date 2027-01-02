@@ -18,6 +18,7 @@ import { join } from 'node:path'
  */
 const REPO = join(__dirname, '..', '..', '..', '..')
 const NAV = join(REPO, 'client', 'apps', 'tv', 'app', 'src', 'main', 'assets', 'tv-nav.js')
+const APP = join(REPO, 'client', 'apps', 'web', 'src', 'App.vue')
 const MUSIC = join(REPO, 'client', 'apps', 'web', 'src', 'views', 'MusicView.vue')
 const MINI = join(REPO, 'client', 'apps', 'web', 'src', 'components', 'music', 'MusicMiniBar.vue')
 const KTV = join(REPO, 'client', 'apps', 'web', 'src', 'components', 'music', 'KtvStage.vue')
@@ -116,5 +117,35 @@ describe('音乐视图 TV 焦点与老内核降级契约', () => {
     expect(supportAt).toBeGreaterThan(baseAt)
     const sup = src.slice(supportAt, supportAt + 360)
     expect(sup, '@supports 覆盖没有把宽度恢复为 100%').toContain('width: 100%')
+  })
+})
+
+describe('2027-01-02 KTV TS 初始化 / TV 返回键 / 迷你条契约', () => {
+  it('KTV TS 播放器用 hls.js 默认导出直接构造，不能再 new Hls.default', () => {
+    const ktv = readFileSync(KTV, 'utf8')
+    expect(ktv, '仍在 new Hls.default → 动态 import 后必然抛初始化失败').not.toContain('new Hls.default')
+    expect(ktv, '没有用默认导出类构造 hls.js').toContain('new Hls({')
+    expect(ktv, '没有声明 TS 原生播放兜底').toContain('playNativeTs')
+    expect(ktv, '原生 TS 兜底仍未检查 video/mp2t').toContain('video/mp2t')
+  })
+
+  it('音乐模块返回键：第一次提示，第二次才 replace 回首页', () => {
+    const music = readFileSync(MUSIC, 'utf8')
+    const body = fnBody(music, 'function handleMusicTvBack(')
+    expect(body, '第一下没有提示').toContain('再按一次返回首页')
+    expect(body, '第二下没有回首页').toContain("router.replace({ name: 'home' })")
+    expect(body, '没有确认时间窗判断').toContain('lastMusicBackAt')
+    const mounted = fnBody(music, 'onMounted(async () => {')
+    expect(mounted, '挂载时没有注册 TV 页面返回钩子').toContain('__meowTvPageBack')
+    expect(mounted, '注册后没有通知 App 重判返回归属').toContain("dispatchEvent(new Event('meow:tv-pageback'))")
+    const unmount = fnBody(music, 'onBeforeUnmount(() => {')
+    expect(unmount, '卸载时没有清理音乐页返回钩子').toContain('__meowTvPageBack')
+  })
+
+  it('TV 离开音乐模块后不显示底部音乐迷你条', () => {
+    const app = readFileSync(APP, 'utf8')
+    expect(app, '缺少 TV 迷你条显隐计算').toContain('showMusicMiniBar')
+    expect(app, 'TV 没有限定仅音乐模块显示').toContain('(!isTv || isMusic.value)')
+    expect(app, '模板仍无条件渲染迷你条').toContain('<MusicMiniBar v-if="showMusicMiniBar" />')
   })
 })

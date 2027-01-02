@@ -306,7 +306,17 @@ public final class MusicBuiltin {
         }
     }
 
-    /** 并发执行多个解析任务，先返回成功的任务获胜；全部失败返回 attempts 列表。 */
+    /**
+     * 网易云对 VIP/版权曲目有时会给 30/45 秒试听转码（iot*.music.126.net 下的
+     * jd-musicrep-ts 路径）。实测它比完整音源返回更快，若直接按先到先得播放，
+     * 同一首歌会在试听片段与完整版之间来回跳。
+     */
+    public static boolean isPreviewUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        return url.toLowerCase(Locale.ROOT).contains("jd-musicrep-ts");
+    }
+
+    /** 并发执行多个解析任务，先返回成功的完整音源获胜；试听片段只留作诊断，不参与抢答。 */
     public static JSONObject race(List<Job> jobs, long timeoutMs) throws Exception {
         JSONObject out = new JSONObject();
         if (jobs == null || jobs.isEmpty()) {
@@ -349,6 +359,8 @@ public final class MusicBuiltin {
             t.start();
         }
         JSONArray attempts = new JSONArray();
+        JSONObject previewFallback = null;
+        String previewLabel = "";
         long deadline = System.currentTimeMillis() + Math.max(1000L, timeoutMs);
         int done = 0;
         try {
@@ -362,6 +374,14 @@ public final class MusicBuiltin {
                 if (msg.optBoolean("win", false)) {
                     JSONObject res = msg.optJSONObject("result");
                     if (res == null) res = new JSONObject();
+                    if (isPreviewUrl(res.optString("url", ""))) {
+                        if (previewFallback == null) {
+                            previewFallback = res;
+                            previewLabel = label;
+                        }
+                        attempts.put(label + ": 仅返回试听片段，已跳过");
+                        continue;
+                    }
                     res.put("ok", true);
                     res.put("attempts", attempts);
                     return res;
@@ -370,6 +390,16 @@ public final class MusicBuiltin {
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+        }
+        if (previewFallback != null) {
+            out.put("ok", false);
+            out.put("code", "preview_only");
+            out.put("previewOnly", true);
+            out.put("previewUrl", previewFallback.optString("url", ""));
+            out.put("attempts", attempts);
+            out.put("msg", (previewLabel.isEmpty() ? "解析源" : previewLabel)
+                    + " 仅返回试听片段，已跳过；未找到完整音源");
+            return out;
         }
         out.put("ok", false);
         out.put("attempts", attempts);
