@@ -1070,6 +1070,12 @@ function onBiliReplyEscape(e: KeyboardEvent): void {
     closeAllCast()
     return
   }
+  if (sourceSheetOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeSourceSheet()
+    return
+  }
   if (allEpOpen.value) {
     e.preventDefault()
     e.stopPropagation()
@@ -2580,9 +2586,29 @@ function applyOtherSnap(snap: any, wd: string): boolean {
   return !!snap.done
 }
 
+/**
+ * 「换源」弹层与无源清单共用同一份聚合搜索会话；换到另一部片时把旧清单清掉，
+ * 否则会把上一部的站点列给用户。
+ */
+let otherKey = ''
+function syncOtherKey(): void {
+  const k = `${site}|${id}|${searchTitle.value}`
+  if (otherKey === k) return
+  otherKey = k
+  otherSeq++
+  if (otherOwnsTask && otherTaskId) void cancelSearch(otherTaskId)
+  otherTaskId = ''
+  otherOwnsTask = false
+  otherScanning.value = false
+  otherSources.value = []
+  otherState.value = 'idle'
+}
+
 async function loadOtherSources() {
   const wd = searchTitle.value
-  if (!wd || otherState.value !== 'idle') return
+  if (!wd) return
+  syncOtherKey()
+  if (otherState.value !== 'idle') return
   otherState.value = 'loading'
   otherScanning.value = true
   const seq = ++otherSeq
@@ -2679,6 +2705,48 @@ function goOtherSource(c: Candidate) {
     params: { site: c.site, id: c.vod_id },
     query: { name: searchTitle.value },
   })
+}
+
+/**
+ * 换源弹层（2027-01-02，对齐 CatTV「换源」区）：当前源线路不好用 / 想找更全的源时，
+ * 不必先退出去搜索页；按片名跑一次已有的聚合搜索，把同名分组里的其他站点列出来，
+ * 点一下直达该源详情。无播放源时的「其他源清单」继续复用同一份数据。
+ */
+const sourceSheetOpen = ref(false)
+const sourceSheetBackHandler = (): boolean => {
+  closeSourceSheet()
+  return true
+}
+
+/** 弹层里不重复列当前源；按站点去重已在 loadOtherSources 里做过 */
+const otherSourceCandidates = computed(() =>
+  otherSources.value.filter((c) => c && c.site && c.site !== site),
+)
+
+function openSourceSheet(): void {
+  if (!searchTitle.value) return
+  syncOtherKey()
+  sourceSheetOpen.value = true
+  pushModalBack(sourceSheetBackHandler)
+  void loadOtherSources()
+  focusTvSelector('[data-detail-sheet-first]', 80)
+}
+
+function closeSourceSheet(restoreFocus = true): void {
+  if (!sourceSheetOpen.value) return
+  sourceSheetOpen.value = false
+  popModalBack(sourceSheetBackHandler)
+  if (restoreFocus) focusTvSelector('[data-source-sheet-trigger]', 80)
+}
+
+function pickOtherSource(c: Candidate): void {
+  closeSourceSheet(false)
+  goOtherSource(c)
+}
+
+function sourceSearchAll(): void {
+  closeSourceSheet(false)
+  searchOtherSources()
 }
 
 /**
@@ -3862,7 +3930,17 @@ onBeforeUnmount(() => {
         <section v-if="lines.length" class="surface-1 detail-control-panel rounded-panel p-4 max-sm:p-3">
           <div class="detail-panel-head">
             <h2 class="text-sm font-medium text-ink-2">播放源</h2>
-            <span v-if="lines.length > 1" class="detail-panel-hint">{{ lines.length }} 条线路</span>
+            <div class="detail-panel-head-right">
+              <span v-if="lines.length > 1" class="detail-panel-hint">{{ lines.length }} 条线路</span>
+              <button
+                v-if="searchTitle"
+                type="button"
+                data-source-sheet-trigger
+                class="detail-panel-action"
+                :title="`在其它源找《${searchTitle}》`"
+                @click="openSourceSheet"
+              >换源</button>
+            </div>
           </div>
           <div class="detail-source-rail mt-2.5">
             <button
@@ -4020,15 +4098,15 @@ onBeforeUnmount(() => {
           <p v-if="otherState === 'loading'" class="mt-4 animate-pulse text-xs text-ink-3">
             正在查找其他可播的源…
           </p>
-          <template v-else-if="otherSources.length">
+          <template v-else-if="otherSourceCandidates.length">
             <p class="mt-4 text-xs text-ink-3">
-              在其他源找到 {{ otherSources.length }} 个可播，点一下直接看<template
+              在其他源找到 {{ otherSourceCandidates.length }} 个可播，点一下直接看<template
                 v-if="otherScanning"
               ><span class="opacity-60"> · 仍在查找…</span></template>
             </p>
             <div class="mt-3 flex flex-wrap justify-center gap-2">
               <button
-                v-for="(c, ci) in otherSources"
+                v-for="(c, ci) in otherSourceCandidates"
                 :key="c.site + c.vod_id"
                 :data-tv-first="ci === 0 ? '' : undefined"
                 class="flex max-w-full items-center gap-1.5 rounded-full bg-accent/15 px-3.5 py-2 text-xs text-accent transition hover:bg-accent/25"
@@ -5283,6 +5361,74 @@ onBeforeUnmount(() => {
         <div class="detail-sheet-foot">
           <span>共 {{ epCount }} 集</span>
           <span v-if="epPages > 1">第 {{ epPage + 1 }} / {{ epPages }} 段</span>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
+  <!-- 换源弹层（2027-01-02）：当前源 + 聚合搜索找到的其他同名站点，点一下直达 -->
+  <Teleport to="body">
+    <div
+      v-if="sourceSheetOpen"
+      data-tv-scope
+      data-tv-keep-open
+      class="detail-sheet-backdrop"
+      @click.self="closeSourceSheet()"
+    >
+      <div data-source-sheet class="detail-sheet detail-source-sheet" role="dialog" aria-modal="true" aria-label="换源">
+        <div class="detail-sheet-head">
+          <div class="min-w-0 flex-1">
+            <h3 class="detail-sheet-title">换源</h3>
+            <p class="detail-sheet-sub">
+              <template v-if="otherState === 'loading' && !otherSourceCandidates.length">正在查找其他可播的源…</template>
+              <template v-else-if="otherSourceCandidates.length">
+                其他源找到 {{ otherSourceCandidates.length }} 个可播<template v-if="otherScanning"><span class="opacity-60"> · 仍在查找…</span></template>
+              </template>
+              <template v-else>其他源暂未找到同名可播的站点</template>
+            </p>
+          </div>
+          <button
+            type="button"
+            data-detail-sheet-first
+            class="detail-sheet-close"
+            @click="closeSourceSheet()"
+          >关闭</button>
+        </div>
+        <div
+          class="detail-source-grid"
+          :class="'detail-source-grid--n' + Math.min(3, 1 + otherSourceCandidates.length)"
+        >
+          <div class="detail-source-item is-current" aria-current="true">
+            <span class="detail-source-item-name">{{ siteNameOf(site) }}</span>
+            <span class="detail-source-item-meta">当前</span>
+          </div>
+          <button
+            v-for="c in otherSourceCandidates"
+            :key="'other:' + c.site + c.vod_id"
+            type="button"
+            class="detail-source-item"
+            :title="`${c.site_name || c.site}${c.remarks ? ' · ' + c.remarks : ''}`"
+            @click="pickOtherSource(c)"
+          >
+            <span class="detail-source-item-name">{{ c.site_name || c.site }}</span>
+            <span v-if="c.remarks" class="detail-source-item-meta">{{ c.remarks }}</span>
+          </button>
+        </div>
+        <div
+          v-if="otherState === 'loading' && !otherSourceCandidates.length"
+          class="detail-source-grid"
+          aria-hidden="true"
+        >
+          <span v-for="i in 4" :key="'sg:' + i" class="detail-source-ghost skeleton"></span>
+        </div>
+        <p
+          v-else-if="otherState !== 'loading' && !otherSourceCandidates.length"
+          class="detail-source-empty"
+        >当前源仍可正常播放；想扩大范围可以看看全部搜索结果。</p>
+        <div v-if="searchTitle" class="detail-source-foot">
+          <button type="button" class="detail-source-search" @click="sourceSearchAll">
+            查看全部搜索结果
+          </button>
         </div>
       </div>
     </div>
