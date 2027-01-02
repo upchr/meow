@@ -137,6 +137,14 @@ describe('设置页分区归属', () => {
     expect(blockOf('storage'), 'WebDAV 又混回存储区了').not.toContain('dav.url')
   })
 
+  it('「跳过前倒计时」在播放常规区，不再收在高级播放设置折叠里', () => {
+    const play = blockOf('play')
+    const advAt = play.indexOf('<SettingsAdvanced title="高级播放设置"')
+    expect(advAt, '找不到高级播放设置折叠').toBeGreaterThan(-1)
+    expect(play.slice(0, advAt), '「跳过前倒计时」不在播放常规区').toContain('label="跳过前倒计时"')
+    expect(play.slice(advAt), '「跳过前倒计时」还留在高级播放设置里').not.toContain('label="跳过前倒计时"')
+  })
+
   it('应用更新在「更新」区，且仍受平台身份门控（Web 端不显示灰按钮）', () => {
     const b = blockOf('update')
     expect(b, '应用更新不在更新区').toContain('updFound')

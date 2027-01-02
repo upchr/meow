@@ -11797,6 +11797,12 @@ onBeforeUnmount(() => {
           :options="skipOptions"
           @update:model-value="(v) => update('skipOutro', Number(v))"
         />
+        <TileSelect
+          :model-value="prefs.skipCountdown"
+          label="跳过前倒计时"
+          :options="skipCdOptions"
+          @update:model-value="(v) => update('skipCountdown', Number(v))"
+        />
         <!--
           TV 上控制栏会自动隐藏，想知道播到哪/几点只能按键唤出。
           右上角信息 = 时间 / 进度 / 进度+整点时间 / 关闭（默认时间）；
@@ -11827,12 +11833,6 @@ onBeforeUnmount(() => {
 
       <SettingsAdvanced title="高级播放设置" hint="中插广告 · 音轨 · 缓冲 · 清晰度">
       <div class="set-grid">
-        <TileSelect
-          :model-value="prefs.skipCountdown"
-          label="跳过前倒计时"
-          :options="skipCdOptions"
-          @update:model-value="(v) => update('skipCountdown', Number(v))"
-        />
         <TileSelect
           :model-value="prefs.skipMiddle ? 'on' : 'off'"
           label="跳过中插广告"
