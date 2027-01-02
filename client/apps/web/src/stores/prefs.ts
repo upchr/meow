@@ -210,7 +210,7 @@ export interface Prefs {
    *  - off：关闭
    *
    * 旧版本是布尔 `showTimeBadge`（播放中进度、暂停时时间），
-   * 迁移时 true → both、false → off；不再写回旧键。
+   * 迁移统一改为「时间」（clock），不再写回旧键。
    */
   timeBadgeMode: 'clock' | 'progress' | 'both' | 'off'
   /**
@@ -595,14 +595,14 @@ function migrate(): void {
   }
   delete raw.autoNext
   // 右上角信息：旧布尔 showTimeBadge → 新四态 timeBadgeMode。
-  // 旧版本「开」是播放中进度、暂停时时间，语义上同时包含两者 → both；
-  // 「关」保持 off；早期短暂试过的 timeBadgeMode 三态值是合法子集，直接保留。
-  // 旧键必须从存储里删掉，否则会跟着备份/同步到处跑。
+  // 迁移统一改为「时间」（clock）：不再延续旧版播放中进度/暂停时时间的混合形态，
+  // 也不因旧开关关闭而迁成 off；已有合法 timeBadgeMode 时保留，旧键必须删掉，
+  // 否则会跟着备份/同步到处跑。
   const badgeModes = ['clock', 'progress', 'both', 'off']
   const rawBadgeMode = raw.timeBadgeMode
   const rawShowTimeBadge = raw.showTimeBadge
   if (typeof rawShowTimeBadge === 'boolean' && !badgeModes.includes(rawBadgeMode as string)) {
-    raw.timeBadgeMode = rawShowTimeBadge ? 'both' : 'off'
+    raw.timeBadgeMode = 'clock'
     touched = true
   }
   if (rawShowTimeBadge !== undefined) {

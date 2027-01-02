@@ -360,20 +360,20 @@ describe('右上角信息四态与底部迷你进度条默认值（2026-12-31）
     expect('showTimeBadge' in (p as unknown as Record<string, unknown>)).toBe(false)
   })
 
-  it('旧布尔 showTimeBadge=true 迁成 both，false 迁成 off，并移除旧键', () => {
+  it('旧布尔 showTimeBadge 无论开/关都迁成 clock（时间），并移除旧键', () => {
     localStorage.setItem('meow.prefs', JSON.stringify({ showTimeBadge: true }))
     __resetPrefsCache()
-    expect(getPrefs().timeBadgeMode).toBe('both')
+    expect(getPrefs().timeBadgeMode).toBe('clock')
     let raw = JSON.parse(localStorage.getItem('meow.prefs') || '{}')
-    expect(raw.timeBadgeMode).toBe('both')
+    expect(raw.timeBadgeMode).toBe('clock')
     expect(raw.showTimeBadge).toBeUndefined()
 
     localStorage.clear()
     localStorage.setItem('meow.prefs', JSON.stringify({ showTimeBadge: false }))
     __resetPrefsCache()
-    expect(getPrefs().timeBadgeMode).toBe('off')
+    expect(getPrefs().timeBadgeMode).toBe('clock')
     raw = JSON.parse(localStorage.getItem('meow.prefs') || '{}')
-    expect(raw.timeBadgeMode).toBe('off')
+    expect(raw.timeBadgeMode).toBe('clock')
     expect(raw.showTimeBadge).toBeUndefined()
   })
 
