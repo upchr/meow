@@ -804,6 +804,15 @@
      */
     if (window.__meowTvKeyOwner) return
     /*
+     * fixed 定位层里的控件（竖屏吸顶小窗播放条、底部常驻栏等）坐标本来就在
+     * 视口内，window 滚动带不动它们；再按 stickyTopHeight 让位把页面滚一下，
+     * 只会让底下的详情/列表内容无故跳动（竖屏小窗控制条在视频下沿，top 永远
+     * 小于锚点高度 424，实测聚焦一次就 scroll -50）。内部滚动容器已在上面处理。
+     */
+    for (var fixedNode = el; fixedNode && fixedNode !== document.body; fixedNode = fixedNode.parentElement) {
+      if (getComputedStyle(fixedNode).position === 'fixed') return
+    }
+    /*
      * ★ 顶部要额外让出顶栏高度。
      *
      * 顶栏是 sticky 且常驻（64px），焦点滚到 top=8 时正好被它盖住——
@@ -814,6 +823,8 @@
      *   每次都触发 window.scrollBy 把页面往上顶（用户看到的是
      *   "焦点停在顶栏上，页面自己往上跳"）。
      */
+    // 浮在播放器上的遥控按钮本身已固定在视口内，聚焦时不能让页面为它位移
+    if (el.closest && el.closest('[data-tv-pinned-focus]')) return
     var header = document.querySelector('.app-header')
     // 弹层内的元素不算"在顶栏里"：站点下拉 DOM 上嵌在 .app-header 内，
     // 但它是上拉列表，要靠下面的滚动逻辑做最小必要滚动（见 move() 里的实测）。
@@ -892,6 +903,13 @@
    */
   function pinned(el) {
     for (var n = el; n && n !== document.body; n = n.parentElement) {
+      /*
+       * data-tv-pinned-focus：吸顶/固定层里明确要参与遥控器方向键聚焦的控件
+       * （详情页竖屏吸顶小窗顶部「展开 / 关闭」和错误重试）。
+       * 如果不排除，pinned() 会把它当成顶栏同类钉住层，在 skipPinned 阶段被跳过，
+       * 竖屏吸顶小窗的按钮就永远按不到；但顶栏左/右仍只在自己内部移动。
+       */
+      if (n.hasAttribute && n.hasAttribute('data-tv-pinned-focus')) return false
       var pos = getComputedStyle(n).position
       if (pos === 'fixed' || pos === 'sticky') return true
     }
@@ -1434,10 +1452,17 @@
     return got
   }
 
-  /** 点到区间的距离：落在区间内返回 0。 */
-  function gapTo(v, lo, hi) {
-    if (v < lo) return lo - v
-    if (v > hi) return v - hi
+  /**
+   * 两个闭区间之间的真实间距：重叠/包含返回 0。
+   *
+   * <p>旧实现是 `gapTo(a.start, b) + gapTo(b.start, a)`：区间重叠但起点不同
+   * （首页「继续播放」和正下方第一张海报）会算出起点差 113px，反而比偏右的
+   * 第二张海报（71px）更远，按下键直接跳过第一张。这里改成标准区间距离：
+   * 只有两段完全分开时才算间距。
+   */
+  function intervalGap(a1, a2, b1, b2) {
+    if (a2 < b1) return b1 - a2
+    if (b2 < a1) return a1 - b2
     return 0
   }
 
@@ -1475,32 +1500,34 @@
       var nr = n.getBoundingClientRect()
       if (clipY) {
         if (b.bottom <= nr.top + 0.5) {
+          // 近边贴着裁剪边界外侧：只把「近边」放到边界外，宽度/高度留在外侧，
+          // 不能以边界为中心（那样半截会伸回容器内与当前项重叠）。
           var over = nr.top - b.bottom
-          var cy = nr.top - 1 - over / 1000
+          var bottomY = nr.top - 1 - over / 1000
           var hh = b.height
-          b.top = cy - hh / 2
-          b.bottom = cy + hh / 2
+          b.bottom = bottomY
+          b.top = bottomY - hh
         } else if (b.top >= nr.bottom - 0.5) {
           var over2 = b.top - nr.bottom
-          var cy2 = nr.bottom + 1 + over2 / 1000
+          var topY = nr.bottom + 1 + over2 / 1000
           var hh2 = b.height
-          b.top = cy2 - hh2 / 2
-          b.bottom = cy2 + hh2 / 2
+          b.top = topY
+          b.bottom = topY + hh2
         }
       }
       if (clipX) {
         if (b.right <= nr.left + 0.5) {
           var overX = nr.left - b.right
-          var cx = nr.left - 1 - overX / 1000
+          var rightX = nr.left - 1 - overX / 1000
           var ww = b.width
-          b.left = cx - ww / 2
-          b.right = cx + ww / 2
+          b.right = rightX
+          b.left = rightX - ww
         } else if (b.left >= nr.right - 0.5) {
           var overX2 = b.left - nr.right
-          var cx2 = nr.right + 1 + overX2 / 1000
+          var leftX = nr.right + 1 + overX2 / 1000
           var ww2 = b.width
-          b.left = cx2 - ww2 / 2
-          b.right = cx2 + ww2 / 2
+          b.left = leftX
+          b.right = leftX + ww2
         }
       }
     }
@@ -1633,15 +1660,15 @@
           !(b.top < a.top + a.height - 4 && (b.top + b.height) > a.top + 4)) {
         continue
       }
-      // 主轴：到投影区间的距离（重叠即 0）
+      // 主轴：到投影区间的真实距离（重叠即 0）
       var primary = vertical
-        ? gapTo(a.top, b.top, b.bottom) + gapTo(b.top, a.top, a.bottom)
-        : gapTo(a.left, b.left, b.right) + gapTo(b.left, a.left, a.right)
+        ? intervalGap(a.top, a.bottom, b.top, b.bottom)
+        : intervalGap(a.left, a.right, b.left, b.right)
       // 次轴：同样用区间距离，权重 2（比原来的 2.5 略低 ——
       // 区间距离已经天然偏向"对齐的那一列"，不需要那么重的放大）
       var secondary = vertical
-        ? (gapTo(a.left, b.left, b.right) + gapTo(b.left, a.left, a.right))
-        : (gapTo(a.top, b.top, b.bottom) + gapTo(b.top, a.top, a.bottom))
+        ? intervalGap(a.left, a.right, b.left, b.right)
+        : intervalGap(a.top, a.bottom, b.top, b.bottom)
       var score = primary + secondary * 2
       /*
        * ★ 滚动停靠点在上下方向上加一点权重。

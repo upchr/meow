@@ -2605,6 +2605,21 @@ public class ApiServer {
             handleDoubanCredits(ex);
             return;
         }
+        /*
+         * 豆瓣相关推荐 / 演员资料（2027-01-01）。
+         *
+         * 详情页的「相关推荐」不局限于豆瓣原生源：CMS/聚合源没有推荐字段时，
+         * 宿主按片名+年份在豆瓣查一次条目再取 /recommendations（前端只在有结果时渲染）。
+         * 演员资料只在点开豆瓣演员卡时懒加载，不影响首屏。
+         */
+        if ("/api/douban/recommend".equals(path)) {
+            handleDoubanRecommend(ex);
+            return;
+        }
+        if ("/api/douban/person".equals(path)) {
+            handleDoubanPerson(ex);
+            return;
+        }
             if ("/api/live/playlist".equals(path)) {
                 String body = read(ex.getRequestBody());
                 sendJson(ex, 200, livePlaylist(body));
@@ -16920,95 +16935,477 @@ public class ApiServer {
         return p;
     }
 
+    private static final String DOUBAN_FRODO_BASE = "https://frodo.douban.com/api/v2";
+    private static final String DOUBAN_FRODO_KEY = "0ac44ae016490db2204ce0a042db2916";
+    private static final String DOUBAN_FRODO_REFERER = "https://servicewechat.com/wx2f9b06c1de1ccfca/84/page-frame.html";
+    private static final String DOUBAN_FRODO_UA = "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) "
+            + "Chrome/53.0.2785.143 Safari/537.36 MicroMessenger/7.0.9.501 "
+            + "NetType/WIFI MiniProgramEnv/Windows WindowsWechat";
+    /** 豆瓣只读 GET 短缓存（10 分钟；搜索 30 分钟）：重复进详情不重复打上游，也避开并发限流。 */
+    private static final long DOUBAN_GET_TTL_MS = 10 * 60_000L;
+    private static final long DOUBAN_SEARCH_TTL_MS = 30 * 60_000L;
+    private static final Map<String, String[]> DOUBAN_GET_CACHE = new ConcurrentHashMap<>();
+    private static final Object DOUBAN_SEARCH_LOCK = new Object();
+
     /**
-     * 豆瓣演职员/评分代理（2026-11-30）。只读、无副作用，失败回 ok:false。
+     * 调 frodo 的只读 GET。frodo 对 Referer/UA 做来源校验，普通浏览器 UA 直接 400/418，
+     * 必须与 jar 内 csp_Douban 一致（微信小程序那套头）。
      *
-     * <p>上游：frodo 移动端 API（与 jar 内 csp_Douban 同一套），
-     * 需要普通浏览器 UA —— 缺 UA 会 418。
+     * <p>带短 TTL 缓存：详情页的演员（credits）与相关推荐（recommend）对同一个
+     * 条目会反复打开，非豆瓣源还会先查一次 /search/movie；缓存后二次进入近即时返回。
+     * 只缓存看起来正常的条目/列表/搜索 JSON，错误/空结果不落缓存；按条数封顶防膨胀。
+     * 搜索请求单独串行化：credits 与 recommend 并发首开时只打一次同名搜索。
+     */
+    private static String doubanFrodoGet(String pathAndQuery, int timeoutMs) {
+        long now = System.currentTimeMillis();
+        String[] hit = DOUBAN_GET_CACHE.get(pathAndQuery);
+        if (hit != null && hit.length == 2) {
+            try {
+                if (Long.parseLong(hit[1]) > now) return hit[0];
+            } catch (Throwable ignore) {
+            }
+        }
+        if (pathAndQuery.startsWith("/search/")) {
+            synchronized (DOUBAN_SEARCH_LOCK) {
+                now = System.currentTimeMillis();
+                hit = DOUBAN_GET_CACHE.get(pathAndQuery);
+                if (hit != null && hit.length == 2) {
+                    try {
+                        if (Long.parseLong(hit[1]) > now) return hit[0];
+                    } catch (Throwable ignore) {
+                    }
+                }
+                return doubanFrodoGetUncached(pathAndQuery, timeoutMs, now);
+            }
+        }
+        return doubanFrodoGetUncached(pathAndQuery, timeoutMs, now);
+    }
+
+    private static String doubanFrodoGetUncached(String pathAndQuery, int timeoutMs, long now) {
+        String sep = pathAndQuery.indexOf('?') >= 0 ? "&" : "?";
+        String url = DOUBAN_FRODO_BASE + pathAndQuery + sep + "apikey=" + DOUBAN_FRODO_KEY;
+        String body;
+        try {
+            body = fetchText(url, timeoutMs, DOUBAN_FRODO_REFERER, DOUBAN_FRODO_UA);
+        } catch (Throwable t) {
+            return null;
+        }
+        if (body != null && body.length() > 1) {
+            String t = body.trim();
+            boolean okShape = t.startsWith("[") || t.contains("\"items\"") || t.contains("\"actors\"")
+                    || t.contains("\"title\"") || t.contains("\"name\"");
+            if (okShape) {
+                if (DOUBAN_GET_CACHE.size() > 384) DOUBAN_GET_CACHE.clear();
+                long ttl = pathAndQuery.startsWith("/search/") ? DOUBAN_SEARCH_TTL_MS : DOUBAN_GET_TTL_MS;
+                DOUBAN_GET_CACHE.put(pathAndQuery, new String[]{body, String.valueOf(now + ttl)});
+            }
+        }
+        return body;
+    }
+
+    private static JSONObject doubanJsonObject(String body) {
+        if (body == null || !body.trim().startsWith("{")) return null;
+        try {
+            return new JSONObject(body);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String doubanAvatar(JSONObject node, String key) {
+        if (node == null) return "";
+        Object o = node.opt(key);
+        if (o instanceof JSONObject) {
+            JSONObject av = (JSONObject) o;
+            for (String k : new String[]{"large", "normal", "small"}) {
+                Object v = av.opt(k);
+                if (v instanceof JSONObject) {
+                    String url = ((JSONObject) v).optString("url", "");
+                    if (!url.isEmpty()) return url;
+                } else if (v instanceof String && !((String) v).isEmpty()) {
+                    return (String) v;
+                }
+            }
+            return "";
+        }
+        if (o instanceof String) return (String) o;
+        return node.optString(key + "_url", "");
+    }
+
+    private static String doubanJoinArray(JSONArray arr, String sep, int limit) {
+        StringBuilder sb = new StringBuilder();
+        if (arr == null) return "";
+        for (int i = 0; i < arr.length() && i < limit; i++) {
+            String s = arr.optString(i, "").trim();
+            if (s.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(sep);
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 豆瓣演职员/评分/类型代理（2026-11-30；2027-01-01 改为优先读 /credits）。
+     *
+     * <p>旧实现只取 /movie/{id} 的 actors[].name，frodo 的条目接口根本不下发头像
+     * （前端只能退回「主演：…」文本）。`/movie|tv/{id}/credits` 才有
+     * actor.avatar + id + character，正好给详情页演员头卡 + 演员资料弹层用。
+     *
+     * <p>响应字段保持向后兼容：actors 仍是 [{id?, name, avatar, role}]，
+     * directors 仍是 string[]，rating/genre/duration/language 原样保留。
      */
     private static void handleDoubanCredits(HttpExchange ex) throws IOException {
         Map<String, String> q = query(ex);
         String id = q.getOrDefault("id", "").trim();
-        String payload = "{\"ok\":false}";
+        String title = q.getOrDefault("title", "").trim();
+        String year = q.getOrDefault("year", "").trim();
+        JSONObject out = new JSONObject();
+        JSONObject fb = new JSONObject();
         try {
-            if (id.matches("\\d{4,12}")) {
-                String url = "https://frodo.douban.com/api/v2/movie/" + id
-                        + "?apikey=0ac44ae016490db2204ce0a042db2916";
-                /*
-                 * 头必须与 jar 内 csp_Douban 一致（2026-11-30 实测）：
-                 * frodo 对 Referer/UA 做来源校验，普通浏览器 UA 直接 400
-                 * （invalid_request_997）；微信小程序那套头才放行。
-                 */
-                String body = fetchText(url, 8_000,
-                        "https://servicewechat.com/wx2f9b06c1de1ccfca/84/page-frame.html",
-                        "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) "
-                                + "Chrome/53.0.2785.143 Safari/537.36 MicroMessenger/7.0.9.501 "
-                                + "NetType/WIFI MiniProgramEnv/Windows WindowsWechat");
-                if (body != null && body.startsWith("{")) {
-                    JSONObject d = new JSONObject(body);
-                    JSONArray actors = new JSONArray();
-                    JSONArray src = d.optJSONArray("actors");
-                    if (src != null) {
-                        for (int i = 0; i < src.length() && actors.length() < 20; i++) {
-                            JSONObject a = src.optJSONObject(i);
-                            if (a == null) continue;
-                            String name = a.optString("name", "").trim();
-                            if (name.isEmpty()) continue;
-                            JSONObject av = a.optJSONObject("avatar");
-                            String pic = av == null ? "" : av.optString("large",
-                                    av.optString("normal", av.optString("small", "")));
-                            actors.put(new JSONObject().put("name", name).put("avatar", pic));
-                        }
+            fb.put("ok", false);
+        } catch (Throwable ignore) {
+        }
+        out = fb;
+        try {
+            // id（豆瓣原生源）或 title+year（CMS/聚合源）二选一：后者先在豆瓣按片名匹配，
+            // 这样非豆瓣源也能拿到真实演员头像/角色，不再只能拿 vod_actor 名字串画首字圈。
+            String[] subject = doubanResolveSubject(id, title, year);
+            if (subject != null) {
+                id = subject[1];
+                String kind = subject[0];
+                JSONObject credits = null;
+                for (String k : new String[]{kind, kind.equals("movie") ? "tv" : "movie"}) {
+                    JSONObject o = doubanJsonObject(doubanFrodoGet("/" + k + "/" + id + "/credits", 8_000));
+                    if (o != null && o.optJSONArray("items") != null) {
+                        credits = o;
+                        kind = k;
+                        break;
                     }
-                    JSONArray directors = new JSONArray();
-                    JSONArray ds = d.optJSONArray("directors");
-                    if (ds != null) {
-                        for (int i = 0; i < ds.length() && directors.length() < 10; i++) {
-                            JSONObject a = ds.optJSONObject(i);
-                            if (a == null) continue;
-                            String name = a.optString("name", "").trim();
-                            if (!name.isEmpty()) directors.put(name);
-                        }
-                    }
-                    String rating = "";
-                    JSONObject rt = d.optJSONObject("rating");
-                    if (rt != null) rating = rt.optString("value", "");
-                    /*
-                     * 顺带把「类型 / 片长 / 语言」也带回去（2026-11-30）：
-                     * 这些是大厂详情页元信息行的标准项，而 CatVod 契约里
-                     * 没有对应字段；豆瓣上游同一次请求就有，不额外打接口。
-                     */
-                    String duration = "";
-                    JSONArray durs = d.optJSONArray("durations");
-                    if (durs != null && durs.length() > 0) duration = durs.optString(0, "").trim();
-                    String language = "";
-                    JSONArray langs = d.optJSONArray("languages");
-                    if (langs != null && langs.length() > 0) language = langs.optString(0, "").trim();
-                    StringBuilder genreSb = new StringBuilder();
-                    JSONArray genres = d.optJSONArray("genres");
-                    if (genres != null) {
-                        for (int i = 0; i < genres.length() && i < 3; i++) {
-                            String g = genres.optString(i, "").trim();
-                            if (g.isEmpty()) continue;
-                            if (genreSb.length() > 0) genreSb.append(" / ");
-                            genreSb.append(g);
-                        }
-                    }
-                    payload = new JSONObject()
-                            .put("ok", actors.length() > 0 || directors.length() > 0)
-                            .put("actors", actors)
-                            .put("directors", directors)
-                            .put("rating", rating)
-                            .put("duration", duration)
-                            .put("language", language)
-                            .put("genre", genreSb.toString())
-                            .toString();
                 }
+                JSONObject detail = null;
+                for (String k : new String[]{kind, kind.equals("movie") ? "tv" : "movie"}) {
+                    JSONObject o = doubanJsonObject(doubanFrodoGet("/" + k + "/" + id, 8_000));
+                    if (o != null && !o.optString("title", "").isEmpty()) {
+                        detail = o;
+                        break;
+                    }
+                }
+                JSONArray actors = new JSONArray();
+                JSONArray directors = new JSONArray();
+                if (credits != null) {
+                    JSONArray items = credits.optJSONArray("items");
+                    for (int i = 0; items != null && i < items.length() && actors.length() < 24; i++) {
+                        JSONObject it = items.optJSONObject(i);
+                        if (it == null) continue;
+                        String name = it.optString("name", "").trim();
+                        if (name.isEmpty()) continue;
+                        String category = it.optString("category", "");
+                        String role = it.optString("simple_character", "").trim();
+                        if (role.isEmpty()) role = it.optString("character", "").trim();
+                        if (role.isEmpty()) role = category;
+                        if (category.contains("导演")) {
+                            directors.put(name);
+                            continue;
+                        }
+                        if (!category.contains("演员")) continue;
+                        JSONObject a = new JSONObject().put("name", name);
+                        String aid = it.optString("id", "").trim();
+                        if (!aid.isEmpty()) a.put("id", aid);
+                        String avatar = doubanAvatar(it, "avatar");
+                        a.put("avatar", avatar);
+                        if (!role.isEmpty()) a.put("role", role);
+                        actors.put(a);
+                    }
+                }
+                // 降级：credits 不可用时仍拿条目接口的纯名字，别让旧响应字段直接消失
+                if (actors.length() == 0 && detail != null) {
+                    JSONArray src = detail.optJSONArray("actors");
+                    for (int i = 0; src != null && i < src.length() && actors.length() < 20; i++) {
+                        JSONObject a = src.optJSONObject(i);
+                        if (a == null) continue;
+                        String name = a.optString("name", "").trim();
+                        if (name.isEmpty()) continue;
+                        actors.put(new JSONObject()
+                                .put("name", name)
+                                .put("avatar", doubanAvatar(a, "avatar"))
+                                .put("role", a.optString("roles", "")));
+                    }
+                }
+                if (directors.length() == 0 && detail != null) {
+                    JSONArray ds = detail.optJSONArray("directors");
+                    for (int i = 0; ds != null && i < ds.length() && directors.length() < 10; i++) {
+                        JSONObject a = ds.optJSONObject(i);
+                        if (a == null) continue;
+                        String name = a.optString("name", "").trim();
+                        if (!name.isEmpty()) directors.put(name);
+                    }
+                }
+                String rating = "";
+                String duration = "";
+                String language = "";
+                String genre = "";
+                if (detail != null) {
+                    JSONObject rt = detail.optJSONObject("rating");
+                    if (rt != null) rating = rt.optString("value", "");
+                    JSONArray durs = detail.optJSONArray("durations");
+                    if (durs != null && durs.length() > 0) duration = durs.optString(0, "").trim();
+                    JSONArray langs = detail.optJSONArray("languages");
+                    if (langs != null && langs.length() > 0) language = langs.optString(0, "").trim();
+                    genre = doubanJoinArray(detail.optJSONArray("genres"), " / ", 3);
+                }
+                out.put("ok", actors.length() > 0 || directors.length() > 0)
+                        .put("actors", actors)
+                        .put("directors", directors)
+                        .put("rating", rating)
+                        .put("duration", duration)
+                        .put("language", language)
+                        .put("genre", genre);
             }
         } catch (Exception ignore) {
             /* 上游结构变化/限流都走空结构，前端不显示这一块 */
         }
-        sendJson(ex, 200, payload);
+        sendJson(ex, 200, out.toString());
+    }
+
+    /** 中文/阿拉伯季号统一成数字（用于「第X季 / Season X」归一，最多两位）。 */
+    private static String doubanSeasonNum(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String s = raw.trim();
+        if (s.matches("\\d{1,2}")) return String.valueOf(Integer.parseInt(s));
+        int total = 0;
+        int cur = 0;
+        boolean any = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            int d = -1;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= '０' && c <= '９') d = c - '０';
+            else if (c == '零' || c == '〇') d = 0;
+            else if (c == '一') d = 1;
+            else if (c == '二' || c == '两') d = 2;
+            else if (c == '三') d = 3;
+            else if (c == '四') d = 4;
+            else if (c == '五') d = 5;
+            else if (c == '六') d = 6;
+            else if (c == '七') d = 7;
+            else if (c == '八') d = 8;
+            else if (c == '九') d = 9;
+            if (d >= 0) {
+                cur = d;
+                any = true;
+            } else if (c == '十') {
+                if (cur == 0) cur = 1;
+                total += cur * 10;
+                cur = 0;
+                any = true;
+            } else {
+                return "";
+            }
+        }
+        if (!any) return "";
+        int n = total + cur;
+        return n > 0 ? String.valueOf(n) : "";
+    }
+
+    /**
+     * 片名归一：去空白/标点，并把「第X季 / Season X」统一写成紧贴片名的数字后缀。
+     * 这样「庆余年 第二季」「庆余年2」「庆余年 season 2」落到同一个 key 上，
+     * 同片名不同季不会被误判为同名条目（演员/推荐按年份+季号精确匹配）。
+     */
+    private static String doubanNormTitle(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        java.util.regex.Matcher sm = java.util.regex.Pattern
+                .compile("(?i)\\bseason\\s*0*(\\d{1,2})\\b").matcher(t);
+        StringBuffer sb = new StringBuffer();
+        while (sm.find()) {
+            sm.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(sm.group(1)));
+        }
+        sm.appendTail(sb);
+        t = sb.toString();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("第\\s*([0-9０-９零〇一二三四五六七八九十两]+)\\s*季").matcher(t);
+        sb = new StringBuffer();
+        while (m.find()) {
+            String n = doubanSeasonNum(m.group(1));
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(n.isEmpty() ? m.group(0) : n));
+        }
+        m.appendTail(sb);
+        t = sb.toString();
+        return t.replaceAll("[\\s·:：\\-—\\[\\]【】()（）《》]", "").toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * 找到当前条目在豆瓣上的 {kind,id}。id 已知时先按电影/剧集试详情；
+     * 只有标题时调 /search/movie 匹配（优先同名同年，其次同名，再其次前缀）。
+     */
+    private static String[] doubanResolveSubject(String id, String title, String year) {
+        if (id != null && id.matches("\\d{4,12}")) {
+            for (String k : new String[]{"movie", "tv"}) {
+                JSONObject o = doubanJsonObject(doubanFrodoGet("/" + k + "/" + id, 6_000));
+                if (o != null && !o.optString("title", "").isEmpty()) return new String[]{k, id};
+            }
+            return new String[]{"movie", id};
+        }
+        String q = title == null ? "" : title.trim();
+        if (q.isEmpty()) return null;
+        String body;
+        try {
+            body = doubanFrodoGet("/search/movie?q=" + URLEncoder.encode(q, "UTF-8") + "&start=0&count=12", 8_000);
+        } catch (Throwable t) {
+            return null;
+        }
+        JSONObject root = doubanJsonObject(body);
+        JSONArray items = root == null ? null : root.optJSONArray("items");
+        String want = doubanNormTitle(q);
+        String wantYear = year == null ? "" : year.trim();
+        String[] best = null;
+        String[] exactNoYear = null;
+        String[] prefixYear = null;
+        String[] prefix = null;
+        for (int i = 0; items != null && i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            JSONObject t = it.optJSONObject("target");
+            if (t == null) continue;
+            String tid = t.optString("id", "").trim();
+            String ttitle = t.optString("title", "").trim();
+            String uri = t.optString("uri", "");
+            if (!tid.matches("\\d{4,12}") || ttitle.isEmpty()) continue;
+            String kind = uri.contains("/tv/") ? "tv" : uri.contains("/movie/") ? "movie" : "";
+            if (kind.isEmpty()) continue;
+            String norm = doubanNormTitle(ttitle);
+            String ty = t.optString("year", "").trim();
+            if (norm.equals(want)) {
+                if (wantYear.isEmpty() || ty.equals(wantYear)) {
+                    best = new String[]{kind, tid};
+                    break;
+                }
+                if (exactNoYear == null) exactNoYear = new String[]{kind, tid};
+            } else if (norm.startsWith(want)) {
+                if (wantYear.isEmpty()) {
+                    if (prefix == null) prefix = new String[]{kind, tid};
+                } else if (ty.equals(wantYear)) {
+                    if (prefixYear == null) prefixYear = new String[]{kind, tid};
+                } else if (prefix == null) {
+                    prefix = new String[]{kind, tid};
+                }
+            }
+        }
+        if (best != null) return best;
+        // 带年份时，「同名同年但标题带后缀」（如 庆余年 → 庆余年 第一季 2019）
+        // 必须优先于「完全同名但年份不符」（如 2030 动画版 庆余年），否则会拿错演员/推荐。
+        if (prefixYear != null) return prefixYear;
+        if (exactNoYear != null) return exactNoYear;
+        return prefix;
+    }
+
+    /**
+     * 豆瓣相关推荐（2027-01-01）：给详情页相关推荐栏用。
+     *
+     * <p>参数 `id` 或 `title`(可带 `year`)。返回 `{ok, subjectId, kind, items:[VodItem]}`；
+     * 失败/无结果返回 `{ok:false, items:[]}`（前端整块不渲染，不占位）。
+     */
+    private static void handleDoubanRecommend(HttpExchange ex) throws IOException {
+        Map<String, String> q = query(ex);
+        String id = q.getOrDefault("id", "").trim();
+        String title = q.getOrDefault("title", "").trim();
+        String year = q.getOrDefault("year", "").trim();
+        JSONObject out = new JSONObject();
+        JSONArray list = new JSONArray();
+        try {
+            out.put("ok", false);
+            String[] subject = doubanResolveSubject(id, title, year);
+            if (subject != null) {
+                String kind = subject[0];
+                String sid = subject[1];
+                String body = doubanFrodoGet("/" + kind + "/" + sid + "/recommendations", 8_000);
+                if (body == null || !body.trim().startsWith("[")) {
+                    body = doubanFrodoGet("/" + (kind.equals("movie") ? "tv" : "movie") + "/" + sid + "/recommendations", 8_000);
+                    if (body != null && body.trim().startsWith("[")) kind = kind.equals("movie") ? "tv" : "movie";
+                }
+                if (body != null && body.trim().startsWith("[")) {
+                    JSONArray arr = new JSONArray(body);
+                    for (int i = 0; i < arr.length() && list.length() < 12; i++) {
+                        JSONObject it = arr.optJSONObject(i);
+                        if (it == null) continue;
+                        String rid = it.optString("id", "").trim();
+                        String rtitle = it.optString("title", "").trim();
+                        String pic = doubanAvatar(it, "pic");
+                        if (!rid.matches("\\d{4,12}") || rtitle.isEmpty() || pic.isEmpty() || rid.equals(sid)) continue;
+                        boolean dup = false;
+                        for (int j = 0; j < list.length(); j++) {
+                            if (rid.equals(list.optJSONObject(j).optString("vod_id"))) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (dup) continue;
+                        JSONObject v = new JSONObject();
+                        v.put("vod_id", rid);
+                        v.put("vod_name", rtitle);
+                        v.put("vod_pic", pic);
+                        JSONObject rating = it.optJSONObject("rating");
+                        if (rating != null && rating.optDouble("value", 0) > 0) {
+                            v.put("vod_score", String.format(Locale.US, "%.1f", rating.optDouble("value", 0)));
+                        }
+                        String[] sub = it.optString("card_subtitle", "").split(" / ");
+                        if (sub.length > 0 && sub[0].matches("\\d{4}")) v.put("vod_year", sub[0]);
+                        if (sub.length > 1) v.put("vod_area", sub[1]);
+                        String type = it.optString("type", "");
+                        if (!type.isEmpty()) v.put("vod_tag", type);
+                        list.put(v);
+                    }
+                }
+                if (list.length() > 0) {
+                    out.put("ok", true).put("subjectId", sid).put("kind", kind);
+                }
+            }
+        } catch (Throwable ignore) {
+            /* 网络/结构异常统一空结果 */
+        }
+        try {
+            out.put("items", list);
+        } catch (Throwable ignore) {
+        }
+        sendJson(ex, 200, out.toString());
+    }
+
+    /** 豆瓣演员资料（2027-01-01）：演员卡点开时懒加载，只回姓名/头像/短介绍/资料行。 */
+    private static void handleDoubanPerson(HttpExchange ex) throws IOException {
+        Map<String, String> q = query(ex);
+        String id = q.getOrDefault("id", "").trim();
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", false);
+            if (id.matches("\\d{4,12}")) {
+                JSONObject d = doubanJsonObject(doubanFrodoGet("/celebrity/" + id, 8_000));
+                if (d != null) {
+                    JSONObject extra = d.optJSONObject("extra");
+                    JSONArray meta = new JSONArray();
+                    if (extra != null) {
+                        JSONArray info = extra.optJSONArray("info");
+                        for (int i = 0; info != null && i < info.length(); i++) {
+                            JSONArray row = info.optJSONArray(i);
+                            if (row == null || row.length() < 2) continue;
+                            String k = row.optString(0, "").trim();
+                            String v = row.optString(1, "").trim();
+                            if (!k.isEmpty() && !v.isEmpty()) meta.put(new JSONArray().put(k).put(v));
+                        }
+                    }
+                    out.put("ok", true)
+                            .put("id", id)
+                            .put("name", d.optString("title", ""))
+                            .put("latin", d.optString("latin_title", ""))
+                            .put("avatar", doubanAvatar(d, "cover"))
+                            .put("shortInfo", extra == null ? "" : extra.optString("short_info", ""))
+                            .put("meta", meta);
+                }
+            }
+        } catch (Throwable ignore) {
+            /* 保持 ok:false */
+        }
+        sendJson(ex, 200, out.toString());
     }
 
     /**

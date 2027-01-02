@@ -25,7 +25,7 @@ import { getPrefs } from '@/stores/prefs'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import { isLandscapeViewport, isTvLargeLandscape } from '@/compat/deviceForm'
-import { currentShell, hasTvModule } from '@/compat/shell'
+import { currentShell, hasTvModule, isTvEnv } from '@/compat/shell'
 import { cleanIntro } from '@/utils/introText'
 import { cacheDrop, cacheGet, cacheSet } from '@/utils/resourceCache'
 import { normalizeFilterMap } from '@/utils/filterCache'
@@ -52,8 +52,8 @@ const activeFilters = ref<Record<string, string>>({})
  */
 const allFilters = ref<Record<string, FilterGroup[]>>({})
 const filterGroups = computed<FilterGroup[]>(() => {
-  const tid = String(activeTid.value || '')
-  if (!tid) return []
+  // CMS 源的「最新更新」tab 约定 type_id 为空串（不带过滤），不能当没选分类
+  const tid = String(activeTid.value ?? '')
   return allFilters.value[tid] || []
 })
 /** 首页筛选默认只铺 2 行，每行最多 8 个选项；超出收进「更多筛选」弹框（方案 1）。 */
@@ -426,6 +426,10 @@ const resumeStaff = computed(() => {
   if (d.vod_actor) rows.push({ k: '主演', v: d.vod_actor })
   return rows
 })
+// TV 样式会把演职员行 display:none；没有简介时若还渲染右栏，只剩一个「剧情简介」空标题。
+const resumeSideVisible = computed(
+  () => !!resumeIntro.value || (resumeStaff.value.length > 0 && !isTvEnv()),
+)
 
 /**
  * 续播卡的显示名与海报。
@@ -716,7 +720,8 @@ function restoreCategorySnap(
   tid: string,
   filters: Record<string, string>,
 ): 'fresh' | 'stale' | null {
-  if (!s || !tid) return null
+  // 空串是 CMS 源合法的「最新更新」分类，只要求站点已选
+  if (!s) return null
   const key = homeCategoryCacheKey(s, tid, filters)
   const hit = cacheGet<CategorySnap>(key, HOME_CAT_TTL)
   if (!hit?.data?.list?.length) return null
@@ -731,7 +736,7 @@ function restoreCategorySnap(
 function saveCategorySnap(): void {
   const s = site.value
   const tid = activeTid.value
-  if (!s || !tid || !list.value.length) return
+  if (!s || !list.value.length) return
   const key = homeCategoryCacheKey(s, tid, activeFilters.value)
   listCategoryKey = key
   cacheSet<CategorySnap>(key, {
@@ -752,7 +757,7 @@ function scheduleAdjacentCategoryPrefetch(): void {
   cancelCategoryPrefetch()
   const s = site.value
   const tid = activeTid.value
-  if (!s || !tid) return
+  if (!s) return
   const seq = categoryPrefetchSeq
   const run = () => {
     categoryPrefetchTimer = undefined
@@ -804,7 +809,10 @@ function savedTid(s: string): string {
 
 function saveTid(s: string, tid: string): void {
   try {
-    if (s && tid) localStorage.setItem(tidStoreKey(s), tid)
+    if (!s) return
+    // 空串 = 默认「最新更新」分类；清掉旧记录，避免冷启动回到上次的非默认分类
+    if (tid) localStorage.setItem(tidStoreKey(s), tid)
+    else localStorage.removeItem(tidStoreKey(s))
   } catch {
     /* 隐私模式：丢了只是回到第一个分类 */
   }
@@ -860,7 +868,7 @@ function saveHomeSnap(): void {
   if (listCategoryKey && listCategoryKey !== activeKey) return
   if (!list.value.length) {
     // 清空历史/稍后再看后必须把分类缓存与站点快照一起清掉，否则切回/重启会恢复已删条目
-    if (activeTid.value) cacheDrop(activeKey)
+    cacheDrop(activeKey)
     cacheDrop(homeCacheKey(s))
     try {
       localStorage.removeItem(homePersistKey(s))
@@ -1145,7 +1153,8 @@ async function loadHome(retry = 0, silent = false) {
 async function fillFirstScreen(silent = false, retry = 0, opts: { keepList?: boolean } = {}) {
   const sAtStart = site.value
   const tidAtStart = activeTid.value
-  if (!sAtStart || !tidAtStart) {
+  // 空串是 CMS 源的「最新更新」分类（id 不带过滤），不能当未选分类直接退出
+  if (!sAtStart) {
     if (!silent) loading.value = false
     return
   }
@@ -1240,7 +1249,7 @@ async function fillFirstScreen(silent = false, retry = 0, opts: { keepList?: boo
 }
 
 async function loadCategory(p: number) {
-  if (!site.value || !activeTid.value) return
+  if (!site.value) return
   if (p === 1) return fillFirstScreen()
   if (loadingMore.value || loading.value || !hasMore.value) return
   const sAtStart = site.value
@@ -1672,7 +1681,7 @@ function sameFilterValues(a: Record<string, string>, b: Record<string, string>):
 }
 function commitFilters(next: Record<string, string>): void {
   activeFilters.value = next
-  if (!site.value || !activeTid.value) return
+  if (!site.value) return
   window.scrollTo({ top: 0 })
   cancelCategoryPrefetch()
   categorySeq++
@@ -2482,10 +2491,10 @@ watch(
             <lg 隐藏（平板/手机上宽度不够，硬塞会把标题压成省略号）。
           -->
           <div
-            v-if="resumeIntro || resumeChips.length || resumeStaff.length"
+            v-if="resumeSideVisible"
             class="hero-side hero-divider hidden w-[26rem] shrink-0 flex-col border-l pl-5 lg:flex"
           >
-            <p class="hero-ink-3 text-[11px] font-medium tracking-[0.08em]">剧情简介</p>
+            <p class="hero-ink-3 text-[11px] font-medium tracking-[0.08em]">{{ resumeIntro ? '剧情简介' : '影片信息' }}</p>
             <p
               v-if="resumeIntro"
               class="hero-ink-2 hero-intro mt-2 overflow-hidden text-[13px] leading-[1.75] [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:4]"

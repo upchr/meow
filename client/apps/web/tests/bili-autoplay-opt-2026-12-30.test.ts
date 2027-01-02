@@ -28,7 +28,7 @@ describe('海报预览 feedMode 不抢占播放页 TV 全局状态', () => {
     const j = player.indexOf('__meowTvKeyOwner = true', i)
     expect(i).toBeGreaterThan(-1)
     expect(j).toBeGreaterThan(i)
-    expect(j - i).toBeLessThan(700)
+    expect(j - i).toBeLessThan(950)
   })
 })
 

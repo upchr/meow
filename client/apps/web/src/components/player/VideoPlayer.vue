@@ -295,6 +295,13 @@ const props = withDefaults(defineProps<{
   mediaProbe?: MediaProbeResult | null
   /** 桌面端当前是否处于置顶小窗模式（控制菜单文案） */
   miniMode?: boolean
+  /**
+   * 详情页内嵌播放模式（TV 原型）：隐藏播放器自己的顶部栏/时间徽标，
+   * 把右上角让给外层「展开/关闭」按钮；底部控制条与弹幕保持原样。
+   */
+  inlineMode?: boolean
+  /** 详情页内嵌小窗是否已展开成全屏（小窗态不抢 tv-nav 方向键/窗口滚动，展开后恢复播放页语义） */
+  inlineExpanded?: boolean
   /** 当前集在 episodes 里的下标，-1 表示未知 */
   currentIndex?: number
   /**
@@ -396,7 +403,7 @@ const props = withDefaults(defineProps<{
 }>(),
   // ★ autoPlay 必须显式给 true：Boolean prop 的类型默认值是 false，
   //   不写这一行的话 `props.autoPlay !== false` 永远不成立（实测踩过）。
-  { autoPlay: true, mutedFallback: false, noAudioCors: true, feedMode: false, forceMuted: false },
+  { autoPlay: true, mutedFallback: false, noAudioCors: true, feedMode: false, forceMuted: false, inlineMode: false, inlineExpanded: false },
 )
 
 /**
@@ -5096,6 +5103,16 @@ function swipeRange(): number {
   return Math.max(180, vh * 0.55)
 }
 
+/**
+ * 详情页小窗（未展开）stage 的 touch-action 被 CSS 放开为 pan-y：
+ * 此时竖向手势/滚轮应交给详情页滚动，不再被播放器拿去做亮度/音量。
+ * 展开全屏与普通播放页仍是 touch-action:none，返回 false。
+ */
+function inlinePageScrollAllowed(el: EventTarget | null): boolean {
+  if (!el || typeof getComputedStyle !== 'function') return false
+  return String(getComputedStyle(el as HTMLElement).touchAction || '').indexOf('pan-y') >= 0
+}
+
 function onStagePointerMove(e: PointerEvent) {
   // 锁定状态：锁定时才开始的手势不存在（pointerdown 已拦），这里只是兜底
   if (locked.value) return
@@ -5166,6 +5183,17 @@ function onStagePointerMove(e: PointerEvent) {
   }
 
   if (isMouse) return // 竖滑（亮度/音量）只给触屏
+
+  /*
+   * 详情页内嵌小窗（未展开）：CSS 把 stage 的 touch-action 从 none 放开成 pan-y，
+   * 竖滑交给页面滚动，不能在这里调亮度/音量或 preventDefault。
+   * 全屏（detail-inline-player--expanded）与普通播放页仍是 touch-action:none，行为不变。
+   */
+  const stageEl = e.currentTarget as HTMLElement | null
+  if (inlinePageScrollAllowed(stageEl)) {
+    endLongPress()
+    return
+  }
 
   if (!swipe.active) {
     // 判定为竖滑：竖直位移 > 16 且明显大于水平（1.2 倍），避免斜滑误判
@@ -5395,6 +5423,8 @@ let wheelSaveTimer: number | undefined
 function onStageWheel(e: WheelEvent) {
   // 触屏设备没有 wheel；有竖滑手势就行
   if (isTouch.value) return
+  // 详情页内嵌小窗（未展开）：滚轮留给详情页翻页，不抢去做音量
+  if (inlinePageScrollAllowed(e.currentTarget)) return
   // 面板/弹框打开时滚轮留给它们自己滚（选集列表要能翻页）
   if (showEpPanel.value || showLinePanel.value || showDmPanel.value || showMore.value || showDmSearch.value) return
   if (errorMsg.value) return
@@ -5522,6 +5552,9 @@ let portraitHintDismissed = false
 async function tryLandscape() {
   if (isPortraitPlayback.value) return
   if (props.feedMode) return
+  // 详情页内嵌播放：方向由详情页决定（竖屏顶部全宽 / 横屏左上小窗），
+  // 不能因为开始播就自动把页面转成横屏/全屏。
+  if (props.inlineMode) return
   if (!isTouch.value) return
   /*
    * 原生壳：直接把 Activity 转横屏（2026-11-05 用户报「竖屏提示点着没反应」）。
@@ -5633,6 +5666,10 @@ function checkOrientation() {
   // 方向可能由原生壳转过（个别 WKWebView 版本的 resize 事件不一定来），
   // 这里顺带刷一次，isFsUi / canLock 才能跟上「自动横屏 = 全屏」。
   syncLandscapeViewport()
+  if (props.inlineMode) {
+    portraitHint.value = false
+    return
+  }
   if (isTvShell()) {
     portraitHint.value = false
     return
@@ -7174,6 +7211,7 @@ function rememberFsIntent(on: boolean) {
  * 唯一代价是某些浏览器地址栏还在，但切集场景下这是唯一可行的做法。
  */
 async function restoreFsIntent() {
+  if (props.inlineMode) return
   if (isPortraitPlayback.value && isTouch.value && isMobileForm()) return
   let want = false
   try {
@@ -9186,6 +9224,8 @@ function onTvDownFocused(): boolean {
 
 function onKey(e: KeyboardEvent) {
   if (props.feedMode) return
+  // 详情页内嵌小窗（未展开）：方向键/播放器快捷键归详情页焦点导航，不抢去唤控制栏/seek
+  if (props.inlineMode && !props.inlineExpanded) return
   const v = video.value
   if (!v) return
   // B 站自建浮层（更多推荐/B 菜单等）打开时，遥控器按键全部交给浮层内的 TV 焦点导航。
@@ -10786,7 +10826,13 @@ onMounted(() => {
     // TV 壳把遥控器方向键全拦下来交给 tv-nav 做焦点移动，播放器就再也收不到
     // ArrowLeft/Right（实测：电视上按左右只移动焦点、视频纹丝不动）。
     // 播放页声明独占方向键，tv-nav 会把按键改派成 DOM keydown 送回来。
-    ;(window as unknown as { __meowTvKeyOwner?: boolean }).__meowTvKeyOwner = true
+    // 详情页内嵌小窗（未展开）不是独立播放页：不能抢 owner，否则 tv-nav 的
+    // scrollIntoViewWithin 跳过窗口滚动，方向键聚焦到下方演员/推荐时页面翻不动。
+    if (props.inlineMode && !props.inlineExpanded) {
+      ;(window as unknown as { __meowTvKeyOwner?: boolean }).__meowTvKeyOwner = false
+    } else {
+      ;(window as unknown as { __meowTvKeyOwner?: boolean }).__meowTvKeyOwner = true
+    }
     // TV 壳的 BACK 键会先问这里。**按嵌套深度从内往外退**：
     // 全屏 → 面板 → 都关掉才把返回交还给壳（退出播放页）。
     // 不注册的话壳直接 goBack()，面板开着按返回会退掉整集（实测踩过）。
@@ -10914,6 +10960,12 @@ onMounted(() => {
       if (isTvEnv()) clearTvFocus()
       return true
     }
+    /*
+     * 内嵌小窗 / 展开全屏不是独立播放页：返回键不能走下面「再按一次返回退出播放」
+     * 两段语义——那会吃掉详情页的 pageBack，展开时按返回收不回小窗（2026-12-31 .76 实测）。
+     * 播放器内部面板已在上方处理完，这里把返回交回 App / 详情页。
+     */
+    if (props.inlineMode) return false
     if (showCtrl.value) {
       showCtrl.value = false
       if (isTvEnv()) clearTvFocus()
@@ -11041,6 +11093,19 @@ onMounted(() => {
   window.addEventListener('pointermove', notePointer, { capture: true, passive: true })
   wake()
 })
+
+/**
+ * 内嵌小窗 ⇄ 展开全屏切换 TV 方向键所有权：
+ * 小窗态 owner=false，方向键归详情页（焦点移动 + 窗口滚动）；展开后 owner=true，
+ * 恢复播放页的方向键 seek/控制栏语义。不重挂载组件，因此必须显式同步。
+ */
+watch(
+  () => [props.inlineMode, props.inlineExpanded] as const,
+  ([inline, expanded]) => {
+    if (props.feedMode) return
+    ;(window as any).__meowTvKeyOwner = !(inline && !expanded)
+  },
+)
 
 /** 偏好变化时同步到渲染器（透明度 / 字号 / 时长 / 区域） */
 watch(prefs, (p) => {
@@ -12032,7 +12097,7 @@ defineExpose({
   <div
     ref="wrap"
     class="meow-player-root group relative h-full w-full select-none overflow-hidden bg-black"
-    :class="[pseudoFs ? 'fixed inset-0 z-[100] h-full w-full' : '', feedMode ? 'meow-feed-mode' : '']"
+    :class="[pseudoFs ? 'fixed inset-0 z-[100] h-full w-full' : '', feedMode ? 'meow-feed-mode' : '', inlineMode ? 'meow-player-inline' : '']"
     :style="rotStyle"
     @mousemove="onRootMouseMove"
     @pointermove.passive="noteCursorActivity"
@@ -12043,7 +12108,7 @@ defineExpose({
     <div
       ref="stage"
       class="absolute inset-0 flex items-center justify-center"
-      :class="feedMode ? 'meow-feed-stage' : ''"
+      :class="[feedMode ? 'meow-feed-stage' : '', 'meow-player-stage']"
       style="touch-action: none"
       @click="onStageClick"
       @dblclick="onStageDblClick"
@@ -12118,6 +12183,7 @@ defineExpose({
 
     <!-- 顶部标题栏 -->
     <div
+      v-if="!inlineMode"
       data-tv-topbar
       class="meow-ctrl-bar meow-ctrl-mask-top absolute inset-x-0 top-0 z-30 flex items-center gap-3 pb-10 pr-4 pt-3 sm:pr-5 sm:pt-4"
       :class="[
@@ -12304,7 +12370,7 @@ defineExpose({
         叠在一起会盖住投屏按钮的图标（2026-12-06 用户要求）。
     -->
     <div
-      v-if="prefs.timeBadgeMode !== 'off' && !miniMode && duration > 0 && !errorMsg && !showCtrl"
+      v-if="prefs.timeBadgeMode !== 'off' && !miniMode && !inlineMode && duration > 0 && !errorMsg && !showCtrl"
       class="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-lg bg-black/45 px-2.5 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
     >
       <span v-if="timeBadgeShowProgress">{{ fmt(currentTime) }} / {{ fmt(duration) }}</span>
@@ -12975,7 +13041,7 @@ defineExpose({
         </button>
 
         <!-- 音量：手机有实体音量键，竖屏底栏让位给全屏/更多 -->
-        <div v-if="!miniMode" class="hidden shrink-0 items-center gap-1.5 sm:flex">
+        <div v-if="!miniMode" class="meow-ctrl-opt hidden shrink-0 items-center gap-1.5 sm:flex">
           <button
             class="grid h-9 w-9 place-items-center rounded-full transition hover:bg-white/10"
             :aria-label="muted || volume === 0 ? '取消静音' : '静音'"
@@ -13046,7 +13112,7 @@ defineExpose({
         <!-- 线路（紧跟选集右侧；与选集独立，单集时也能换线路） -->
         <button
           v-if="canPickLine && !miniMode"
-          class="hidden shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs text-ink transition hover:bg-white/20 sm:flex"
+          class="meow-ctrl-opt hidden shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs text-ink transition hover:bg-white/20 sm:flex"
           :class="showLinePanel ? 'bg-white/20' : ''"
           title="切换线路"
           @click.stop="toggleLinePanel($event)"
@@ -13103,7 +13169,7 @@ defineExpose({
         -->
         <template v-if="site && vodId && !miniMode">
           <button
-            class="hidden h-7 shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] transition hover:bg-white/20 lg:flex"
+            class="meow-ctrl-opt hidden h-7 shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] transition hover:bg-white/20 lg:flex"
             :class="marks.intro ? 'text-accent' : 'text-ink-3 hover:text-ink'"
             :title="
               marks.intro
@@ -13118,7 +13184,7 @@ defineExpose({
             <span class="tabular-nums">{{ marks.intro ? fmtClock(marks.intro) : '片头' }}</span>
           </button>
           <button
-            class="hidden h-7 shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] transition hover:bg-white/20 lg:flex"
+            class="meow-ctrl-opt hidden h-7 shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] transition hover:bg-white/20 lg:flex"
             :class="marks.outro ? 'text-accent' : 'text-ink-3 hover:text-ink'"
             :title="
               marks.outro
@@ -13163,7 +13229,7 @@ defineExpose({
         <!-- 弹幕搜索：自动抓不到时的手动兜底，紧邻开关 -->
         <button
           v-if="!miniMode"
-          class="hidden h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 transition hover:bg-white/20 sm:grid"
+          class="meow-ctrl-opt hidden h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 transition hover:bg-white/20 sm:grid"
           title="搜索弹幕"
           @click.stop="openDmSearch()"
         >
@@ -13188,7 +13254,7 @@ defineExpose({
         -->
         <button
           v-if="showDmSettingBtn"
-          class="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 transition hover:bg-white/20"
+          class="meow-ctrl-opt grid h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 transition hover:bg-white/20"
           title="弹幕设置"
           aria-label="弹幕设置"
           @click.stop="toggleDmPanel($event)"
@@ -13200,7 +13266,7 @@ defineExpose({
 
         <!-- 倍速 -->
         <RateSelect
-          class="shrink-0"
+          class="meow-ctrl-opt shrink-0"
           :parent-visible="showCtrl"
           :model-value="rate"
           :options="rateOptions"
@@ -13213,7 +13279,7 @@ defineExpose({
              用户报），所以小屏触屏隐藏、收进「更多」——菜单里这两项一直都在。 -->
         <button
           v-if="!miniMode"
-          class="touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
+          class="meow-ctrl-opt touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
           title="重新播放"
           aria-label="重新播放"
           @click="restart()"
@@ -13225,7 +13291,7 @@ defineExpose({
         </button>
         <button
           v-if="!miniMode"
-          class="touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
+          class="meow-ctrl-opt touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
           title="刷新"
           aria-label="刷新"
           @click="reloadSrc()"
@@ -13239,7 +13305,7 @@ defineExpose({
         <!-- 全屏放在「更多」左侧：底部右侧的锚是更多，全屏是最常用的高频项，紧挨着它 -->
         <button
           v-if="!miniMode"
-          class="hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10 tv-hide"
+          class="meow-ctrl-opt hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10 tv-hide"
           :title="isFsUi ? '退出全屏' : '全屏'"
           :aria-label="isFsUi ? '退出全屏' : '全屏'"
           @click="toggleFullscreen"
