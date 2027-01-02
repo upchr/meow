@@ -750,12 +750,29 @@ async function setMediaSource(mode: 'original' | 'accompaniment', startAtMs = 0,
   needsTap.value = false
   mediaError.value = ''
   if (isTs && kind === 'mv') {
-    // 点歌机 Muse 返回单个 MPEG-TS（video/MP2T）：包成单分片 HLS，经同源代理喂给 hls.js
+    // 点歌机 Muse 返回单个 MPEG-TS（video/MP2T）：包成单分片 HLS，经同源代理喂给 hls.js。
+    const playNativeTs = () => {
+      target.src = url
+      if (startAtMs > 0) {
+        const restore = () => {
+          try { target.currentTime = startAtMs / 1000 } catch { /* ignore */ }
+          target.removeEventListener('loadedmetadata', restore)
+        }
+        target.addEventListener('loadedmetadata', restore)
+      }
+      target.load()
+      if (autoplay) void target.play().catch(() => { needsTap.value = true })
+    }
+    const nativeCanTs = () =>
+      !!target.canPlayType('application/vnd.apple.mpegurl') || !!target.canPlayType('video/mp2t')
     try {
       const mod = await import('hls.js')
       if (token !== dashLoadToken) return
       const Hls: any = (mod as any).default || mod
-      const hls = Hls.isSupported() ? new Hls.default({ enableWorker: true, lowLatencyMode: false }) : null
+      // 动态 import 解包后 Hls 就是构造函数，不能再取一次 default（踩过：那会得到 undefined 直接抛错）
+      const hls = Hls && typeof Hls.isSupported === 'function' && Hls.isSupported()
+        ? new Hls({ enableWorker: true, lowLatencyMode: false })
+        : null
       const proxied = `${apiBase()}/api/proxy/stream?url=${encodeURIComponent(url)}`
       if (hls) {
         hlsPlayer = hls
@@ -770,9 +787,8 @@ async function setMediaSource(mode: 'original' | 'accompaniment', startAtMs = 0,
         })
         hls.loadSource(hlsObjectUrl)
         hls.attachMedia(target)
-      } else if (target.canPlayType('application/vnd.apple.mpegurl') || target.canPlayType('video/mp2t')) {
-        target.src = url
-        if (autoplay) void target.play().catch(() => { needsTap.value = true })
+      } else if (nativeCanTs()) {
+        playNativeTs()
       } else {
         mediaSwitching = false
         mediaError.value = '当前内核不支持 TS 视频播放'
@@ -782,6 +798,15 @@ async function setMediaSource(mode: 'original' | 'accompaniment', startAtMs = 0,
       if (onlineVocalOff.value && !canAccompaniment.value) void applyVocalReduction()
       return
     } catch (e) {
+      if (token !== dashLoadToken) return
+      destroyHls()
+      // hls.js 加载/初始化失败时，不要让支持原生 MP2T 的电视 WebView 陪葬
+      if (nativeCanTs()) {
+        playNativeTs()
+        mediaSwitching = false
+        if (onlineVocalOff.value && !canAccompaniment.value) void applyVocalReduction()
+        return
+      }
       mediaSwitching = false
       needsTap.value = true
       mediaError.value = `TS 视频播放器初始化失败：${e instanceof Error ? e.message : String(e)}`

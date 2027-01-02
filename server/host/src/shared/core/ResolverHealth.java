@@ -63,6 +63,15 @@ public final class ResolverHealth {
         }
     }
 
+    public static long coolRemainingMs(String key) {
+        Entry e = key == null ? null : MAP.get(key);
+        if (e == null) return 0;
+        synchronized (e) {
+            long left = e.coolUntil - System.currentTimeMillis();
+            return left > 0 ? left : 0;
+        }
+    }
+
     public static JSONObject snapshot() throws Exception {
         JSONArray items = new JSONArray();
         long now = System.currentTimeMillis();

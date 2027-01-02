@@ -808,6 +808,11 @@ const isLive = computed(() => route.name === 'live')
 const isShortPlay = computed(() => route.name === 'shortPlay')
 /** 音乐形态：独立沉浸页面，隐藏全局顶栏，页内保留「退出音乐」入口 */
 const isMusic = computed(() => route.name === 'music')
+const isTv = isTvShell()
+/** TV 只在音乐模块内显示底部迷你播放条；退回首页/搜索等非音乐模块时收起，避免压住内容与焦点 */
+const showMusicMiniBar = computed(
+  () => !isPlay.value && !isLive.value && !isShortPlay.value && (!isTv || isMusic.value),
+)
 
 /*
  * 全屏播放 / 直播 / 沉浸刷剧强制暗色：底色是视频画面或全屏海报，
@@ -1343,8 +1348,8 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
       </RouterView>
     </main>
 
-    <!-- 音乐迷你播放条：跨页面保持播放，播放/直播/沉浸刷剧页不占画面 -->
-    <MusicMiniBar v-if="!isPlay && !isLive && !isShortPlay" />
+    <!-- 音乐迷你播放条：跨页面保持播放，播放/直播/沉浸刷剧页不占画面；TV 仅音乐模块内显示 -->
+    <MusicMiniBar v-if="showMusicMiniBar" />
 
     <!-- 手机底部一级入口（首页 / AI / 设置）。桌面与电视不显示，见组件内 CSS。 -->
     <MobileTabBar v-if="showTabBar" />

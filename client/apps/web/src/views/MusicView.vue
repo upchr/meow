@@ -107,6 +107,7 @@ import {
   speakerVoiceUi,
 } from '@/stores/musicVoice'
 import { openLiveWebPage } from '@/api/nativeBridge'
+import { isTvShell } from '@/compat/shell'
 import { copyText } from '@/utils/biliInteract'
 import { findActiveLineIndex, findActiveWordIndex, formatTime, parseLyrics } from '@/utils/lyrics'
 import { qrSvg as makeQrSvg } from '@/utils/qr'
@@ -159,6 +160,32 @@ function setTab(t: Tab) {
 function exitMusic() {
   if (window.history.length > 1) router.back()
   else void router.push({ name: 'home' })
+}
+
+/**
+ * TV 返回键：音乐模块内两次返回才回首页。
+ *
+ * 第一下只给提示并吃掉按键，2.5 秒内再按一次才 replace 到首页；
+ * 取代壳默认的一次返回直接 router.back() 退出。
+ */
+const MUSIC_BACK_CONFIRM_MS = 2500
+let lastMusicBackAt = 0
+function handleMusicTvBack(): boolean {
+  if (route.name !== 'music') return false
+  const now = Date.now()
+  if (now - lastMusicBackAt < MUSIC_BACK_CONFIRM_MS) {
+    lastMusicBackAt = 0
+    if (toastTimer) {
+      window.clearTimeout(toastTimer)
+      toastTimer = undefined
+    }
+    toastMsg.value = ''
+    void router.replace({ name: 'home' })
+    return true
+  }
+  lastMusicBackAt = now
+  toast('再按一次返回首页')
+  return true
 }
 
 watch(
@@ -1979,6 +2006,11 @@ function builtinPlatforms(): string[] {
 }
 function resolverHealthLabel(key: string): string {
   if (key === 'builtin') return '内置源'
+  if (key.startsWith('builtin:')) {
+    const p = key.slice(8)
+    const name = ({ wy: '网易云', tx: 'QQ 音乐', kg: '酷狗', kw: '酷我', mg: '咪咕', xm: '喜马拉雅' } as Record<string, string>)[p] || p
+    return `内置源·${name}`
+  }
   if (key.startsWith('lx:')) {
     const id = key.slice(3)
     return `洛雪源·${lxSources.value.find((s) => s.id === id)?.name || id}`
@@ -2503,6 +2535,11 @@ let refreshTimer: number | undefined
 onMounted(async () => {
   window.addEventListener('keydown', onNowKey)
   window.addEventListener('meow:music-now', onNowEvent)
+  if (isTvShell()) {
+    ;(window as unknown as { __meowTvPageBack?: () => boolean }).__meowTvPageBack =
+      handleMusicTvBack
+    window.dispatchEvent(new Event('meow:tv-pageback'))
+  }
   restoreMusicSession()
   loadOnlineHistory()
   await loadSources()
@@ -2541,6 +2578,11 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onNowKey)
   window.removeEventListener('meow:music-now', onNowEvent)
+  const tvWin = window as unknown as { __meowTvPageBack?: () => boolean }
+  if (tvWin.__meowTvPageBack === handleMusicTvBack) {
+    tvWin.__meowTvPageBack = undefined
+    window.dispatchEvent(new Event('meow:tv-pageback'))
+  }
   if (refreshTimer) window.clearInterval(refreshTimer)
   if (queryTimer) window.clearTimeout(queryTimer)
   if (toastTimer) window.clearTimeout(toastTimer)
