@@ -9,7 +9,11 @@
  *
  * 内容本身复用 AiPanel 的 inline 模式——消息列表 / 输入 / 编排逻辑只有一份。
  */
+import { computed } from 'vue'
 import AiPanel from '@/components/ai/AiPanel.vue'
+import { musicPlayer } from '@/stores/musicPlayer'
+
+const hasMusicMini = computed(() => !!musicPlayer.current)
 </script>
 
 <style scoped>
@@ -27,6 +31,19 @@ import AiPanel from '@/components/ai/AiPanel.vue'
   height: calc(100vh - var(--header-h) - var(--tabbar-h, 0px));
   height: calc(100dvh - var(--header-h) - var(--tabbar-h, 0px));
 }
+/*
+ * 底部悬浮的音乐迷你条（z-index 高于面板）在 AI 页会盖住底部输入框：
+ * TV 上迷你条高约 3.9rem + 底部 0.9rem，手机端还要再让出底栏上方的 3.4rem。
+ * 有歌时给页面底部留出同等高度，输入框和“发送”不会再被挡住，也能正常聚焦。
+ */
+.ai-page.ai-page-with-mini {
+  padding-bottom: 5.5rem;
+}
+@media (max-width: 639px) {
+  .ai-page.ai-page-with-mini {
+    padding-bottom: calc(7rem + env(safe-area-inset-bottom, 0px));
+  }
+}
 </style>
 
 <template>
@@ -42,7 +59,10 @@ import AiPanel from '@/components/ai/AiPanel.vue'
       `min-h-full`，在老内核上百分比/弹性高度传递不可靠，实测同样塌陷。
       显式 `calc(100vh - var(--header-h))` 是唯一在两端都稳的写法。
   -->
-  <div class="ai-page mx-auto flex w-full max-w-[52rem] flex-col px-3 py-3 sm:px-4 sm:py-4">
+  <div
+    class="ai-page mx-auto flex w-full max-w-[52rem] flex-col px-3 py-3 sm:px-4 sm:py-4"
+    :class="{ 'ai-page-with-mini': hasMusicMini }"
+  >
     <AiPanel inline />
   </div>
 </template>
