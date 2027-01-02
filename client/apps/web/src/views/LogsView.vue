@@ -838,34 +838,35 @@ onBeforeUnmount(() => {
         有遥控器时按 tv-nav 的约定成为"唯一焦点停靠点"，上下键翻页
         （几千行日志每行都做成可聚焦会让方向键按到崩溃）。
         滚到底后按键会交还给焦点移动，不会把人困在这里。
+
+        「加载更早」必须放在滚动区外面：TV 遥控器把焦点交给滚动容器后，
+        容器里的按钮进不了候选集，方向键永远按不到它。
       -->
-      <div
-        v-else
-        ref="listEl"
-        data-tv-scroll
-        tabindex="0"
-        class="max-h-[60vh] overflow-auto outline-none"
-        @scroll.passive="onListScroll"
-      >
-        <table class="w-full table-fixed border-collapse text-[11px]">
-          <tbody>
-            <!--
-              只渲染最近 rowCap 条。日志单条最长 4000 字（带堆栈），一次铺 2000 行
-              在 TV/4K 上滚动会掉帧；DOM 有上界，而复制/导出仍按全量 filtered 走。
-            -->
-            <tr v-if="hiddenCount" class="border-b border-white/5">
-              <td colspan="4" class="px-2 py-1.5 text-center">
-                <button
-                  class="rounded-md bg-white/8 px-3 py-1 text-[11px] text-ink-2 transition hover:bg-white/14 hover:text-ink"
-                  @click="showMore"
-                >
-                  加载更早的 {{ ROWS_STEP }} 条（还有 {{ hiddenCount }} 条未显示）
-                </button>
-              </td>
-            </tr>
-            <tr
-              v-for="it in shown"
-              :key="it.key"
+      <template v-else>
+        <div v-if="hiddenCount" class="flex justify-center border-b border-white/5 px-2 py-1.5">
+          <button
+            class="rounded-md bg-white/8 px-3 py-1 text-[11px] text-ink-2 transition hover:bg-white/14 hover:text-ink"
+            @click="showMore"
+          >
+            加载更早的 {{ ROWS_STEP }} 条（还有 {{ hiddenCount }} 条未显示）
+          </button>
+        </div>
+        <div
+          ref="listEl"
+          data-tv-scroll
+          tabindex="0"
+          class="max-h-[60vh] overflow-auto outline-none"
+          @scroll.passive="onListScroll"
+        >
+          <table class="w-full table-fixed border-collapse text-[11px]">
+            <tbody>
+              <!--
+                只渲染最近 rowCap 条。日志单条最长 4000 字（带堆栈），一次铺 2000 行
+                在 TV/4K 上滚动会掉帧；DOM 有上界，而复制/导出仍按全量 filtered 走。
+              -->
+              <tr
+                v-for="it in shown"
+                :key="it.key"
               class="border-b border-white/5 align-top hover:bg-white/[0.03]"
             >
               <!--
@@ -913,6 +914,7 @@ onBeforeUnmount(() => {
           </tbody>
         </table>
       </div>
+      </template>
     </div>
 
     <p class="mt-2 text-[11px] leading-relaxed text-ink-3">

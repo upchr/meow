@@ -9125,7 +9125,7 @@ onBeforeUnmount(() => {
         滚到分区 → 滚到该项 → 描边闪一下。TV 沿用 data-tv-input-owner。
       -->
       <div class="relative wide:col-span-2">
-        <div class="flex items-center gap-2 rounded-xl border border-line bg-card-sunken px-3 py-2">
+        <div class="flex items-center gap-2 rounded-xl border border-line bg-card-sunken px-3 py-2" data-tv-hrow="settings-search" data-tv-vdown="[data-tv-vflow='rows']">
           <!--
             「? 指南」：设置搜索行左侧的常驻帮助入口（2026-12-10 用户点单）。
             button 会被 tv-nav 收录；搜索输入框仍在它右侧，方向键左右可达。
@@ -9309,6 +9309,7 @@ onBeforeUnmount(() => {
         ref="contentRef"
         :data-tv-left="'#set-nav-' + lastNavSec"
         data-tv-col="settings-content"
+        data-tv-vflow="rows"
         class="flex min-w-0 flex-col gap-3 py-1 wide:-ml-1 wide:h-full wide:min-h-0 wide:overflow-y-auto wide:px-1"
       >
     <!-- ══════════ 连接 ══════════ -->
@@ -11724,6 +11725,7 @@ onBeforeUnmount(() => {
           v-else
           class="grid max-h-56 grid-cols-2 gap-1 overflow-y-auto p-2 sm:grid-cols-3 lg:grid-cols-5"
           data-tv-inset-focus
+          data-tv-vflow-scroll
         >
           <button
             v-for="c in allCountries"
@@ -12847,7 +12849,7 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 时间点列表 -->
-        <ul v-if="snapshots.length" class="mt-2 max-h-[9.5rem] divide-y divide-line overflow-y-auto rounded bg-field">
+        <ul v-if="snapshots.length" class="mt-2 max-h-[9.5rem] divide-y divide-line overflow-y-auto rounded bg-field" data-tv-vflow-scroll>
           <li
             v-for="s in snapshots"
             :key="s.name"
