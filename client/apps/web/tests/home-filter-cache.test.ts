@@ -160,6 +160,19 @@ describe('红果首页分类兜底', () => {
     expect(view).toContain('isHongguoFallbackHome(h)')
     expect(view).toContain('classes.value.length > 1')
   })
+
+  it('CMS 源「最新更新」的空 type_id 是合法分类：首屏/翻页/缓存不再被假值判断短路', () => {
+    expect(view).not.toContain('if (!sAtStart || !tidAtStart)')
+    expect(view).not.toContain('if (!site.value || !activeTid.value) return')
+    expect(view).not.toContain('if (!s || !tid) return null')
+    expect(view).not.toContain('if (!s || !tid || !list.value.length) return')
+    expect(view).not.toContain('if (!s || !tid) return')
+    expect(view).toContain('空串是 CMS 源的「最新更新」分类（id 不带过滤），不能当未选分类直接退出')
+    expect(view).toContain('if (!sAtStart) {')
+    expect(view).toContain('return allFilters.value[tid] || []')
+    expect(view).toContain('if (!s || !list.value.length) return')
+    expect(view).toContain("else localStorage.removeItem(tidStoreKey(s))")
+  })
 })
 
 describe('设置页读完/切仓滚动到预览卡', () => {

@@ -1269,10 +1269,11 @@ html[data-tv='1'] .app-header svg {
   width: 1.375rem;
   height: 1.375rem;
 }
-/* 900–1023 横屏 TV / 投影仪（960×540 一类）：顶栏右侧搜索/设置是绝对定位浮层，
+/* 900–1024 横屏 TV / 投影仪（960×540 一类）：顶栏右侧搜索/设置是绝对定位浮层，
    全量导航文字在 956 宽时会从 AI 项下面压进搜索框（实测右边界 790 压到 718 起
-   的搜索框）。这里只收紧间距与导航左右内边距，保留全部文字和入口。 */
-@media (orientation: landscape) and (min-width: 900px) and (max-width: 1023px) {
+   的搜索框）。这里只收紧间距与导航左右内边距，保留全部文字和入口。
+   断点跟设备自适应统一用 1024（旧 1023 已从判据表删除）。 */
+@media (orientation: landscape) and (min-width: 900px) and (max-width: 1024px) {
   html[data-tv='1'] .app-header {
     gap: 0.5rem;
   }
@@ -4085,6 +4086,20 @@ html[data-mode='light'] .detail-rec-section {
   margin-top: 0.5rem;
   color: var(--color-ink-3);
   font-size: 0.68rem;
+}
+
+/*
+ * 详情页弹层（全部演员 / 全部剧集 / 换源）的遥控器焦点环沿用页面常规环：
+ * 内沿 1px 白高光 + 外圈 2px accent + 12px 辉光。
+ * 弹层需要 data-tv-scope 锁焦点，但 tv-nav 注入的 scope 变体是内嵌 3px 双环，
+ * 和详情页其它控件不是一套观感（用户反馈换源卡片上的圆环和之前不一样）。
+ */
+.detail-sheet-backdrop[data-tv-scope] .detail-sheet .meow-tv-focus {
+  /* 压掉卡片自身的 1px 描边，否则会夹在白内线与 accent 外环之间，和顶栏无边框控件的观感不一致 */
+  border-color: transparent !important;
+  box-shadow: inset 0 0 0 1px var(--tv-focus-inner, rgba(255, 255, 255, 0.65)),
+    0 0 0 2px var(--color-accent, #03dac5),
+    0 0 12px 2px var(--color-accent, #03dac5) !important;
 }
 
 /* 换源弹层（2027-01-02） */

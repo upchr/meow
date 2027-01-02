@@ -329,6 +329,9 @@ describe('详情页升级：进度细条 / 全部演员 / 本地 SWR 缓存', ()
     expect(css).toContain('.detail-source-grid.detail-source-grid--n2')
     expect(css).toContain('.detail-source-item.is-current')
     expect(css).toContain('.detail-panel-action')
+    // 详情弹层仍用 data-tv-scope 锁焦点，但视觉沿用页面常规焦点环，不用内嵌双环
+    expect(css).toContain('.detail-sheet-backdrop[data-tv-scope] .detail-sheet .meow-tv-focus')
+    expect(css).toMatch(/\.detail-sheet-backdrop\[data-tv-scope\] \.detail-sheet \.meow-tv-focus \{[\s\S]*?border-color: transparent !important;[\s\S]*?0 0 0 2px var\(--color-accent/)
   })
 })
 
