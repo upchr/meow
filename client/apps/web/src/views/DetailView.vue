@@ -3875,6 +3875,7 @@ onBeforeUnmount(() => {
             <button
               v-else-if="searchTitle"
               data-tv-first
+              data-tv-vdown=".detail-cast-rail"
               class="detail-primary-btn flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim"
               @click="searchOtherSources"
             >
@@ -3938,6 +3939,7 @@ onBeforeUnmount(() => {
             -->
             <button
               v-if="item?.vod_name && lines.length"
+              data-tv-vdown=".detail-cast-rail"
               class="detail-secondary-btn detail-quiet-btn flex items-center gap-2 rounded-lg bg-card px-5 py-2.5 text-sm font-medium text-ink-2 transition hover:bg-card-hover hover:text-ink"
               title="用剧名去搜索其他源"
               @click="router.push({ name: 'search', query: { wd: item.vod_name } })"

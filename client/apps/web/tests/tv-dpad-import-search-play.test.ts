@@ -283,7 +283,11 @@ describe('TV 方向键回归：搜索', () => {
 
     w.__meowTvFocus!(document.getElementById('src-2')!, true)
     w.__meowTvNav!('right')
-    expect(focusId(), '左栏任意源右键都应落到右栏结果卡（列跨栏）').toBe('card-2')
+    // 区间距离按「真正重叠即 0」：src-2(y284-328) 与 card-1(y190-310) 纵向重叠，
+    // 比间隔 2px 的 card-2 更近，应落到第一张结果卡。
+    expect(focusId(), '左栏任意源右键都应落到右栏结果卡（列跨栏）').toBe('card-1')
+    w.__meowTvNav!('down')
+    expect(focusId(), '右栏结果卡上下仍可顺序到达第二张').toBe('card-2')
     w.__meowTvNav!('up')
     expect(focusId()).toBe('card-1')
     w.__meowTvNav!('enter')

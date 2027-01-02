@@ -1452,10 +1452,17 @@
     return got
   }
 
-  /** 点到区间的距离：落在区间内返回 0。 */
-  function gapTo(v, lo, hi) {
-    if (v < lo) return lo - v
-    if (v > hi) return v - hi
+  /**
+   * 两个闭区间之间的真实间距：重叠/包含返回 0。
+   *
+   * <p>旧实现是 `gapTo(a.start, b) + gapTo(b.start, a)`：区间重叠但起点不同
+   * （首页「继续播放」和正下方第一张海报）会算出起点差 113px，反而比偏右的
+   * 第二张海报（71px）更远，按下键直接跳过第一张。这里改成标准区间距离：
+   * 只有两段完全分开时才算间距。
+   */
+  function intervalGap(a1, a2, b1, b2) {
+    if (a2 < b1) return b1 - a2
+    if (b2 < a1) return a1 - b2
     return 0
   }
 
@@ -1493,32 +1500,34 @@
       var nr = n.getBoundingClientRect()
       if (clipY) {
         if (b.bottom <= nr.top + 0.5) {
+          // 近边贴着裁剪边界外侧：只把「近边」放到边界外，宽度/高度留在外侧，
+          // 不能以边界为中心（那样半截会伸回容器内与当前项重叠）。
           var over = nr.top - b.bottom
-          var cy = nr.top - 1 - over / 1000
+          var bottomY = nr.top - 1 - over / 1000
           var hh = b.height
-          b.top = cy - hh / 2
-          b.bottom = cy + hh / 2
+          b.bottom = bottomY
+          b.top = bottomY - hh
         } else if (b.top >= nr.bottom - 0.5) {
           var over2 = b.top - nr.bottom
-          var cy2 = nr.bottom + 1 + over2 / 1000
+          var topY = nr.bottom + 1 + over2 / 1000
           var hh2 = b.height
-          b.top = cy2 - hh2 / 2
-          b.bottom = cy2 + hh2 / 2
+          b.top = topY
+          b.bottom = topY + hh2
         }
       }
       if (clipX) {
         if (b.right <= nr.left + 0.5) {
           var overX = nr.left - b.right
-          var cx = nr.left - 1 - overX / 1000
+          var rightX = nr.left - 1 - overX / 1000
           var ww = b.width
-          b.left = cx - ww / 2
-          b.right = cx + ww / 2
+          b.right = rightX
+          b.left = rightX - ww
         } else if (b.left >= nr.right - 0.5) {
           var overX2 = b.left - nr.right
-          var cx2 = nr.right + 1 + overX2 / 1000
+          var leftX = nr.right + 1 + overX2 / 1000
           var ww2 = b.width
-          b.left = cx2 - ww2 / 2
-          b.right = cx2 + ww2 / 2
+          b.left = leftX
+          b.right = leftX + ww2
         }
       }
     }
@@ -1651,15 +1660,15 @@
           !(b.top < a.top + a.height - 4 && (b.top + b.height) > a.top + 4)) {
         continue
       }
-      // 主轴：到投影区间的距离（重叠即 0）
+      // 主轴：到投影区间的真实距离（重叠即 0）
       var primary = vertical
-        ? gapTo(a.top, b.top, b.bottom) + gapTo(b.top, a.top, a.bottom)
-        : gapTo(a.left, b.left, b.right) + gapTo(b.left, a.left, a.right)
+        ? intervalGap(a.top, a.bottom, b.top, b.bottom)
+        : intervalGap(a.left, a.right, b.left, b.right)
       // 次轴：同样用区间距离，权重 2（比原来的 2.5 略低 ——
       // 区间距离已经天然偏向"对齐的那一列"，不需要那么重的放大）
       var secondary = vertical
-        ? (gapTo(a.left, b.left, b.right) + gapTo(b.left, a.left, a.right))
-        : (gapTo(a.top, b.top, b.bottom) + gapTo(b.top, a.top, a.bottom))
+        ? intervalGap(a.left, a.right, b.left, b.right)
+        : intervalGap(a.top, a.bottom, b.top, b.bottom)
       var score = primary + secondary * 2
       /*
        * ★ 滚动停靠点在上下方向上加一点权重。
