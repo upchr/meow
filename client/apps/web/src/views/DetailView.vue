@@ -2006,12 +2006,25 @@ function clearInlineChromeTimer() {
   inlineChromeTimer = 0
 }
 
+function inlineChromeFocused(): boolean {
+  if (typeof document === 'undefined') return false
+  const active = document.activeElement as HTMLElement | null
+  if (active && active.closest && active.closest('.detail-inline-actions')) return true
+  // tv-nav 的虚拟焦点只加 class、不一定触发原生 focus()，用 class 兜底
+  return !!document.querySelector('.detail-inline-actions .meow-tv-focus')
+}
+
 function scheduleInlineChromeHide() {
   clearInlineChromeTimer()
   if (!inlineActive.value || inlineExpanded.value || inlineError.value || !inlineSrc.value) return
   inlineChromeTimer = window.setTimeout(() => {
     inlineChromeTimer = 0
     if (inlineActive.value && !inlineExpanded.value && !inlineError.value) {
+      // 遥控焦点停在「展开/关闭」上时不能淡出，否则当前焦点会被 visibility:hidden 吞掉
+      if (inlineChromeFocused()) {
+        scheduleInlineChromeHide()
+        return
+      }
       inlineChromeVisible.value = false
     }
   }, INLINE_CHROME_IDLE_MS)
@@ -3321,6 +3334,8 @@ onMounted(() => {
   window.addEventListener('resize', onDescResize)
   // 遥控器/键盘任意键唤回小窗顶部浮层（被自动淡出隐藏时）
   window.addEventListener('keydown', onInlineChromeKeydown, true)
+  // TV 壳直接调 __meowTvNav，不产生 DOM keydown；跟随 tv-nav 焦点移动广播唤回浮层
+  window.addEventListener('meow:tv-focus', onInlineChromeActivity)
   resetDetailMobileNavQuiet()
   // 有缓存先渲染（播放页返回时不再闪骨架），再静默刷新
   const had = restoreDetail()
@@ -3359,6 +3374,7 @@ onBeforeUnmount(() => {
     window.dispatchEvent(new Event('meow:tv-pageback'))
   }
   window.removeEventListener('keydown', onInlineChromeKeydown, true)
+  window.removeEventListener('meow:tv-focus', onInlineChromeActivity)
   clearInlineChromeTimer()
   clearInlineRecover()
 })
@@ -3479,6 +3495,17 @@ onBeforeUnmount(() => {
         播放器就被带走。fixed + 这个等高占位块，既不跳动也能整页吸顶。
       -->
       <div v-if="inlineActive" class="detail-inline-spacer" aria-hidden="true"></div>
+      <!--
+        竖屏吸顶视频占位（2027-01-02）：tv-nav 的 stickyTopHeight 只认 data-sticky-top，
+        不把固定的内嵌播放器高度算进「顶部遮挡」；导致方向键向上翻时焦点被顶到视频后面。
+        这个透明锚点只在竖屏 fixed 且高度 = 16:9 视频；横屏 display:none 不参与。
+      -->
+      <div
+        v-if="inlineActive && !inlineExpanded"
+        class="detail-inline-sticky-anchor"
+        data-sticky-top
+        aria-hidden="true"
+      ></div>
       <div
         v-if="inlineActive"
         class="detail-inline-player min-w-0"
@@ -3512,6 +3539,7 @@ onBeforeUnmount(() => {
               :auto-play="true"
               :muted-fallback="true"
               :inline-mode="true"
+              :inline-expanded="inlineExpanded"
               :short-swipe="false"
               :mini-mode="false"
               :site="site"
@@ -3553,7 +3581,7 @@ onBeforeUnmount(() => {
                   <span v-if="inlineLine?.name" class="detail-inline-error-line">{{ inlineLine.name }}</span>
                 </p>
                 <p class="detail-inline-error-msg">{{ inlineError }}</p>
-                <div class="detail-inline-error-actions">
+                <div class="detail-inline-error-actions" data-tv-pinned-focus>
                   <button
                     type="button"
                     class="detail-inline-error-btn"
@@ -3576,7 +3604,7 @@ onBeforeUnmount(() => {
             {{ inlineTitle }}
           </div>
           <!-- 展开/收起/关闭：始终浮在播放器控制层之上；遥控器也走真实按钮焦点 -->
-          <div class="detail-inline-actions pointer-events-auto absolute right-2 top-2 z-40 flex items-center gap-1.5" @click.stop>
+          <div class="detail-inline-actions pointer-events-auto absolute right-2 top-2 z-40 flex items-center gap-1.5" data-tv-pinned-focus @click.stop>
             <button
               v-if="inlineMuted"
               type="button"

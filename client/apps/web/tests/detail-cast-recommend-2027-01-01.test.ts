@@ -132,12 +132,48 @@ describe('详情页升级：选集货架与全部剧集面板', () => {
 describe('详情页升级：小窗精简控制条', () => {
   const player = read('components/player/VideoPlayer.vue')
   const css = read('styles/tokens.css')
+  const detail = read('views/DetailView.vue')
 
   it('次要控制项带 meow-ctrl-opt；仅小窗态隐藏，展开后恢复', () => {
     expect(player).toContain('meow-ctrl-opt')
     expect(player).toContain('title="重新播放"')
     expect(css).toContain('.detail-inline-player:not(.detail-inline-player--expanded) .meow-player-inline .meow-ctrl-opt')
     expect(css).toContain('display: none !important;')
+  })
+
+  it('小窗态竖向手势放给详情页滚动：stage touch-action 放开为 pan-y，展开后仍为 none', () => {
+    expect(player).toContain("'meow-player-stage'")
+    expect(css).toContain('.detail-inline-player:not(.detail-inline-player--expanded) .meow-player-inline .meow-player-stage')
+    expect(css).toMatch(/\.detail-inline-player:not\(\.detail-inline-player--expanded\) \.meow-player-inline \.meow-player-stage \{[\s\S]*?touch-action: pan-y !important;/)
+    // pointermove / wheel 里发现 stage 是 pan-y 时直接放行，不能继续进亮度/音量分支
+    expect(player).toContain('function inlinePageScrollAllowed')
+    expect(player).toContain('inlinePageScrollAllowed(stageEl)')
+    expect(player).toContain('if (inlinePageScrollAllowed(e.currentTarget)) return')
+    expect(player).toContain('endLongPress()\n    return')
+  })
+
+  it('小窗态不抢 tv-nav 方向键所有权（否则滚窗被跳过），展开后恢复', () => {
+    expect(player).toContain('inlineExpanded?: boolean')
+    expect(detail).toContain(':inline-expanded="inlineExpanded"')
+    expect(player).toContain('if (props.inlineMode && !props.inlineExpanded) {')
+    expect(player).toContain('__meowTvKeyOwner = false')
+    expect(player).toContain('__meowTvKeyOwner = true')
+    expect(player).toContain('if (props.inlineMode && !props.inlineExpanded) return')
+    expect(player).toContain('(window as any).__meowTvKeyOwner = !(inline && !expanded)')
+    // 竖屏吸顶小窗用 data-sticky-top 锚点给 tv-nav 算顶部遮挡
+    expect(detail).toContain('class="detail-inline-sticky-anchor"')
+    expect(detail).toContain('data-sticky-top')
+    expect(css).toContain('.detail-inline-sticky-anchor')
+    expect(css).toMatch(/\.detail-inline-sticky-anchor \{[\s\S]*?top: var\(--header-h\);[\s\S]*?height: 56\.25vw;/)
+    // 竖屏吸顶小窗的浮层按钮显式参与遥控器聚焦（不按钉住层跳过，也不触发布局滚动）
+    expect(detail).toContain('class="detail-inline-actions pointer-events-auto absolute right-2 top-2 z-40 flex items-center gap-1.5" data-tv-pinned-focus')
+    expect(detail).toContain('class="detail-inline-error-actions" data-tv-pinned-focus')
+    const tvNav = readFileSync(join(__dirname, '..', '..', 'tv', 'app', 'src', 'main', 'assets', 'tv-nav.js'), 'utf8')
+    expect(tvNav).toContain("n.hasAttribute('data-tv-pinned-focus')")
+    expect(tvNav).toContain("el.closest('[data-tv-pinned-focus]')")
+    // 竖屏 fixed 小窗里的播放器控制条聚焦不能让 window 跟着滚（会触发 -50px 跳动）
+    expect(tvNav).toContain('for (var fixedNode = el;')
+    expect(tvNav).toContain("getComputedStyle(fixedNode).position === 'fixed'")
   })
 })
 
@@ -151,6 +187,13 @@ describe('详情页升级：小窗浮层自动淡出 / 倒序切换 / 竖屏继�
     expect(detail).toContain('onInlineChromeActivity')
     expect(detail).toContain('onInlineChromeKeydown')
     expect(detail).toContain("window.addEventListener('keydown', onInlineChromeKeydown, true)")
+    // TV 壳调 __meowTvNav 不产生 DOM keydown，须跟随 tv-nav 的焦点广播唤回浮层
+    expect(detail).toContain("window.addEventListener('meow:tv-focus', onInlineChromeActivity)")
+    expect(detail).toContain("window.removeEventListener('meow:tv-focus', onInlineChromeActivity)")
+    // 焦点停在「展开/关闭」上时不能到点淡出，否则 visibility:hidden 会把当前焦点吞掉
+    expect(detail).toContain('function inlineChromeFocused()')
+    expect(detail).toContain("document.querySelector('.detail-inline-actions .meow-tv-focus')")
+    expect(detail).toContain('if (inlineChromeFocused()) {')
     expect(detail).toContain('detail-inline-chrome-hidden')
     expect(css).toContain('.detail-inline-chrome-hidden .detail-inline-actions')
     expect(css).toContain('visibility: hidden;')

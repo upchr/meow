@@ -300,6 +300,8 @@ const props = withDefaults(defineProps<{
    * 把右上角让给外层「展开/关闭」按钮；底部控制条与弹幕保持原样。
    */
   inlineMode?: boolean
+  /** 详情页内嵌小窗是否已展开成全屏（小窗态不抢 tv-nav 方向键/窗口滚动，展开后恢复播放页语义） */
+  inlineExpanded?: boolean
   /** 当前集在 episodes 里的下标，-1 表示未知 */
   currentIndex?: number
   /**
@@ -401,7 +403,7 @@ const props = withDefaults(defineProps<{
 }>(),
   // ★ autoPlay 必须显式给 true：Boolean prop 的类型默认值是 false，
   //   不写这一行的话 `props.autoPlay !== false` 永远不成立（实测踩过）。
-  { autoPlay: true, mutedFallback: false, noAudioCors: true, feedMode: false, forceMuted: false, inlineMode: false },
+  { autoPlay: true, mutedFallback: false, noAudioCors: true, feedMode: false, forceMuted: false, inlineMode: false, inlineExpanded: false },
 )
 
 /**
@@ -5101,6 +5103,16 @@ function swipeRange(): number {
   return Math.max(180, vh * 0.55)
 }
 
+/**
+ * 详情页小窗（未展开）stage 的 touch-action 被 CSS 放开为 pan-y：
+ * 此时竖向手势/滚轮应交给详情页滚动，不再被播放器拿去做亮度/音量。
+ * 展开全屏与普通播放页仍是 touch-action:none，返回 false。
+ */
+function inlinePageScrollAllowed(el: EventTarget | null): boolean {
+  if (!el || typeof getComputedStyle !== 'function') return false
+  return String(getComputedStyle(el as HTMLElement).touchAction || '').indexOf('pan-y') >= 0
+}
+
 function onStagePointerMove(e: PointerEvent) {
   // 锁定状态：锁定时才开始的手势不存在（pointerdown 已拦），这里只是兜底
   if (locked.value) return
@@ -5171,6 +5183,17 @@ function onStagePointerMove(e: PointerEvent) {
   }
 
   if (isMouse) return // 竖滑（亮度/音量）只给触屏
+
+  /*
+   * 详情页内嵌小窗（未展开）：CSS 把 stage 的 touch-action 从 none 放开成 pan-y，
+   * 竖滑交给页面滚动，不能在这里调亮度/音量或 preventDefault。
+   * 全屏（detail-inline-player--expanded）与普通播放页仍是 touch-action:none，行为不变。
+   */
+  const stageEl = e.currentTarget as HTMLElement | null
+  if (inlinePageScrollAllowed(stageEl)) {
+    endLongPress()
+    return
+  }
 
   if (!swipe.active) {
     // 判定为竖滑：竖直位移 > 16 且明显大于水平（1.2 倍），避免斜滑误判
@@ -5400,6 +5423,8 @@ let wheelSaveTimer: number | undefined
 function onStageWheel(e: WheelEvent) {
   // 触屏设备没有 wheel；有竖滑手势就行
   if (isTouch.value) return
+  // 详情页内嵌小窗（未展开）：滚轮留给详情页翻页，不抢去做音量
+  if (inlinePageScrollAllowed(e.currentTarget)) return
   // 面板/弹框打开时滚轮留给它们自己滚（选集列表要能翻页）
   if (showEpPanel.value || showLinePanel.value || showDmPanel.value || showMore.value || showDmSearch.value) return
   if (errorMsg.value) return
@@ -9199,6 +9224,8 @@ function onTvDownFocused(): boolean {
 
 function onKey(e: KeyboardEvent) {
   if (props.feedMode) return
+  // 详情页内嵌小窗（未展开）：方向键/播放器快捷键归详情页焦点导航，不抢去唤控制栏/seek
+  if (props.inlineMode && !props.inlineExpanded) return
   const v = video.value
   if (!v) return
   // B 站自建浮层（更多推荐/B 菜单等）打开时，遥控器按键全部交给浮层内的 TV 焦点导航。
@@ -10799,7 +10826,13 @@ onMounted(() => {
     // TV 壳把遥控器方向键全拦下来交给 tv-nav 做焦点移动，播放器就再也收不到
     // ArrowLeft/Right（实测：电视上按左右只移动焦点、视频纹丝不动）。
     // 播放页声明独占方向键，tv-nav 会把按键改派成 DOM keydown 送回来。
-    ;(window as unknown as { __meowTvKeyOwner?: boolean }).__meowTvKeyOwner = true
+    // 详情页内嵌小窗（未展开）不是独立播放页：不能抢 owner，否则 tv-nav 的
+    // scrollIntoViewWithin 跳过窗口滚动，方向键聚焦到下方演员/推荐时页面翻不动。
+    if (props.inlineMode && !props.inlineExpanded) {
+      ;(window as unknown as { __meowTvKeyOwner?: boolean }).__meowTvKeyOwner = false
+    } else {
+      ;(window as unknown as { __meowTvKeyOwner?: boolean }).__meowTvKeyOwner = true
+    }
     // TV 壳的 BACK 键会先问这里。**按嵌套深度从内往外退**：
     // 全屏 → 面板 → 都关掉才把返回交还给壳（退出播放页）。
     // 不注册的话壳直接 goBack()，面板开着按返回会退掉整集（实测踩过）。
@@ -11060,6 +11093,19 @@ onMounted(() => {
   window.addEventListener('pointermove', notePointer, { capture: true, passive: true })
   wake()
 })
+
+/**
+ * 内嵌小窗 ⇄ 展开全屏切换 TV 方向键所有权：
+ * 小窗态 owner=false，方向键归详情页（焦点移动 + 窗口滚动）；展开后 owner=true，
+ * 恢复播放页的方向键 seek/控制栏语义。不重挂载组件，因此必须显式同步。
+ */
+watch(
+  () => [props.inlineMode, props.inlineExpanded] as const,
+  ([inline, expanded]) => {
+    if (props.feedMode) return
+    ;(window as any).__meowTvKeyOwner = !(inline && !expanded)
+  },
+)
 
 /** 偏好变化时同步到渲染器（透明度 / 字号 / 时长 / 区域） */
 watch(prefs, (p) => {
@@ -12062,7 +12108,7 @@ defineExpose({
     <div
       ref="stage"
       class="absolute inset-0 flex items-center justify-center"
-      :class="feedMode ? 'meow-feed-stage' : ''"
+      :class="[feedMode ? 'meow-feed-stage' : '', 'meow-player-stage']"
       style="touch-action: none"
       @click="onStageClick"
       @dblclick="onStageDblClick"

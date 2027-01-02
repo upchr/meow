@@ -3361,6 +3361,37 @@ html[data-tv='1'] .ambient-poster {
   min-height: 2rem;
 }
 
+/*
+ * 小窗态（未展开）竖向手势放给详情页滚动（2027-01-02）：
+ * VideoPlayer 的 stage 内联 style="touch-action: none"，本意是锁住亮度/音量/横滑 seek，
+ * 但详情页小窗里手指从视频区域起滑时页面完全翻不动。用 !important 压成 pan-y：
+ * 竖向交给页面滚动，横向 seek 仍按原 pointer 手势走。展开全屏后选择器失效，恢复原行为。
+ */
+.detail-inline-player:not(.detail-inline-player--expanded) .meow-player-inline .meow-player-stage {
+  touch-action: pan-y !important;
+}
+
+/*
+ * 竖屏吸顶小窗的 tv-nav 顶部遮挡锚点（2027-01-02）：
+ * tv-nav scrollIntoViewWithin 只认顶栏和 [data-sticky-top]；小窗 fixed 在顶栏下方，
+ * 不声明的话方向键向上翻页会把焦点滚到顶栏下沿（正好被视频盖住）。
+ * 高度与 .detail-inline-spacer 一致 = 16:9；横屏小窗不是整宽吸顶，不启用。
+ */
+.detail-inline-sticky-anchor {
+  display: none;
+}
+@media (orientation: portrait) {
+  .detail-inline-sticky-anchor {
+    display: block;
+    position: fixed;
+    left: 0;
+    right: 0;
+    top: var(--header-h);
+    height: 56.25vw;
+    pointer-events: none;
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════
    详情页升级（2027-01-01）：Hero 信息层级 / 选集货架 / 演员卡 / 相关推荐
    ══════════════════════════════════════════════════════════════

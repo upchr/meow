@@ -804,6 +804,15 @@
      */
     if (window.__meowTvKeyOwner) return
     /*
+     * fixed 定位层里的控件（竖屏吸顶小窗播放条、底部常驻栏等）坐标本来就在
+     * 视口内，window 滚动带不动它们；再按 stickyTopHeight 让位把页面滚一下，
+     * 只会让底下的详情/列表内容无故跳动（竖屏小窗控制条在视频下沿，top 永远
+     * 小于锚点高度 424，实测聚焦一次就 scroll -50）。内部滚动容器已在上面处理。
+     */
+    for (var fixedNode = el; fixedNode && fixedNode !== document.body; fixedNode = fixedNode.parentElement) {
+      if (getComputedStyle(fixedNode).position === 'fixed') return
+    }
+    /*
      * ★ 顶部要额外让出顶栏高度。
      *
      * 顶栏是 sticky 且常驻（64px），焦点滚到 top=8 时正好被它盖住——
@@ -814,6 +823,8 @@
      *   每次都触发 window.scrollBy 把页面往上顶（用户看到的是
      *   "焦点停在顶栏上，页面自己往上跳"）。
      */
+    // 浮在播放器上的遥控按钮本身已固定在视口内，聚焦时不能让页面为它位移
+    if (el.closest && el.closest('[data-tv-pinned-focus]')) return
     var header = document.querySelector('.app-header')
     // 弹层内的元素不算"在顶栏里"：站点下拉 DOM 上嵌在 .app-header 内，
     // 但它是上拉列表，要靠下面的滚动逻辑做最小必要滚动（见 move() 里的实测）。
@@ -892,6 +903,13 @@
    */
   function pinned(el) {
     for (var n = el; n && n !== document.body; n = n.parentElement) {
+      /*
+       * data-tv-pinned-focus：吸顶/固定层里明确要参与遥控器方向键聚焦的控件
+       * （详情页竖屏吸顶小窗顶部「展开 / 关闭」和错误重试）。
+       * 如果不排除，pinned() 会把它当成顶栏同类钉住层，在 skipPinned 阶段被跳过，
+       * 竖屏吸顶小窗的按钮就永远按不到；但顶栏左/右仍只在自己内部移动。
+       */
+      if (n.hasAttribute && n.hasAttribute('data-tv-pinned-focus')) return false
       var pos = getComputedStyle(n).position
       if (pos === 'fixed' || pos === 'sticky') return true
     }

@@ -378,8 +378,10 @@ describe('TV 方向键回归：播放', () => {
   })
 
   it('源码锚点：详情主按钮与播放器控制栏保留方向键/确认键入口', () => {
-    expect(DETAIL).toMatch(/<button[\s\S]{0,220}data-tv-first[\s\S]{0,520}@click="playResume"/)
-    expect(DETAIL).toMatch(/<button[\s\S]{0,220}data-tv-first[\s\S]{0,520}@click="playFirst"/)
+    // 详情页主按钮现在统一走 onPrimaryPlay（小窗态展开/续播/首播分流），但要保证 data-tv-first 落点仍在
+    expect(DETAIL).toMatch(/<button[\s\S]{0,220}data-tv-first[\s\S]{0,800}@click="onPrimaryPlay"/)
+    expect(DETAIL).toContain('@click="playFirst"')
+    expect(DETAIL).toMatch(/function onPrimaryPlay\(\): void \{[\s\S]{0,600}playResume\(\)[\s\S]{0,120}playFirst\(\)/)
 
     expect(VIDEO_PLAYER).toContain('__meowTvKeyOwner = true')
     expect(VIDEO_PLAYER).toContain("window.addEventListener('keydown', onKey)")
